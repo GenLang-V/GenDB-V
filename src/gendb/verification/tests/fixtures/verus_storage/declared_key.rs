@@ -1,5 +1,5 @@
 
-// Framework test fixture (integrity constraints, T2; hand-written framework test input, not an author output): appended
+// Framework test fixture (integrity constraints; hand-written framework test input, not an author output): appended
 // to the `verus_storage` query module in a crate whose request declares `PRIMARY KEY (id)` on sensor, so the crate uses
 // the query entry v5. The lemma reads the entry's constraint hypothesis through `declared_db` and SQLSpec's bridge
 // lemma: in every database bound to the stored parts, two different rows of sensor have SQL-distinct ids. Without the

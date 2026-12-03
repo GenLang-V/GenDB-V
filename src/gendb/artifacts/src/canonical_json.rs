@@ -4,7 +4,8 @@
 //! * object keys appear once each, sorted by byte order;
 //! * no insignificant whitespace;
 //! * arrays keep their order, so array order is content (an owner normalizes any list whose order is not semantic);
-//! * floating-point numbers are refused, because a float makes an identity platform dependent;
+//! * floating-point numbers are refused, because a float makes an identity platform dependent (a record that carries
+//!   measured ratios stores them as decimal text, [`float_free`]);
 //! * integers keep their exact token, so the full `i128` range survives (`serde_json::Value` would turn an integer
 //!   outside `i64`/`u64` into a lossy float, so this module parses serializer output itself).
 //!
@@ -39,6 +40,18 @@ impl fmt::Display for CanonError {
 }
 
 impl std::error::Error for CanonError {}
+
+/// `value` with every non-integer number written as its decimal text (`serde_json`'s shortest round-trip form), the one
+/// form in which a stored record carries a measured ratio, margin or noise bound; integers, strings and structure stay.
+pub fn float_free(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Number(n) if !(n.is_i64() || n.is_u64()) => Value::String(n.to_string()),
+        Value::Array(items) => Value::Array(items.iter().map(float_free).collect()),
+        Value::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), float_free(v))).collect()),
+        other => other.clone(),
+    }
+}
 
 /// Content identity of `payload` stored as a `kind` object of `format_version`.
 pub fn content_id<T: Serialize>(format_version: u32, kind: &str, payload: &T) -> Result<ContentId, CanonError> {
@@ -361,6 +374,14 @@ mod tests {
         let value = serde_json::json!({"same": "payload"});
         assert_ne!(content_id(1, "a", &value).unwrap(), content_id(1, "b", &value).unwrap());
         assert_ne!(content_id(1, "a", &value).unwrap(), content_id(2, "a", &value).unwrap());
+    }
+
+    #[test]
+    fn float_free_writes_floats_as_decimal_text_and_keeps_the_rest() {
+        let value = serde_json::json!({"margin":0.5,"rows":[{"ratio":1.25,"ns":7}],"name":"v1","stop":true,"low":-3});
+        let stored = float_free(&value);
+        assert_eq!(stored, serde_json::json!({"margin":"0.5","rows":[{"ratio":"1.25","ns":7}],"name":"v1","stop":true,"low":-3}));
+        assert!(content_id(1, "test", &stored).is_ok());
     }
 
     #[test]

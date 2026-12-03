@@ -1,23 +1,27 @@
-//! The per-call limits of a limited engine job, enforced inside the worker child.
+//! The per-call limits of a limited job (an engine job, or a v4 storage query job: a template package's timed cell),
+//! enforced inside the worker child.
 //!
-//! One watchdog thread per child. Before each engine call the child arms it with the call's identity; after the call
+//! One watchdog thread per child. Before each call the child arms it with the call's identity; after the call
 //! it disarms it and records the call's observation here. While a call is armed the watchdog wakes at least every
 //! [`MEMORY_POLL_INTERVAL_MS`] ms (and exactly at the time limit), reads the process's anonymous resident memory
 //! (`RssAnon` of `/proc/self/status`, the kernel's per-process anonymous page counter: no page-table walk, unlike
 //! `/proc/self/smaps_rollup`, whose `Anonymous` total is the same quantity) and stops the child when the call has run
-//! for the wall-time limit or its anonymous memory exceeds the memory limit: it writes the result so far (every
-//! recorded observation, plus [`Unfinished`] naming the stopped call, its elapsed time, memory and, when sampling,
-//! its samples) to the result file and ends the process at once with [`UNFINISHED_EXIT_CODE`] (`_exit`: no
-//! destructor, `atexit` handler or other thread runs after it).
+//! for the wall-time limit (a warm call, the first call of a binding and worker count, for the warm-call limit when the
+//! request sets one) or its anonymous memory exceeds the memory limit: it reports the end of the calls to a
+//! leased child's parent (`super::calls_done`), writes the result so far (every recorded observation with its readable
+//! answer, plus [`Unfinished`] naming the stopped call, its elapsed time, memory, its device reads (`read_bytes` of
+//! `/proc/self/io` since arming, `super::process_io`) and, when sampling, its samples) to the
+//! result file and ends the process at once with [`UNFINISHED_EXIT_CODE`] (`_exit`: no destructor, `atexit` handler or
+//! other thread runs after it).
 //!
-//! Stopping mid-call is safe for the evidence: an engine call only reads mapped parts and writes nothing outside the
+//! Stopping mid-call is safe for the evidence: an engine or query call only reads mapped parts and writes nothing outside the
 //! process. The decision and the exit happen under the state lock, and the child disarms under the same lock, so a
 //! call is either recorded as finished or reported as stopped, never both. Memory is anonymous memory only, because
 //! mapped storage parts (file-backed) can be far larger than the limit and are not the call's allocation. Wall time and
 //! memory are host observations outside the claim; this module decides only whether a timing cell finished.
 
 use super::protocol::{
-    CallObservation, MEMORY_POLL_INTERVAL_MS, StoppedCall, UNFINISHED_EXIT_CODE, Unfinished, WorkerResult,
+    CallObservation, MEMORY_POLL_INTERVAL_MS, StoppedCall, UNFINISHED_EXIT_CODE, Unfinished, WorkerRequest, WorkerResult,
 };
 use super::sampler;
 use std::path::PathBuf;
@@ -28,6 +32,9 @@ use std::time::{Duration, Instant};
 /// What the watchdog enforces and where it reports a stop.
 pub(super) struct WatchdogConfig {
     pub call_limit_ns: Option<u64>,
+    /// The limit of each binding and worker count's warm call (repetition 0) in place of `call_limit_ns`
+    /// (`WorkerRequest::warm_call_limit_ns`).
+    pub warm_call_limit_ns: Option<u64>,
     pub anon_memory_limit_bytes: Option<u64>,
     /// The child's result file.
     pub result_path: PathBuf,
@@ -42,6 +49,8 @@ struct Armed {
     repetition: u32,
     started: Instant,
     peak_anon_bytes: Option<u64>,
+    /// The process's `read_bytes` when armed (`super::process_io`), from which a stop reports the call's device reads.
+    read_bytes_at_arm: Option<u64>,
 }
 
 struct State {
@@ -79,7 +88,7 @@ impl Watchdog {
     /// Arm the watchdog for the call about to start (statement index, worker count, repetition).
     pub fn arm(&self, statement: usize, workers: u32, repetition: u32) {
         let mut state = self.shared.lock();
-        state.armed = Some(Armed { statement, workers, repetition, started: Instant::now(), peak_anon_bytes: anon_resident_bytes() });
+        state.armed = Some(Armed { statement, workers, repetition, started: Instant::now(), peak_anon_bytes: anon_resident_bytes(), read_bytes_at_arm: super::process_io::read_bytes_now() });
         drop(state);
         self.shared.wake.notify_one();
     }
@@ -126,13 +135,14 @@ fn watch(shared: &Shared) {
         let anon = anon_resident_bytes();
         armed.peak_anon_bytes = armed.peak_anon_bytes.max(anon);
         let elapsed_ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        if let Some(limit) = config.call_limit_ns.filter(|&limit| elapsed_ns >= limit) {
+        let call_limit_ns = WorkerRequest::limit_of_call(config.call_limit_ns, config.warm_call_limit_ns, armed.repetition);
+        if let Some(limit) = call_limit_ns.filter(|&limit| elapsed_ns >= limit) {
             stop(config, &mut state, Unfinished::OverTimeLimit, elapsed_ns, limit, anon);
         }
         if let Some(limit) = config.anon_memory_limit_bytes.filter(|&limit| anon.is_some_and(|bytes| bytes > limit)) {
             stop(config, &mut state, Unfinished::OverMemoryLimit, elapsed_ns, limit, anon);
         }
-        let until_limit = config.call_limit_ns.map_or(poll, |limit| Duration::from_nanos(limit.saturating_sub(elapsed_ns)));
+        let until_limit = call_limit_ns.map_or(poll, |limit| Duration::from_nanos(limit.saturating_sub(elapsed_ns)));
         state = shared.wake.wait_timeout(state, poll.min(until_limit)).unwrap_or_else(PoisonError::into_inner).0;
     }
 }
@@ -150,10 +160,17 @@ fn stop(config: &WatchdogConfig, state: &mut State, reason: fn(StoppedCall) -> U
         limit,
         anon_bytes: anon,
         peak_anon_bytes: armed.peak_anon_bytes,
+        read_bytes: armed.read_bytes_at_arm.zip(super::process_io::read_bytes_now()).map(|(armed, now)| now.saturating_sub(armed)),
         samples: sampler::stop_active_call(),
     };
+    // No call follows: a leased child's parent releases its lease now (`super::calls_done`). The calls before the stopped
+    // one get their readable answers here, each distinct answer once (`super::child::readable_answers`; a query job reads
+    // them after its last call; an answer that cannot be read keeps its wire only, which the parent decodes and judges
+    // itself).
+    super::calls_done::signal_calls_done();
     let mut result = config.skeleton.clone();
     result.observations = std::mem::take(&mut state.observations);
+    let _ = super::child::readable_answers(&mut result.observations, None, config.result_path.parent());
     result.unfinished = Some(reason(call));
     let written = serde_json::to_vec_pretty(&result)
         .map_err(|e| e.to_string())

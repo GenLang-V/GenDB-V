@@ -10,11 +10,13 @@
 //! rebuild by the same stored library after its session removed the trial. Qualification and registration never
 //! build. When the storage stores a column the capture lacks, the capture is extended by exactly that column first
 //! (`storage::capture`). An admitted storage's asset for a capture that has none (a new scale, or after its release on
-//! the general line) is built straight into the library by its stored builder ([`build_library_asset`]; on the general
-//! line its derivation sources first, [`ensure_source_assets`]). A package the user excluded under the run's storage
+//! the general line) is built straight into the library by its stored builder ([`build_library_asset`]; its derivation
+//! sources first, [`ensure_source_assets`], as for a trial asset). A package the user excluded under the run's storage
 //! policy (`storage::exclusion`) is refused as soon as its package id is known, before any asset is built or
-//! re-resolved.
+//! re-resolved. Every build is checked and recorded in the context's asset home (`storage::asset_home`): the storage
+//! budget, or at a case's capture the cases' disk limit.
 
+use super::asset_home::{AssetHome, BuiltAsset};
 use super::asset_release::{AssetUpkeep, check_free_space};
 use super::budget::StorageBudget;
 use super::capture::SharedCapture;
@@ -53,8 +55,10 @@ pub struct StorageBuildContext<'a> {
     pub locks: &'a HostLocks,
     pub runner: &'a CandidateRunner,
     pub capture: &'a SharedCapture,
-    /// The workload statements (their schema, and their tiny cases for the tiny-input builds).
+    /// The workload statements (their tiny cases for the tiny-input builds of a checked storage).
     pub statements: &'a [Arc<QuerySession>],
+    /// The dataset schema of the workload (`doc.tables`, with the run's declared constraints).
+    pub tables: &'a [gendb_frontend::ast::TableDef],
     /// Worker count of asset builds (the largest configured).
     pub build_workers: u32,
     /// The session's trial assets.
@@ -63,18 +67,22 @@ pub struct StorageBuildContext<'a> {
     pub keep: &'a BTreeSet<ContentId>,
     /// The run's stored-data policy: an excluded package is refused before its asset is built.
     pub policy: &'a StoredDataPolicy,
-    /// The user's storage budget (`storage::budget`; `None`: no limit).
+    /// The user's storage budget (`storage::budget`; `None`: no limit, also at a case's capture).
     pub allowance: Option<u64>,
+    /// Where the builds' bytes are counted (`storage::asset_home`).
+    pub home: &'a AssetHome,
     /// The general line's upkeep of storage assets on the shared host (`storage::asset_release`): the floor every build
     /// leaves free, and a derived storage's sources built first when their assets were released; `None` elsewhere.
     pub asset_upkeep: Option<AssetUpkeep>,
 }
 
 impl StorageBuildContext<'_> {
-    /// The dataset schema of the workload's statements (`doc.tables`, with the run's declared constraints).
+    /// The dataset schema of the workload (`doc.tables`, with the run's declared constraints).
     fn schema(&self) -> Result<&[gendb_frontend::ast::TableDef], AdmissionError> {
-        let statement = self.statements.first().ok_or_else(|| AdmissionError::tool("a storage is checked for a workload with statements"))?;
-        Ok(&statement.statement().instance.doc.tables)
+        if self.tables.is_empty() {
+            return Err(AdmissionError::tool("a storage is built for a workload with a schema"));
+        }
+        Ok(self.tables)
     }
 }
 
@@ -109,7 +117,7 @@ pub fn check_storage(ctx: &mut StorageBuildContext<'_>, frozen: &FrozenStorage, 
     let krate = frozen.frozen_crate(frozen_dir);
     let (run, _) = compile::compile(ctx.locks, &krate, CrateKind::Storage, &frozen.compiler, &out.join("verus"))?;
     let stdout = run["stdout"].as_str().unwrap_or_default();
-    let items = declared_items(&frozen.declared_modules(stdout)?, &krate, CrateKind::Storage, stdout)?;
+    let items = declared_items(&frozen.declared_modules(stdout)?, &krate, CrateKind::Storage, stdout, super::manifest::STORAGE_MANIFEST_FILE)?;
     let readers = items.iter().filter(|item| item["module_role"] != json!("builder")).map(item_record).collect();
     let store = ObjectStore::open(ctx.library).map_err(AdmissionError::tool)?;
     let statement = ctx.statements.first().ok_or_else(|| AdmissionError::tool("a storage is checked for a workload with statements"))?.statement();
@@ -177,8 +185,9 @@ pub fn check_storage(ctx: &mut StorageBuildContext<'_>, frozen: &FrozenStorage, 
 }
 
 /// Re-resolve the asset of a reused checked storage (`declaration`: its storage declaration; evidence of a rebuild
-/// under `out`), refused if the user excluded its package since it was checked: nothing changes while it is present; a rebuild after its session removed the trial updates the
-/// asset, its directory and record (`asset.rebuilt_after_reclaim`).
+/// under `out`), refused if the user excluded its package since it was checked: nothing changes while it is present; a
+/// rebuild after its session removed the trial updates the asset, its directory and record
+/// (`asset.rebuilt_after_reclaim`).
 pub fn refresh_storage_asset(ctx: &mut StorageBuildContext<'_>, checked: &mut CheckedStorage, declaration: &DeclaredSource, out: &Path) -> Result<(), AdmissionError> {
     let store = ObjectStore::open(ctx.library).map_err(AdmissionError::tool)?;
     ctx.policy.refuse_excluded(&store, checked.package)?;
@@ -243,18 +252,20 @@ fn workspace_asset(ctx: &mut StorageBuildContext<'_>, store: &ObjectStore, packa
     if let Some(reused) = reuse_equal_builder(ctx, store, package_id, &package, &capture, canonical)? {
         return Ok(reused);
     }
-    if ctx.asset_upkeep.is_some()
-        && let Some(derivation) = package.derived_from.as_ref()
-    {
+    // A storage built from admitted storages reads its sources' assets for this capture: they are built first
+    // (a case's capture has none until a use builds them).
+    if let Some(derivation) = package.derived_from.as_ref() {
         ensure_source_assets(ctx, store, derivation, &capture, out)?;
     }
     let prior = ctx.trials.prior_bytes(&key);
     let same_storage = ctx.trials.newest_bytes_of(store, &package.name).or(library_bytes_of(store, &package.name, &capture)?);
-    let need = SpaceNeed::new(prior, same_storage, Some(canonical)).with_floor(ctx.asset_upkeep.map(|u| u.floor_bytes));
+    let new_bytes = new_column_bytes(store, &package, canonical, &capture)?;
+    let need = SpaceNeed::new(prior, same_storage, Some(new_bytes)).with_floor(ctx.asset_upkeep.map(|u| u.floor_bytes));
     // A new version of the name replaces its current version (unless an admitted query reads that one).
     let replacing = std::collections::BTreeSet::from([package.name.clone()]);
     let budget = StorageBudget::of_library_replacing(store, &capture, ctx.schema()?, ctx.policy, ctx.allowance, &replacing)?;
     check_budget_before_build(&budget, &need, &package.name)?;
+    let home = ctx.home.check_before_build(&package.name, &need)?;
     let reclaim = ctx.trials.reclaim_for(store, &need, ctx.keep)?;
     check_free_space(ctx.asset_upkeep.as_ref(), ctx.library, &ctx.trials.root(), &need, &reclaim)?;
     // A reused checked storage rebuilds here without having compiled under `out`, so `out` may not exist yet.
@@ -263,19 +274,21 @@ fn workspace_asset(ctx: &mut StorageBuildContext<'_>, store: &ObjectStore, packa
     let declared = run_constraints_digest(ctx.schema()?)?;
     let trial = build_trial_asset(store, ctx.runner, package_id, &capture, declared, input, ctx.build_workers, &ctx.trials.root(), &out.join("asset-build"))?;
     ctx.trials.record_built(package_id, &package.name, &trial)?;
+    ctx.home.record_built(&BuiltAsset { storage: &package.name, package: package_id, asset: trial.id, directory: &trial.directory, storage_bytes: trial.asset.storage_bytes, kind: "trial" })?;
     let mut built = resolved(trial.id, trial.asset.clone(), trial.directory.clone(), Some(trial));
     built.built_now = true;
-    built.space = json!({"need":need,"session_reclaim":reclaim,"rebuilt_after_reclaim":prior.is_some()});
+    built.space = json!({"need":need,"session_reclaim":reclaim,"rebuilt_after_reclaim":prior.is_some(),"asset_home":home});
     Ok(built)
 }
 
-/// Build the asset of the admitted storage `record` (declared as `declaration`) for `capture` straight into the
-/// library by its stored builder, through the held build `slot` (evidence under `out`, created before the build): the
-/// storage budget's guard (a measured estimate), then the free-space guard after the session's disposable trials are
-/// reclaimed. The estimate: on the general line a released asset's exact stored bytes first, then the newest measured
-/// build of the same storage name, then the declared columns. On the general line (`ctx.asset_upkeep`) the build leaves
-/// the shared-host floor free and a derived storage's sources get their assets for `capture` first
-/// ([`ensure_source_assets`]). The one path of an admitted storage's asset for a new capture or after its release
+/// Build the asset of the admitted storage `record` (declared as `declaration`) for `capture` straight into the library
+/// by its stored builder, through the held build `slot` (evidence under `out`, created before the build): the storage
+/// budget's guard (a measured estimate), then the free-space guard after the session's disposable trials are reclaimed.
+/// The estimate: on the general line a released asset's exact stored bytes first, then the newest measured build of the
+/// same storage name, then the declared columns. A derived storage's sources get their assets for `capture` first
+/// ([`ensure_source_assets`]), in every setting (otherwise a template session's head would fail with `missing_input` at
+/// every new case whose source it did not build first). On the general line (`ctx.asset_upkeep`) the build also leaves
+/// the shared-host floor free. The one path of an admitted storage's asset for a new capture or after its release
 /// (`tools::bench::Workbench::resolve_uses_as`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_library_asset(
@@ -288,9 +301,7 @@ pub fn build_library_asset(
     out: &Path,
 ) -> Result<StorageAsset, AdmissionError> {
     let upkeep = ctx.asset_upkeep;
-    if upkeep.is_some()
-        && let Some(derivation) = record.derived_from.as_ref()
-    {
+    if let Some(derivation) = record.derived_from.as_ref() {
         ensure_source_assets(ctx, store, derivation, capture, out)?;
     }
     let rows: Vec<u64> = slot.key().tables.iter().map(|t| t.rows).collect();
@@ -299,18 +310,25 @@ pub fn build_library_asset(
         None => None,
     };
     let same_storage = library_bytes_of(store, &record.name, capture)?;
-    let need = SpaceNeed::new(released, same_storage, Some(canonical_column_bytes(declaration, &rows))).with_floor(upkeep.map(|u| u.floor_bytes));
+    let new_bytes = new_column_bytes(store, record, canonical_column_bytes(declaration, &rows), capture)?;
+    let need = SpaceNeed::new(released, same_storage, Some(new_bytes)).with_floor(upkeep.map(|u| u.floor_bytes));
     let budget = StorageBudget::of_library(store, capture, ctx.schema()?, ctx.policy, ctx.allowance)?;
     check_budget_before_build(&budget, &need, &record.name)?;
+    ctx.home.check_before_build(&record.name, &need)?;
     let reclaim = ctx.trials.reclaim_for(store, &need, ctx.keep)?;
     check_free_space(upkeep.as_ref(), ctx.library, ctx.library, &need, &reclaim)?;
     std::fs::create_dir_all(out).map_err(AdmissionError::tool)?;
     let input = asset_input(store, ctx.capture, record, declaration, capture, out)?;
-    slot.build(store, ctx.runner, input, ctx.build_workers, &out.join("asset-build"))
+    let package = slot.key().storage_package;
+    let asset = slot.build(store, ctx.runner, input, ctx.build_workers, &out.join("asset-build"))?;
+    if asset.built {
+        ctx.home.record_built(&BuiltAsset { storage: &record.name, package, asset: asset.id, directory: &asset.directory, storage_bytes: asset.asset.storage_bytes, kind: "library" })?;
+    }
+    Ok(asset)
 }
 
-/// The general line: every derivation source of a storage (`derivation`) with its published asset for `capture`
-/// before the storage is built from them. A source whose asset was released, or was never built for this capture, is
+/// Every derivation source of a storage (`derivation`) with its published asset for `capture` before the storage is
+/// built from them (every setting). A source whose asset was released, or was never built for this capture, is
 /// built first by its stored builder ([`build_library_asset`], its own sources first; evidence under
 /// `<out>/source-<name>`). A flat source without an asset is refused by name: its asset comes only from
 /// `gendb prepare-flat-storage`.
@@ -429,7 +447,7 @@ fn reuse_equal_builder(
             continue;
         }
         let reuse = json!({"builder_identity":identity,"from_package":other,"from_asset":asset_id,
-            "basis":"equal builder identity: byte-identical source files compiled with the same toolchain, configuration and codegen options, over the same input (storage::identity); the parts are shared by hard links"});
+            "basis":"equal builder identity: source files of the same identity form (byte-identical up to the bodies of generated proofs, ghost code that Verus erases before code generation) compiled with the same toolchain, configuration and codegen options, over the same input (storage::identity); the parts are shared by hard links"});
         let declared = run_constraints_digest(ctx.schema()?)?;
         let trial = link_trial_asset(store, package_id, capture, declared, &directory, wall_ns, reuse.clone(), &ctx.trials.root())?;
         ctx.trials.record_built(package_id, &package.name, &trial)?;
@@ -445,6 +463,20 @@ fn reuse_equal_builder(
         }));
     }
     Ok(None)
+}
+
+/// The declared-columns estimate of the bytes a build of `package` adds (`canonical`: its declared columns at the
+/// capture's rows, [`canonical_column_bytes`]): for a storage that extends an admitted source (`derived_from.extends`),
+/// less that source's declared columns at the same capture, since its inherited parts are hard links of the source's
+/// parts and add no byte (an estimate at its whole declaration would count the inherited parts again). Otherwise
+/// `canonical`.
+pub fn new_column_bytes(store: &ObjectStore, package: &records::VerusStoragePackageV1, canonical: u64, capture: &CurrentCapture) -> Result<u64, AdmissionError> {
+    let Some(derivation) = package.derived_from.as_ref() else { return Ok(canonical) };
+    let Some(source) = derivation.extends.and_then(|k| derivation.sources.get(k)) else { return Ok(canonical) };
+    let (base, declaration) = super::catalog::admitted_storage(store, source.package)?;
+    let key = capture.asset_key(source.package, &base).map_err(AdmissionError::missing_input)?;
+    let inherited = canonical_column_bytes(&declaration, &key.tables.iter().map(|t| t.rows).collect::<Vec<_>>());
+    Ok(canonical.saturating_sub(inherited))
 }
 
 /// Bytes of the stored columns at their fixed ABI widths (`rows[j]`: stored table `j`'s rows); text counts its

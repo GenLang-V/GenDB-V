@@ -1,0 +1,4 @@
+{"queries": {"Q20": [
+ {"binding_id": "k0", "arguments": ["forest%", "1995-01-01", "CANADA"]},
+ {"binding_id": "k1", "arguments": ["%", "1995-01-01", "GERMANY"]},
+ {"binding_id": "k2", "arguments": ["almond%", "1995-06-01", "JAPAN"]}]}}

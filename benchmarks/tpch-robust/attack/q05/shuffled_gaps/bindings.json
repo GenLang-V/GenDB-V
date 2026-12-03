@@ -1,0 +1,5 @@
+{"queries": {"Q05": [
+  {"binding_id": "asia94", "arguments": ["ASIA", "1994-01-01"]},
+  {"binding_id": "mideast95", "arguments": ["MIDDLE EAST", "1995-01-01"]},
+  {"binding_id": "america97", "arguments": ["AMERICA", "1997-03-15"]}
+]}}

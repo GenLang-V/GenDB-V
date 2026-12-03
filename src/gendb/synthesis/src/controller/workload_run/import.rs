@@ -12,12 +12,16 @@
 //! 3. preparation (`preparation::prepare_workload`, as for `synthesize`): statements, the capture of the request's
 //!    dataset, every statement's preflight under the request's validation policy; refusals close their query;
 //! 4. storages (not under `fixed_flat`): every published storage the ready queries read, with the storages it is built
-//!    from, sources first. Each is seeded from its published author files and manifest, frozen with fresh framework
-//!    files, verified and compiled whole, built over this run's data and registered in the library: the path of the
-//!    `storage_register` tool (`Workbench::check_storage`, `Workbench::register`). `<run>/storages/<name>-v<N>/
-//!    registration.json` (written last) makes a rerun reuse it; a refused attempt is recorded beside it and refuses
-//!    the storages built from it and the queries that read them. Under `fixed_flat` the queries read the prepared
-//!    flat storages (`gendb prepare-flat-storage` with the same request first);
+//!    from, sources first. Each is seeded from its published author files and manifest and frozen with fresh framework
+//!    files. When the library already admitted a version equal to it ([`equal_admitted_version`]: the same author
+//!    files, stored columns, admitted sources, constraint assumption, stored-data declaration and code generation;
+//!    usable in this run), that admitted version is used as it is, as a `continue_from` incumbent uses the storages
+//!    its source admitted: nothing is verified, built or registered again. Otherwise it is verified and compiled
+//!    whole, built over this run's data and registered in the library: the path of the `storage_register` tool
+//!    (`Workbench::check_storage`, `Workbench::register`). `<run>/storages/<name>-v<N>/registration.json` (written
+//!    last) makes a rerun reuse it; a refused attempt is recorded beside it and refuses the storages built from it and
+//!    the queries that read them. Under `fixed_flat` the queries read the prepared flat storages (`gendb
+//!    prepare-flat-storage` with the same request first);
 //! 5. queries: one import session per ready query (`controller::import`, at most `max_concurrent_queries` at once):
 //!    its author files frozen with fresh framework files over the admitted storages, evaluated, qualified and closed by
 //!    the query role;
@@ -41,11 +45,18 @@ use crate::controller::request::WorkloadRequest;
 use crate::controller::session::RetainedRole;
 use crate::published::{PublishedQuery, PublishedRun, PublishedStorage, seed_storage_workspace};
 use crate::query::QuerySession;
-use crate::storage::freeze::freeze_storage;
-use gendb_artifacts::verus as library_records;
-use gendb_artifacts::{ContentId, ObjectStore};
+use crate::query::candidate::CompilerChoice;
+use crate::storage::catalog;
+use crate::storage::freeze::{FrozenStorage, freeze_storage};
+use crate::storage::manifest::DataPolicy;
+use crate::storage::policy::StoredDataPolicy;
+use gendb_artifacts::verus::{self as library_records, VerusDerivationV1, VerusSourceOwnerV1, VerusStoragePackageV1};
+use gendb_artifacts::{ContentId, ObjectStore, blob_id};
+use gendb_frontend::ast::TableDef;
 use gendb_frontend::parser::SqlParser;
+use gendb_verification::admission::storage::run_constraints_digest;
 use gendb_verification::admission::{AdmissionError, FailureClass};
+use gendb_verification::obligations::DeclaredSource;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -65,6 +76,9 @@ pub async fn import(request_path: &Path, published_dir: &Path, run_dir: &Path, f
     let request = WorkloadRequest::read(request_path)?;
     request.validate()?;
     refuse_engine_request(&request)?;
+    if request.cases.is_some() {
+        return Err(WorkloadError::invalid("an import admits published packages without an author: a request with cases is a synthesis request"));
+    }
     if let Some(index) = request.queries.iter().position(|q| q.reselect_from.is_some() || q.continue_from.is_some()) {
         return Err(WorkloadError::invalid(format!("queries[{index}] names reselect_from or continue_from: an import admits published packages, not another session's")));
     }
@@ -248,18 +262,35 @@ fn import_storages(
             records::create_dir(&attempt).map_err(AdmissionError::tool)?;
             let frozen_dir = attempt.join("frozen");
             let frozen = freeze_storage(&workspace, &manifest, &frozen_dir, bench.schema(), Some(&store), &BTreeMap::new())?;
+            let published_record = json!({"format_version":1,"storage":label,"name":storage.name,"published_storage":storage.crate_src,"attempt":attempt});
+            let content = StorageContent::of_frozen(&frozen, &frozen_dir)?;
+            if let Some(admitted) = equal_admitted_version(&store, bench.schema(), &request.storage_policy, &storage.name, &content)? {
+                let mut record = published_record;
+                record["package"] = json!(admitted.package);
+                record["admission"] = json!(admitted.admission);
+                record["admitted_now"] = json!(false);
+                record["reused"] = json!(REUSED_ADMITTED_VERSION);
+                return Ok((admitted.package, record));
+            }
             let (mut checked, _) = bench.check_storage(&frozen, &frozen_dir, &attempt.join("check"), &BTreeSet::new())?;
             let registered_by = json!({"role":"import","published_storage":storage.crate_src,"run":root});
             let admitted = bench.register(&mut checked, &frozen, registered_by)?;
-            Ok((admitted, checked))
+            let mut record = published_record;
+            record["package"] = json!(admitted.package);
+            record["admission"] = json!(admitted.admission);
+            record["asset"] = json!(admitted.asset);
+            record["admitted_now"] = json!(admitted.admitted_now);
+            record["check"] = checked.record;
+            Ok((admitted.package, record))
         });
         match outcome {
-            Ok((admitted, checked)) => {
-                let record = json!({"format_version":1,"storage":label,"name":storage.name,"published_storage":storage.crate_src,"attempt":attempt,
-                    "package":admitted.package,"admission":admitted.admission,"asset":admitted.asset,"admitted_now":admitted.admitted_now,"check":checked.record});
+            Ok((package, record)) => {
                 records::write_new_json(&registration, &record)?;
-                eprintln!("import: storage {label} admitted (package {})", admitted.package);
-                outcomes.insert(label.clone(), Ok(admitted.package));
+                match record["reused"].is_string() {
+                    true => eprintln!("import: storage {label} is the library's admitted version (package {package})"),
+                    false => eprintln!("import: storage {label} admitted (package {package})"),
+                }
+                outcomes.insert(label.clone(), Ok(package));
                 summaries.push(storage_outcome(&label, &record, &registration));
             }
             Err(error) => {
@@ -277,10 +308,127 @@ fn import_storages(
     Ok((outcomes, summaries))
 }
 
-/// The summary entry of an admitted storage.
+/// The summary entry of an admitted storage (`reused`: present when it is the library's admitted version).
 fn storage_outcome(label: &str, record: &Value, path: &Path) -> Value {
-    json!({"storage":label,"status":"admitted","package":record["package"],"admission":record["admission"],"asset":record["asset"],
-        "admitted_now":record["admitted_now"],"record":path})
+    let mut outcome = json!({"storage":label,"status":"admitted","package":record["package"],"admission":record["admission"],"asset":record["asset"],
+        "admitted_now":record["admitted_now"],"record":path});
+    if record["reused"].is_string() {
+        outcome["reused"] = record["reused"].clone();
+    }
+    outcome
+}
+
+/// What decides whether a published storage is a version the library already admitted ([`equal_admitted_version`]).
+/// Framework files are not part of it: a fresh generation may differ in text from the admitted build's, and the
+/// admitted version carries its own checked build, which a query's admission composes with as with any admitted
+/// storage. The descriptive texts (part labels, layout, the reasons of the part declarations) are not part of it
+/// either: a published manifest may omit them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StorageContent {
+    /// Author files (the interface and the builder), relative to the crate's `src/`, with the blob id of their bytes.
+    author_files: BTreeMap<String, ContentId>,
+    /// The stored columns (the declaration the framework files are generated from).
+    declaration: DeclaredSource,
+    /// The admitted storages it is built from, in use order, and the one it extends.
+    derivation: Option<VerusDerivationV1>,
+    /// Whether its builder assumes the run's declared integrity constraints (storage entry v2).
+    assumes_declared_constraints: bool,
+    /// The stored-data declaration per part: part, table, kind and columns (empty for the free-text form).
+    declared_parts: Vec<(usize, String, String, Vec<String>)>,
+    /// rustc code generation options, as Verus is given them (`opt-level=<n>`, `target-cpu=<cpu>`).
+    codegen: Vec<String>,
+}
+
+impl StorageContent {
+    /// The content of the frozen storage `frozen` (frozen under `frozen_dir`).
+    fn of_frozen(frozen: &FrozenStorage, frozen_dir: &Path) -> Result<Self, AdmissionError> {
+        let src = frozen_dir.join("crate").join("src");
+        let author_files = frozen
+            .author_files
+            .iter()
+            .map(|path| Ok((path.clone(), blob_id(&std::fs::read(src.join(path)).map_err(AdmissionError::tool)?))))
+            .collect::<Result<_, AdmissionError>>()?;
+        Ok(Self {
+            author_files,
+            declaration: frozen.declaration.clone(),
+            derivation: frozen.derivation.clone(),
+            assumes_declared_constraints: frozen.manifest.uses_declared_constraints,
+            declared_parts: declared_parts(&frozen.manifest.data_policy),
+            codegen: compiler_codegen(&frozen.compiler),
+        })
+    }
+
+    /// The content of the admitted package `id` (`package` its record): its checked build's author sources and
+    /// codegen options, its record, and the stored-data declaration of its registration.
+    fn of_admitted(store: &ObjectStore, id: ContentId, package: &VerusStoragePackageV1) -> Result<Self, AdmissionError> {
+        let build = library_records::storage_build(store, package).map_err(AdmissionError::tool)?;
+        let author_files = build.sources.iter().filter(|s| s.owner == VerusSourceOwnerV1::Agent).map(|s| (s.path.clone(), s.blob)).collect();
+        let declaration = serde_json::from_value(package.declaration.clone()).map_err(|e| AdmissionError::tool(format!("storage {} declaration: {e}", package.name)))?;
+        let description = catalog::description_of(store, id, &package.name)?;
+        let data_policy: DataPolicy = serde_json::from_value(description["data_policy"].clone()).unwrap_or_default();
+        Ok(Self {
+            author_files,
+            declaration,
+            derivation: package.derived_from.clone(),
+            assumes_declared_constraints: package.assumed_constraints.is_some(),
+            declared_parts: declared_parts(&data_policy),
+            codegen: build_codegen(&build.argv),
+        })
+    }
+}
+
+/// The codegen options a frozen crate's compiler choice gives Verus (as `gendb_verification::verus::verus_args`
+/// writes them after `-C`).
+fn compiler_codegen(choice: &CompilerChoice) -> Vec<String> {
+    let mut codegen = vec![format!("opt-level={}", choice.opt_level.min(3))];
+    codegen.extend(choice.target_cpu.as_ref().map(|cpu| format!("target-cpu={cpu}")));
+    codegen
+}
+
+/// The codegen options of a recorded Verus argv: every value after `-C`, in order.
+fn build_codegen(argv: &[String]) -> Vec<String> {
+    argv.windows(2).filter(|pair| pair[0] == "-C").map(|pair| pair[1].clone()).collect()
+}
+
+/// The meaning of a stored-data declaration, without its reasons: per part, its index, table, kind and columns.
+fn declared_parts(policy: &DataPolicy) -> Vec<(usize, String, String, Vec<String>)> {
+    match policy {
+        DataPolicy::Parts(parts) => parts.iter().map(|p| (p.part, p.table.clone(), p.kind.name().to_string(), p.columns.clone())).collect(),
+        DataPolicy::Text(_) => vec![],
+    }
+}
+
+/// `reused` of a registration record whose storage is the library's admitted version.
+const REUSED_ADMITTED_VERSION: &str = "the library's admitted version of this published storage (equal content): used as admitted, not verified, built or registered again";
+
+/// An admitted version of a storage, by its admission and package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdmittedVersion {
+    admission: ContentId,
+    package: ContentId,
+}
+
+/// The newest admitted version of storage `name` whose content equals `content` and which this run may use: its
+/// builder's constraint assumption fits the run's declarations over `schema` (the exact-set rule) and `policy` does
+/// not exclude it. `None` when there is none (the published storage is then checked and registered as a new version).
+fn equal_admitted_version(
+    store: &ObjectStore,
+    schema: &[TableDef],
+    policy: &StoredDataPolicy,
+    name: &str,
+    content: &StorageContent,
+) -> Result<Option<AdmittedVersion>, AdmissionError> {
+    let declared = run_constraints_digest(schema)?;
+    for (admission, version) in library_records::storage_versions(store, name).map_err(AdmissionError::tool)? {
+        let package: VerusStoragePackageV1 = store.read(version.package).and_then(|o| o.decode()).map_err(AdmissionError::tool)?;
+        if package.check_declared_constraints(declared).is_err() || policy.ineligible(store, version.package, name)?.is_some() {
+            continue;
+        }
+        if StorageContent::of_admitted(store, version.package, &package)? == *content {
+            return Ok(Some(AdmittedVersion { admission, package: version.package }));
+        }
+    }
+    Ok(None)
 }
 
 /// Phase 5: one import session per ready query whose storages are admitted; the others are refused by name. Returns
@@ -385,4 +533,86 @@ fn query_outcome(root: &Path, index: usize, name: Option<&str>, published: &str,
         "published_query":published,
         "admission":outcome["qualification"][0]["result"]["admission"],"error":if status == "admitted" { Value::Null } else { error },
         "resumable":status == "framework_error","session":query_directory(root, index).join("summary.json")})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::engine_library::tests::{Fixture, payload, remove_scratch, schema};
+
+    /// The content of the fixture's admitted storage `name` storing `lineitem(l_a, l_b)` as one base payload part,
+    /// as a frozen published copy of it would have (the fixture's build records no codegen option).
+    fn fixture_content(name: &str) -> StorageContent {
+        let selection = BTreeMap::from([(0, BTreeSet::from([0, 1]))]);
+        StorageContent {
+            author_files: BTreeMap::from([
+                ("builder/mod.rs".to_string(), blob_id(format!("BUILDER {name}").as_bytes())),
+                (format!("stores/{name}/interface/mod.rs"), blob_id(format!("INTERFACE {name}").as_bytes())),
+            ]),
+            declaration: DeclaredSource::for_storage(&schema(), &selection).unwrap(),
+            derivation: None,
+            assumes_declared_constraints: false,
+            declared_parts: vec![(0, "lineitem".into(), "base_payload".into(), vec!["l_a".into(), "l_b".into()])],
+            codegen: vec![],
+        }
+    }
+
+    /// A published storage equal to an admitted version is that version (the import then verifies, builds and
+    /// registers nothing); any difference in an author file, the stored columns, the sources, the constraint
+    /// assumption, the stored-data declaration or the codegen options makes it a new version. The reasons of a part
+    /// declaration are not compared.
+    #[test]
+    fn a_published_storage_equal_to_an_admitted_version_is_that_version() {
+        let root = crate::controller::test_support::scratch_root("import-equal-admitted-storage");
+        let mut fixture = Fixture::new(&root, "library");
+        let package = fixture.storage("store_a", &[(0, &[0, 1])], payload("lineitem", &["l_a", "l_b"]), None, 1);
+        let physical = StoredDataPolicy::PhysicalOnly { eligible_storages: vec![] };
+        let found = |content: &StorageContent| equal_admitted_version(&fixture.store, &schema(), &physical, "store_a", content).unwrap().map(|v| v.package);
+
+        let equal = fixture_content("store_a");
+        assert_eq!(found(&equal), Some(package));
+        let admission = equal_admitted_version(&fixture.store, &schema(), &physical, "store_a", &equal).unwrap().unwrap().admission;
+        assert!(library_records::storage_versions(&fixture.store, "store_a").unwrap().iter().any(|(id, v)| *id == admission && v.package == package));
+
+        let mut builder = equal.clone();
+        builder.author_files.insert("builder/mod.rs".into(), blob_id(b"BUILDER store_a, changed"));
+        let mut extra = equal.clone();
+        extra.author_files.insert("builder/more.rs".into(), blob_id(b"MORE"));
+        let mut columns = equal.clone();
+        columns.declaration = DeclaredSource::for_storage(&schema(), &BTreeMap::from([(0, BTreeSet::from([0]))])).unwrap();
+        let mut derived = equal.clone();
+        derived.derivation = Some(VerusDerivationV1 { sources: vec![], extends: None });
+        let mut constraints = equal.clone();
+        constraints.assumes_declared_constraints = true;
+        let mut parts = equal.clone();
+        parts.declared_parts[0].2 = "index_keys".into();
+        let mut codegen = equal.clone();
+        codegen.codegen = compiler_codegen(&CompilerChoice::default());
+        for (what, content) in [("builder", builder), ("extra file", extra), ("columns", columns), ("derivation", derived), ("constraints", constraints), ("parts", parts), ("codegen", codegen)] {
+            assert_eq!(found(&content), None, "{what}");
+        }
+        assert_eq!(found(&fixture_content("store_b")), None, "another storage's files");
+
+        let with_reason = |why: &str| DataPolicy::Parts(vec![serde_json::from_value(json!({"part":0,"table":"lineitem","kind":"base_payload","columns":["l_a"],"why":why})).unwrap()]);
+        assert_eq!(declared_parts(&with_reason("the one copy")), declared_parts(&with_reason("as published")));
+        remove_scratch(&root);
+    }
+
+    /// The codegen options of a frozen crate's compiler choice read the same as those of the Verus argv that choice
+    /// gives (`verus_args`: `-C opt-level=<n>`, optionally `-C target-cpu=<cpu>`).
+    #[test]
+    fn codegen_options_of_a_compiler_choice_and_of_its_recorded_argv_agree() {
+        let argv = |extra: &[&str]| {
+            let mut argv: Vec<String> = ["crate/src/lib.rs", "--edition=2021", "--crate-type=cdylib", "--crate-name=gendb_storage", "--no-cheating", "--output-json", "--error-format=json", "-C", "opt-level=3"]
+                .map(String::from)
+                .to_vec();
+            argv.extend(extra.iter().map(|s| s.to_string()));
+            argv.extend(["--num-threads", "8", "--compile", "-o", "lib.so"].map(String::from));
+            argv
+        };
+        let native = CompilerChoice { opt_level: 3, target_cpu: Some("native".into()) };
+        assert_eq!(build_codegen(&argv(&["-C", "target-cpu=native"])), compiler_codegen(&native));
+        assert_eq!(build_codegen(&argv(&[])), compiler_codegen(&CompilerChoice::default()));
+        assert_ne!(build_codegen(&argv(&[])), compiler_codegen(&native));
+    }
 }

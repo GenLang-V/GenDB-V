@@ -1,0 +1,5 @@
+{"queries": {"Q15": [
+  {"binding_id": "sum", "arguments": ["1995-01-01"]},
+  {"binding_id": "neg", "arguments": ["1996-04-01"]},
+  {"binding_id": "tie", "arguments": ["1997-07-01"]}
+]}}

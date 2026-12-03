@@ -1,0 +1,14 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 4303,
+ "trial_bytes": 60000000,
+ "data_bytes": 1800000000,
+ "note": {
+  "weakness": "o_orderkey ascends with o_orderdate (keys assigned in time order, with gaps), so the window orders are one contiguous key range: the incumbent's tasks split lineitem into equal row chunks and give the window work to the few tasks whose chunk holds that range; plus 40 giant orders (~100K lines each, all on time but the last) inside the windows",
+  "where": [
+   "verus/src/agent/plan.rs:make_tasks",
+   "verus/src/agent/task.rs:MTask::run"
+  ],
+  "why": "Sequential keys assigned at insert time are the common case in operational databases; a few huge orders (bulk/contract orders) are allowed by the schema. 20M lines: the window range is ~3.8% of the rows, i.e. 2-3 of 64 chunks."
+ }
+}

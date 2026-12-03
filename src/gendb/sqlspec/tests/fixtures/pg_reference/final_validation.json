@@ -1,6 +1,6 @@
 {
  "fixture": "final_validation",
- "description": "VERUS_SQL T6 final check: IN lists newly accepted by frontend v2 (PostgreSQL common type), with a one-row table because queries without FROM are refused, plus one table-backed empty-string/NULL/escaped-text bag (copy_text_edges has no tables, so the evaluator never ran it).",
+ "description": "IN lists (PostgreSQL common type), with a one-row table because queries without FROM are refused, plus one table-backed empty-string/NULL/escaped-text bag (copy_text_edges has no tables, so the evaluator does not run it).",
  "ddl": [{"sql": "CREATE TABLE one (id integer NOT NULL);\nCREATE TABLE t (v text);"}],
  "tables": [
   {"name": "one", "columns": ["id"], "rows": [[1]]},

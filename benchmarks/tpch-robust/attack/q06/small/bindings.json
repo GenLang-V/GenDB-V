@@ -1,0 +1,5 @@
+{"queries": {"Q06": [
+ {"binding_id": "all_pass", "arguments": ["1995-01-01", "0.05", "51"]},
+ {"binding_id": "year_mid", "arguments": ["1995-01-01", "0.06", "24"]},
+ {"binding_id": "half_year", "arguments": ["1995-07-01", "0.02", "10"]}
+]}}

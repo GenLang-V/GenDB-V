@@ -6,7 +6,7 @@
 use crate::prompts::{EarlyStop, RuntimeTarget};
 use gendb_frontend::parser::SqlParser;
 use gendb_storage::import::{PreparedSource, SqlReference};
-use gendb_verification::admission::execution::CandidateRunner;
+use gendb_verification::admission::execution::{AnswerVerdicts, CandidateRunner};
 use gendb_verification::admission::{
     AdmissionError, BindingOrigin, BindingReference, LegacyReferenceAttestation, QueryPreflight, Refused, Statement, StatementInputs, StatementValidation,
     load_evidence, load_references, preflight, prepared_references, record_preflight_evidence, reuse_preflight,
@@ -49,6 +49,10 @@ pub struct QuerySession {
     /// against them (target, early-stop bar, met). Empty and `None` for correctness.
     pub runtime_targets: Vec<RuntimeTarget>,
     pub early_stop: Option<EarlyStop>,
+    /// The verdicts of the answers this session has compared with its references: an answer compared
+    /// before at its binding is not compared again (`admission::execution::AnswerVerdicts`; kept with this session's
+    /// preflight and references only).
+    pub verdicts: AnswerVerdicts,
 }
 
 impl QuerySession {
@@ -87,7 +91,7 @@ impl QuerySession {
             let preflight = preflight(statement, &inputs, reference, parser, &worker_counts, validation).await?;
             let references = prepared_references(&preflight, reference).await;
             eprintln!("preflight {label}: formal_proofs statement check in {:.1} s (no evaluators, tiny cases or references)", started.elapsed().as_secs_f64());
-            return Ok(Self { preflight, references, inputs, runner, worker_counts, performance, runtime_targets: vec![], early_stop: None });
+            return Ok(Self { preflight, references, inputs, runner, worker_counts, performance, runtime_targets: vec![], early_stop: None, verdicts: AnswerVerdicts::default() });
         }
         let earlier = match preflight_from {
             PreflightFrom::Earlier { from, .. } => match load_evidence(&statement, &inputs, from) {
@@ -156,7 +160,7 @@ impl QuerySession {
             }
         }
         record_preflight_evidence(&preflight, &references, &inputs, references_from).map_err(|e| Refused::at(e, json!({"stage":"preflight_evidence"})))?;
-        Ok(Self { preflight, references, inputs, runner, worker_counts, performance, runtime_targets: vec![], early_stop: None })
+        Ok(Self { preflight, references, inputs, runner, worker_counts, performance, runtime_targets: vec![], early_stop: None, verdicts: AnswerVerdicts::default() })
     }
 
     /// The session with the user's runtime targets and early stop of its objective (shown in local trials).

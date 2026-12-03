@@ -144,3 +144,28 @@ pub const ENGINE_TOOLS: &str = "\
 - **Unverified runs.** `trial` and `profile` accept `verification: \"not_run\"`: the frozen crate is compiled with `rust_verify --no-verify` (no proof obligation checked; source rules and `--no-cheating` unchanged) and run on the real data with the same comparisons. `storage_build` accepts the same for an unverified storage build. Every such result is labelled `diagnostic_unverified`; it never counts as a submission, proof, admission or official measurement. Instrumentation inside the crate (clock reads, logging) needs `external_body`, which every GenDB job refuses; keep it in your own scratch builds.
 - **Caching.** A proof check or compile of identical crate content is reused, never rerun; results say `reused`.
 - **`catalog`** re-reads the library now: other sessions may admit storages meanwhile. It is a snapshot, not a reservation: registration enforces the budget.";
+
+/// The schema-engine line's advice in its own words (this line keeps them; the general line and the template kinds
+/// read `work.md`, `prompts::texts::REF_WORK`).
+pub const PROOF_ADVICE: &str = "\
+**Proofs.**
+- Decompose a proof into small lemmas, each with a narrow purpose (one row-evaluation step, one loop invariant step, one merge step).
+- On an rlimit failure, profile it: `verus --profile` (through `toolchain.json` `direct_verus`, run from `verus-tmp/`; see `direct_profiling`) shows which definitions are over-expanded. Then hide those definitions (`#[verifier::opaque]` / `hide`, revealed only where needed), add one-step unfold lemmas, or split the proof. **Do not raise rlimit.**
+- Verify modules or single functions while you iterate (`toolchain.json` `scoped_verify`); the official check is always the whole crate.";
+pub const REUSE_ADVICE: &str = "\
+**Reuse.**
+- Search the index of all admitted code, proofs and general modules before writing a piece yourself (`files.search_index`: name, one-line description and specification of each item). Copy a module as-is or adapt it; you decide. Nothing is composed automatically, and Verus checks everything again in your crate.
+- The framework's helper lemmas in `link/**` and `bridge/**` are public; call them instead of copying them.
+- When a piece of your code or proof is naturally general (sort, codec, dictionary, key directory, top-k, LIKE, GROUP BY lemma, parallel split and merge), write it as a separate module under a topic folder of `src/agent/` with a specification that mentions no query constants and no single layout, and a one-line description in its module header (`//! <description>`). GenDB indexes it at admission for later authors. Do this when the piece is naturally general; it is not required.";
+pub const PARALLEL_ADVICE: &str = "\
+**Parallelism.** The worker count of a cell is the **maximum** the call may use, not a requirement: fewer threads, or a serial path, is fine where it is faster (`parallel.json`).";
+pub const CHECK_ECONOMY: &str = "\
+**Check economy.** Once a check passes, repeat it only after a meaningful code or specification change, to diagnose a concrete failure, or to settle a check that is still unresolved. Identical code is never checked twice: proof checks and compiles are cached per exact crate content. Do not sweep solver settings (rlimit, seeds) or rerun passing proofs to measure margin. Trials, repairs and the measurements your design needs are not limited by this.";
+
+/// The submission rule of a round (the round's one submission; `manifest` names the manifest file).
+pub fn engine_submission(manifest: &str) -> String {
+    format!(
+        "# Submission\n\nA submission is the call's structured JSON result `{{candidate_manifest, rationale, data_access_analysis}}`. The schema is enforced; `rationale` and `data_access_analysis` are short, nonempty texts. Submitting ends this call (write `NOTES.md` first).\n\n`candidate_manifest`: your `{manifest}`. {}.",
+        crate::controller::author::CANDIDATE_MANIFEST_RULE
+    )
+}

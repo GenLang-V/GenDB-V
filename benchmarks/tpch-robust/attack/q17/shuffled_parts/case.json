@@ -1,0 +1,16 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 17,
+ "trial_bytes": 33554432,
+ "data_bytes": 4800000000,
+ "note": {
+  "weakness": "The selected part keys come in part-row order; when the part table is not in key order the incumbent's key set has no directory and finds each candidate's slot by a linear search over all selected keys (O(hits x keys)). Skewed brand/container values select 50% or 5% of the parts: the fixed-size filters saturate and every row becomes a candidate; the group and qualify passes run serially over millions of hits.",
+  "where": [
+   "verus/src/agent/common/keyset.rs:420",
+   "verus/src/agent/common/keyset.rs:246",
+   "verus/src/agent/group.rs:92",
+   "verus/src/agent/qualify.rs:251"
+  ],
+  "why": "Rows of a table are in insertion order; parts inserted or rewritten by another loader are in any key order, and brand/container values can be as few and as uneven as a catalogue has. 40M lineitem rows and 4M parts: the linear search is quadratic, so this size already makes it exceed the call limit; larger key sets only add the cache effects of the 2M-key lookup structure (32-64 MB, beyond L3), which this size already shows."
+ }
+}

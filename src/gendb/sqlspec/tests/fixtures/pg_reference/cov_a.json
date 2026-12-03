@@ -1,6 +1,6 @@
 {
  "fixture": "cov_a",
- "description": "VERUS_SQL_COVERAGE task A: MIN/MAX over int4, int8, numeric, date, timestamp, text, varchar and char(n) (NULLs ignored; empty and all-NULL input give NULL; group 2 is all-NULL), extrema over equal numerics of different display scales (COALESCE of numeric(6,1) and numeric(6,2); the displayed representative is plan-dependent, R1/D2: value-only columns), and COUNT/SUM/AVG(DISTINCT) with NULLs and with 1.0/1.00 duplicates; MIN/MAX(DISTINCT).",
+ "description": "MIN/MAX over int4, int8, numeric, date, timestamp, text, varchar and char(n) (NULLs ignored; empty and all-NULL input give NULL; group 2 is all-NULL), extrema over equal numerics of different display scales (COALESCE of numeric(6,1) and numeric(6,2); the displayed representative is plan-dependent: value-only columns), and COUNT/SUM/AVG(DISTINCT) with NULLs and with 1.0/1.00 duplicates; MIN/MAX(DISTINCT).",
  "ddl": [
   {
    "sql": "CREATE TABLE m (id integer NOT NULL, g integer NOT NULL, i integer, b bigint, n numeric(10,2), p numeric(6,1), q numeric(6,2), d date, ts timestamp, s text, v varchar(8), c char(4), f boolean);"
@@ -139,7 +139,7 @@
     "lo",
     "hi"
    ],
-   "note": "group 1 values 1.0, 1.00, 3.00, 3.0: equal extremes of different scales (Verus keeps the first, R1)"
+   "note": "group 1 values 1.0, 1.00, 3.00, 3.0: equal extremes of different scales (Verus keeps the first)"
   },
   {
    "name": "distinct_mixed_scale",

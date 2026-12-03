@@ -329,17 +329,17 @@ fn a_zero_turn_result_before_the_resumed_init_is_not_a_second_result() {
 /// its session totals counted once, and the earlier result kept in `superseded-results.json`.
 #[test]
 fn background_subagent_results_settle_with_the_last_result_on_every_path() {
-    let saved = include_str!("testdata/b1-s2-c2-background-subagents.jsonl");
+    let saved = include_str!("testdata/background-subagents.jsonl");
     let [first, last]: [Value; 2] = saved.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|event| event["type"] == "result").collect::<Vec<_>>().try_into().unwrap();
     let session = "de7eca39-d247-477a-97e8-d860e084fe59";
     let version = "2.1.286 (Claude Code)";
-    let root = scratch("b1-background-subagents");
+    let root = scratch("background-subagents");
     let workspace = root.join("author");
     fs::create_dir_all(&workspace).unwrap();
     fs::write(workspace.join("verus-engine.json"), "{}").unwrap();
     let terminal = terminal_result(saved).unwrap();
     assert_eq!((terminal.event.clone(), terminal.superseded.clone(), terminal.refusal), (last.clone(), vec![first.clone()], None));
-    let mut ledger = Ledger::open(&root, json!({"fixture":"b1-s2-c2"}), Limits { max_cost_usd: Money::parse("100").unwrap(), ..limits(3600) }).unwrap();
+    let mut ledger = Ledger::open(&root, json!({"fixture":"background-subagents"}), Limits { max_cost_usd: Money::parse("100").unwrap(), ..limits(3600) }).unwrap();
     ledger.state.session_id = session.into();
     for path in ["live", "process-exit", "controller-loss"] {
         let call = match path {
@@ -396,7 +396,7 @@ fn background_subagent_results_settle_with_the_last_result_on_every_path() {
 /// sub-agent `task_started` event alone.
 #[test]
 fn several_results_without_subagents_are_still_refused() {
-    let saved = include_str!("testdata/b1-s2-c2-background-subagents.jsonl");
+    let saved = include_str!("testdata/background-subagents.jsonl");
     let session = "de7eca39-d247-477a-97e8-d860e084fe59";
     let root = scratch("several-results");
     let workspace = root.join("author");

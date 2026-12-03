@@ -9,7 +9,9 @@
 //! - `provider`: `bash` leading its own owned group, stopped by SIGINT (as the author provider), with a background
 //!   `sleep` in its group (`provider-child`; a non-interactive shell's background job ignores SIGINT) and a
 //!   `setsid sleep` in a session of its own (`provider-setsid`; as the author's Bash calls);
-//! - `worker`: `timeout 600 sleep 600` leading its own owned group, stopped by SIGTERM (as a worker child);
+//! - `worker`: `timeout 600 sleep 600` leading its own owned group, stopped by SIGTERM, started as a worker child is:
+//!   through the worker's guard (`process_stop::guarded`: this executable's `worker --guard`, which arms the death signal
+//!   and becomes `timeout` by `exec`, so no `fork` of the controller);
 //! - `escaped`: a `setsid sleep` whose shell exited at once, so it is no longer the controller's descendant: only the
 //!   launch tag in its environment names it.
 //!
@@ -37,6 +39,13 @@ const READY_FILE: &str = "ready.json";
 const AFTER_THE_WAIT: &str = "after-the-wait";
 
 fn main() {
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if arguments.get(1).is_some_and(|word| word == gendb_runtime::worker::WORKER_SUBCOMMAND) {
+        // As the gendb executable: the worker subcommand (here only its guard, `process_stop::guarded`, which returns
+        // only when it could not become its program).
+        let _ = gendb_runtime::worker::worker_main(&arguments[2..]);
+        std::process::exit(1);
+    }
     if let Some(run) = std::env::var_os(RUN_VARIABLE) {
         controller(Path::new(&run));
     }
@@ -72,9 +81,8 @@ fn controller(run: &Path) -> ! {
     die_with_controller(&mut provider, libc::SIGINT);
     let provider = provider.spawn().unwrap();
     let provider_group = own_group(provider.id(), libc::SIGINT, "provider stand-in");
-    let mut worker = Command::new("timeout");
+    let mut worker = process_stop::guarded(&std::env::current_exe().unwrap(), libc::SIGTERM, "timeout");
     worker.args(["600", "sleep", "600"]).process_group(0);
-    die_with_controller(&mut worker, libc::SIGTERM);
     let worker = worker.spawn().unwrap();
     let worker_group = own_group(worker.id(), libc::SIGTERM, "worker stand-in");
     let escaped = Command::new("bash")

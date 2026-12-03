@@ -29,7 +29,7 @@ const CAPTURE_VERSION_FILE: &str = "capture-version.txt";
 const LEGACY_CAPTURE_VERSION_FILE: &str = "identity.sha256";
 const VIEW_FILE: &str = "view.json";
 /// Metadata files of the earlier version's non-canonical encodings.
-const V7_ONLY_FILES: [&str; 2] = ["decimal-views.json", "registered-views.json"];
+const EARLIER_VERSION_ONLY_FILES: [&str; 2] = ["decimal-views.json", "registered-views.json"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,9 +293,9 @@ pub(super) fn read_capture_version(archive: &Path) -> Result<String> {
     fs::read_to_string(&path).map_err(StorageIoError::file(&path))
 }
 
-pub(super) fn refuse_v7_only_archive(archive: &Path) -> Result<()> {
-    match V7_ONLY_FILES.into_iter().find(|file| archive.join(file).exists()) {
-        Some(file) => Err(StorageIoError::V7Only {
+pub(super) fn refuse_earlier_version_archive(archive: &Path) -> Result<()> {
+    match EARLIER_VERSION_ONLY_FILES.into_iter().find(|file| archive.join(file).exists()) {
+        Some(file) => Err(StorageIoError::EarlierVersionOnly {
             path: archive.to_path_buf(),
             file,
         }),

@@ -1,5 +1,5 @@
-//! Typed refusals and failures of a worker run. `Display` keeps the earlier version's texts where one existed; callers match
-//! variants, not strings (for example [`WorkerError::ChildFailed`] with [`super::ChildFailure::timed_out`]).
+//! Typed refusals and failures of a worker run. `Display` keeps the earlier version's texts where one existed; callers
+//! match variants, not strings (for example [`WorkerError::ChildFailed`] with [`super::ChildFailure::timed_out`]).
 
 use super::parent::ChildFailure;
 use crate::abi::AbiError;
@@ -29,6 +29,9 @@ pub enum WorkerError {
     Answer(AnswerError),
     /// Parent side: the child ended without writing a result (crash, abort, refusal, or the caller's timeout).
     ChildFailed(ChildFailure),
+    /// Parent side: the caller's host lease for the child's calls could not be taken (`super::CallsLease`); no child
+    /// was started.
+    Lease(String),
 }
 
 impl fmt::Display for WorkerError {
@@ -58,6 +61,7 @@ impl fmt::Display for WorkerError {
                 failure.signal,
                 failure.stderr.trim()
             ),
+            Self::Lease(reason) => write!(f, "timing lease: {reason}"),
         }
     }
 }

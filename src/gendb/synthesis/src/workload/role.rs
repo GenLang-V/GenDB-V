@@ -10,12 +10,15 @@
 //! `qualify` checks coverage again and registers every storage (admission; nothing is rebuilt; each registration within
 //! the storage budget, `storage::budget`); `close` records the admitted storages. The objective admits the first verified, built
 //! submission; the author compares layouts with the tools before submitting. Local jobs run through the same
-//! [`Workbench`] as the query role's.
+//! [`Workbench`] as the query role's. In the step of robust code synthesis over designed storage the step wraps the
+//! role (`generalization::StepRole`, the template kind's storage subject `generalization::subjects::template`): it
+//! gives the role its case facts for the author's inputs ([`StorageAuthorRole::prepare_author`]) and runs the case
+//! tools on the role's bench; the role's evaluation and decision stay its own.
 
 use super::submission::{FrozenWorkloadCandidate, freeze_workload};
 use crate::controller::author::CandidateSubmission;
 use crate::controller::records::{write_json_atomic, write_new_json};
-use crate::controller::session::{LocalJobs, LocalSessionEndpoint};
+use crate::controller::session::{JobStart, JobTicket, LocalJobs, LocalSessionEndpoint};
 use crate::controller::{QualificationAttempt, RunRequest, SynthesisRole, Trial};
 use crate::prompts::StoragePolicy;
 use crate::prompts::policy::RuntimeTarget;
@@ -55,8 +58,17 @@ impl StorageAuthorRole {
         Self { bench, config }
     }
 
-    fn prepare_workspace(&mut self, request: &RunRequest, workspace: &Path) -> Result<Value, AdmissionError> {
+    /// The session's bench (a wrapping role's jobs run on it too).
+    pub fn bench(&mut self) -> &mut Workbench {
+        &mut self.bench
+    }
+
+    /// Write the author's workspace, the workload contract bundle and the tool context; returns the prepared context.
+    /// In a run with cases, `case_facts` gives the session's case facts once the workspace is open (its canonical path):
+    /// they are in the context and the contract, and the case tools are offered.
+    pub fn prepare_author(&mut self, request: &RunRequest, workspace: &Path, case_facts: Option<&dyn Fn(&Path) -> Value>) -> Result<Value, AdmissionError> {
         let workspace = self.bench.open_workspace(workspace)?;
+        let case_facts = case_facts.map(|facts| facts(&workspace));
         let store = self.bench.store()?;
         let inputs = StorageBriefInputs {
             statements: &self.bench.statements,
@@ -70,6 +82,7 @@ impl StorageAuthorRole {
             free_bytes: crate::query::assets::free_bytes_at(&workspace),
             data_allowance: self.bench.config.live_bytes_allowance,
             storage_policy: &self.bench.config.storage_policy,
+            cases: case_facts.as_ref(),
         };
         let context = storage_brief::write_workload_contract(&workspace, &inputs)?;
         let tool_context = self.bench.tool_context(AuthorRole::WorkloadStorage, workspace.join(storage_brief::CONTRACT_DIRECTORY).join("index.json"))?;
@@ -104,6 +117,32 @@ impl StorageAuthorRole {
         Ok(json!({"storages":storages,"coverage":coverage,"storage_budget":budget}))
     }
 
+    /// Check and build every storage of a frozen submission (the role's evaluation): the record
+    /// `<frozen>/evaluation-<k>/storage-evaluation.json`, with the eligible trial assets protected.
+    pub fn evaluate_submission(&mut self, frozen_dir: &Path, candidate: &Value) -> Result<Value, String> {
+        let started = Instant::now();
+        let dir = fresh_evaluation_dir(frozen_dir).map_err(|e| e.to_string())?;
+        let outcome = serde_json::from_value::<FrozenWorkloadCandidate>(candidate.clone())
+            .map_err(AdmissionError::tool)
+            .and_then(|candidate| self.evaluate_frozen(&dir, frozen_dir, &candidate));
+        let mut result = match outcome {
+            Ok(mut value) => {
+                value["kind"] = json!("verus_storages");
+                value["eligible"] = json!(true);
+                value["status"] = json!("verified_built");
+                let formal = self.bench.statements.first().is_some_and(|s| s.preflight.validation.formal);
+                value["claim"] = json!(if formal { VERIFIED_BUILT_CLAIM_FORMAL } else { VERIFIED_BUILT_CLAIM });
+                value
+            }
+            Err(error) => json!({"kind":"verus_storages","eligible":false,"status":error.class,"failure_class":error.class,"error":error.to_string()}),
+        };
+        result["framework_evaluation_ns"] = json!(started.elapsed().as_nanos());
+        result["evaluation_record"] = json!(dir.join("storage-evaluation.json"));
+        protect_eligible_assets(&mut self.bench, &mut result, &dir);
+        write_new_json(&dir.join("storage-evaluation.json"), &result).map_err(|e| e.to_string())?;
+        Ok(result)
+    }
+
     fn qualify_evaluated(&mut self, frozen_dir: &Path, evaluation: &Value) -> Result<Value, AdmissionError> {
         if evaluation["eligible"] != true {
             return Err(AdmissionError::refusal("only a verified, built storage submission is qualified"));
@@ -135,7 +174,7 @@ impl SynthesisRole for StorageAuthorRole {
     }
 
     async fn prepare(&mut self, request: &RunRequest, workspace: &Path) -> Result<Value, String> {
-        self.prepare_workspace(request, workspace).map_err(|e| e.to_string())
+        self.prepare_author(request, workspace, None).map_err(|e| e.to_string())
     }
 
     /// The storage budget as it stands now (the catalog and budget files of the contract are rewritten too).
@@ -149,27 +188,7 @@ impl SynthesisRole for StorageAuthorRole {
     }
 
     async fn evaluate(&mut self, frozen_dir: &Path, candidate: &Value) -> Result<Value, String> {
-        let started = Instant::now();
-        let dir = fresh_evaluation_dir(frozen_dir).map_err(|e| e.to_string())?;
-        let outcome = serde_json::from_value::<FrozenWorkloadCandidate>(candidate.clone())
-            .map_err(AdmissionError::tool)
-            .and_then(|candidate| self.evaluate_frozen(&dir, frozen_dir, &candidate));
-        let mut result = match outcome {
-            Ok(mut value) => {
-                value["kind"] = json!("verus_storages");
-                value["eligible"] = json!(true);
-                value["status"] = json!("verified_built");
-                let formal = self.bench.statements.first().is_some_and(|s| s.preflight.validation.formal);
-                value["claim"] = json!(if formal { VERIFIED_BUILT_CLAIM_FORMAL } else { VERIFIED_BUILT_CLAIM });
-                value
-            }
-            Err(error) => json!({"kind":"verus_storages","eligible":false,"status":error.class,"failure_class":error.class,"error":error.to_string()}),
-        };
-        result["framework_evaluation_ns"] = json!(started.elapsed().as_nanos());
-        result["evaluation_record"] = json!(dir.join("storage-evaluation.json"));
-        protect_eligible_assets(&mut self.bench, &mut result, &dir);
-        write_new_json(&dir.join("storage-evaluation.json"), &result).map_err(|e| e.to_string())?;
-        Ok(result)
+        self.evaluate_submission(frozen_dir, candidate)
     }
 
     async fn qualify(&mut self, frozen_dir: &Path, evaluation: &Value) -> Result<Value, String> {
@@ -201,7 +220,12 @@ impl LocalJobs for StorageAuthorRole {
         self.bench.attach(endpoint);
     }
 
-    async fn run_local_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, job_id: u64) -> Result<Value, String> {
-        self.bench.local_job(AuthorRole::WorkloadStorage, evidence_root, action, arguments, job_id).map_err(|e| e.to_string())
+    async fn run_local_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> Result<Value, String> {
+        self.bench.local_job(AuthorRole::WorkloadStorage, evidence_root, action, arguments, ticket).map_err(|e| e.to_string())
+    }
+
+    /// A verify or compile runs its Verus run on a thread of its own (`controller::session::JobStart`).
+    fn start_local_job(&mut self, _: &tokio::runtime::Runtime, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> JobStart {
+        self.bench.start_local_job(AuthorRole::WorkloadStorage, evidence_root, action, arguments, ticket)
     }
 }

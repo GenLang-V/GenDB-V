@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 20000000,
+ "data_bytes": 3600000000,
+ "note": {
+  "weakness": "orders sorted by key but keys sparse and uneven over the whole i64 range (runs of +1 and jumps up to 2^40, negative keys); lineitem stored in receipt-date order so the qualifying rows of a 1-year window are one contiguous stretch; every line passes ship<commit<receipt; ship modes share length and first byte",
+  "where": [
+   "verus/src/agent/scan.rs:654 dbgen_row",
+   "verus/src/agent/plan.rs:93 count_all (equal contiguous ranges)",
+   "verus/src/agent/scan.rs:542 mode_select (first-byte prefilter)"
+  ],
+  "why": "tables clustered on a date are common (loaded day by day); keys from another key generator are not dbgen's. The equal contiguous split gives all candidate and lookup work of the window to the few tasks whose range holds it; a key-formula guess misses everywhere. ~4 GB of text: ~10M orders / ~40M lines, beyond cache"
+ }
+}

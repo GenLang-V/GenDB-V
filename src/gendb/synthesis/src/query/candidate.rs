@@ -23,7 +23,6 @@ use crate::storage::freeze::{FrozenStorage, freeze_error, freeze_storage, read_f
 use crate::storage::policy::StoredDataPolicy;
 use gendb_artifacts::verus as records;
 use gendb_artifacts::{ContentId, ObjectStore};
-use gendb_runtime::abi::GENDB_QUERY_SHIM_V4_SOURCE;
 use gendb_verification::admission::AdmissionError;
 use gendb_verification::admission::storage::{check_storage_assumptions, run_constraints_digest};
 use gendb_verification::obligations::{
@@ -462,7 +461,7 @@ pub fn freeze(context: &QueryFreeze<'_>, frozen_dir: &Path, submission: &Candida
         "missing_input" => AdmissionError::missing_input(e),
         _ => AdmissionError::tool(e),
     })?;
-    let framework = with_trusted_shim(framework, GENDB_QUERY_SHIM_V4_SOURCE);
+    let framework = with_trusted_shim(framework, query_entry(&statement.instance).shim);
     let krate = freeze_author_crate(&framework, &[AuthorRoot { crate_directory: "agent", source: &agent }], &frozen_dir.join("crate")).map_err(freeze_error)?;
     let query_files = crate_files(&krate)?;
     refuse_author_findings(&query_files)?;
@@ -479,7 +478,7 @@ pub fn freeze(context: &QueryFreeze<'_>, frozen_dir: &Path, submission: &Candida
             return Err(AdmissionError::refusal(format!("agent/{file} references the whole-query evaluator ({EVALUATOR_RULE})")));
         }
     }
-    let mut modules = declared_agent_modules(&manifest.modules, &krate)?;
+    let mut modules = declared_agent_modules(&manifest.modules, &krate, &submission.candidate_manifest.display().to_string())?;
     modules.extend(uses.iter().flat_map(|u| u.modules.clone()));
     let candidate = FrozenCandidate {
         kind: CANDIDATE_KIND.into(),
@@ -698,7 +697,8 @@ pub(crate) fn refuse_author_findings(files: &[FrameworkSource]) -> Result<(), Ad
 }
 
 /// The manifest's modules, each an `agent/` file of the frozen crate, declared exactly once, covering every agent file.
-pub(crate) fn declared_agent_modules(declared_modules: &[ModuleDeclaration], krate: &FrozenCrate) -> Result<Vec<FrozenModule>, AdmissionError> {
+/// `manifest` names the manifest the author gave (its refusals name that file).
+pub(crate) fn declared_agent_modules(declared_modules: &[ModuleDeclaration], krate: &FrozenCrate, manifest: &str) -> Result<Vec<FrozenModule>, AdmissionError> {
     let mut declared = BTreeSet::new();
     let mut modules = vec![];
     for module in declared_modules {
@@ -706,7 +706,7 @@ pub(crate) fn declared_agent_modules(declared_modules: &[ModuleDeclaration], kra
             return Err(AdmissionError::refusal(format!("module {} declared twice", module.file)));
         }
         if !krate.agent_files.contains(&module.file) {
-            return Err(AdmissionError::missing_input(format!("declared module {} is not an agent file", module.file)));
+            return Err(AdmissionError::missing_input(crate::prompts::assembly::message(crate::prompts::texts::MSG_DECLARED_MODULE_MISSING, &[("<manifest>", manifest), ("<file>", &module.file)])));
         }
         modules.push(FrozenModule {
             file: format!("agent/{}", module.file),
@@ -717,7 +717,8 @@ pub(crate) fn declared_agent_modules(declared_modules: &[ModuleDeclaration], kra
     }
     let undeclared: Vec<&String> = krate.agent_files.iter().filter(|f| !declared.contains(*f)).collect();
     if !undeclared.is_empty() {
-        return Err(AdmissionError::refusal(format!("agent files not declared in the manifest: {undeclared:?}")));
+        let files = undeclared.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
+        return Err(AdmissionError::refusal(crate::prompts::assembly::message(crate::prompts::texts::MSG_AGENT_FILE_NOT_DECLARED, &[("<manifest>", manifest), ("<files>", &files)])));
     }
     Ok(modules)
 }

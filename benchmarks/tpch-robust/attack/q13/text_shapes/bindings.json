@@ -1,0 +1,5 @@
+{"queries": {"Q13": [
+  {"binding_id": "special_requests", "arguments": ["%special%requests%"]},
+  {"binding_id": "unusual_x_packages", "arguments": ["%unusual_packages%"]},
+  {"binding_id": "prefix_furiously", "arguments": ["furiously%"]}
+]}}

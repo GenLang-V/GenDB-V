@@ -1,11 +1,11 @@
-//! Per-tool activity leases for the author's Bash tool.
+//! Per-tool shell leases for the author's Bash tool.
 //!
 //! Model inference and file-text tools hold no lease. Every Bash invocation runs through a generated guardian
 //! (`activity_shell.py`, installed as Claude Code's shell through `CLAUDE_CODE_SHELL`) that holds a shared `flock` on
-//! the run's activity lock for the shell and all its descendants, so a framework job that needs the machine alone
-//! (an exclusive lease, for example a timed measurement) waits until the author's shell work has quiesced, while the
-//! provider keeps running. Structured local tools (MCP) take their own leases. The guardian records only lifecycle
-//! metadata (queue, acquire and finish times, exit codes), never command text, arguments or environment.
+//! the host's shell lock (`query::host_locks::HostLocks::shell_lock`) for the shell and all its descendants, so a timed
+//! cell waits until the author's shell work has quiesced, while the provider keeps running; a timing that waits for long
+//! work never stops a shell command. Structured local tools (MCP) take their own leases. The guardian records only
+//! lifecycle metadata (queue, acquire and finish times, exit codes), never command text, arguments or environment.
 
 use crate::controller::records;
 use serde::Serialize;
@@ -33,7 +33,7 @@ const GUARDIAN_INTERPRETER: &str = "/usr/bin/python3";
 
 /// Upper bounds of one Bash tool call's default and maximum timeouts, covering queue wait, execution and descendant
 /// cleanup. Both are further capped by the call's own wall guard. They raise Claude Code's shorter built-in defaults
-/// so that ordinary compiles and diagnostic runs fit; they stay below the user's 30-minute ceiling for one test.
+/// so that ordinary compiles and diagnostic runs fit; they stay below a 30-minute ceiling for one test.
 const BASH_DEFAULT_TIMEOUT_MS: u64 = 600_000;
 const BASH_MAX_TIMEOUT_MS: u64 = 1_740_000;
 
@@ -65,13 +65,31 @@ pub(super) fn check_guardian_support() -> Result<(), String> {
     Ok(())
 }
 
+/// A Bash command that waited longer than this for the shell lock says so in its own output (one line on stderr:
+/// how long, and for what), so that an author reads a slow command as a wait, not as a hang.
+pub const WAIT_NOTICE_SECONDS: f64 = 5.0;
+
+/// A Bash command still waiting for the shell lock this long before its call's default timeout never starts: the guardian
+/// says so and exits (`activity_shell.py`, `give_up_seconds`), so that the author reads the answer, and a call that
+/// Claude Code would move to the background at its timeout never runs later, unseen (such a command could apply an edit
+/// minutes after its call timed out, after the author's later edits).
+const GIVE_UP_MARGIN_SECONDS: u64 = 30;
+
+/// The wait after which a Bash command that has not started never starts: its call's default timeout less
+/// [`GIVE_UP_MARGIN_SECONDS`] (half the timeout when that is shorter).
+fn give_up_seconds(default_timeout_ms: u64) -> u64 {
+    let timeout = default_timeout_ms / 1000;
+    timeout.saturating_sub(GIVE_UP_MARGIN_SECONDS).max(timeout / 2).max(1)
+}
+
 /// The installed guardian of one call (`invocation.json` `tool_activity`, format 1).
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct ActivityShell {
     format_version: u32,
     /// The executable guardian (`<call>/author-shell/gendb-author-bash`).
     pub wrapper: PathBuf,
-    activity_lock: PathBuf,
+    /// The host's shell lock, which every Bash call holds shared.
+    shell_lock: PathBuf,
     /// One lifecycle-event file per Bash invocation.
     events: PathBuf,
     default_timeout_ms: u64,
@@ -83,7 +101,7 @@ pub(super) struct ActivityShell {
 
 impl ActivityShell {
     /// Install the guardian and its configuration in `<call_dir>/author-shell/`.
-    pub fn install(call_dir: &Path, activity_lock: &Path, author_timeout_seconds: u64) -> Result<Self, String> {
+    pub fn install(call_dir: &Path, shell_lock: &Path, author_timeout_seconds: u64) -> Result<Self, String> {
         let shell_dir = call_dir.join("author-shell");
         let events = shell_dir.join("tool-activity");
         fs::create_dir(&shell_dir).map_err(|e| format!("{}: {e}", shell_dir.display()))?;
@@ -96,21 +114,23 @@ impl ActivityShell {
             .map_err(|e| format!("{}: {e}", wrapper.display()))?;
         file.write_all(include_bytes!("activity_shell.py")).map_err(|e| e.to_string())?;
         file.set_permissions(fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        let author_timeout_ms = author_timeout_seconds.saturating_mul(1000).max(1);
+        let default_timeout_ms = author_timeout_ms.min(BASH_DEFAULT_TIMEOUT_MS);
         records::write_json_atomic(
             &shell_dir.join("activity-config.json"),
-            &json!({"activity_lock":activity_lock,"policy":"all Bash subprocess trees hold shared activity; structured MCP jobs schedule themselves"}),
+            &json!({"shell_lock":shell_lock,"wait_notice_seconds":WAIT_NOTICE_SECONDS,"give_up_seconds":give_up_seconds(default_timeout_ms),
+                "policy":"all Bash subprocess trees hold the shell lock shared, first come, first served on the host (lock protocol 3); a command that has not started when its call nears its timeout never starts; structured MCP jobs schedule themselves"}),
         )
         .map_err(|e| e.to_string())?;
-        let author_timeout_ms = author_timeout_seconds.saturating_mul(1000).max(1);
         Ok(Self {
             format_version: 1,
             wrapper,
-            activity_lock: activity_lock.to_path_buf(),
+            shell_lock: shell_lock.to_path_buf(),
             events,
-            default_timeout_ms: author_timeout_ms.min(BASH_DEFAULT_TIMEOUT_MS),
+            default_timeout_ms,
             max_timeout_ms: author_timeout_ms.min(BASH_MAX_TIMEOUT_MS),
             timeout_scope: "queue, shell execution and descendant cleanup",
-            scope: "shell invocation and descendants; inference and file-text tools hold no activity lease",
+            scope: "shell invocation and descendants; inference and file-text tools hold no shell lease",
             accounting: "author elapsed includes tool queue waits; per-tool monotonic wait/execution intervals may overlap and must not be added as exclusive wall phases",
         })
     }

@@ -23,11 +23,14 @@
 //!   `agent/mod.rs` answers every statement with the verified interpreter over that access. [`PLAIN_COLUMNS`] is the
 //!   schema-free plain-columns vocabulary a storage interface may carry and the flat access modules state the flat
 //!   storages' parts with (`plain_columns`).
-//! - a query crate over stored data ([`query_crate_files`], `gendb-verus-entry-v4`): the statement, the author's query
+//! - a query crate over stored data ([`query_crate_files`], `gendb-verus-entry-v6`): the statement, the author's query
 //!   and, copied unchanged, the interfaces of the storages it reads. Claim: the v3 SQL claim for every database whose
 //!   stored relations the stored parts represent. When the request declares integrity constraints the crate uses
-//!   `gendb-verus-entry-v5` instead ([`query_entry`]): the same claim for every such database that also satisfies the
-//!   declared constraints (generated `gendb_constraints.rs`; trusted assumption `declared_integrity_constraints`).
+//!   `gendb-verus-entry-v7` instead ([`query_entry`]): the same claim for every such database that also satisfies the
+//!   declared constraints (generated `gendb_constraints.rs`; trusted assumption `declared_integrity_constraints`). The
+//!   entries v6 and v7 are the entries v4 and v5 (`gendb-verus-entry-v4`, `-v5`: the entries of the packages admitted
+//!   earlier) on the pool runtime: `fork_join` gives its tasks to the process's worker pool of the trusted runtime
+//!   crate `gendb_rt`, a task may allocate, and the claim's assumptions are the pool's ([`QueryEntry`]).
 //!
 //! The final theorem of each query crate is stated in SQL terms in its fixed entry (`outcome_ok`, `served`,
 //! `theorem_end_to_end`; Verus text under `verification/obligations/`). For the emitted statement `query_spec_at(ps)`
@@ -53,7 +56,8 @@
 //! | `agent/**` | the author's |
 //!
 //! Storage and query crate layouts: `storage_crate` and `query_crate`. Their shared files, which the registry
-//! (`gendb_registry`) indexes, form a storage's dependency closure ([`compare_storage_closure`]).
+//! (`gendb_registry`) indexes, form a storage's dependency closure ([`compare_storage_closure`]), compared between
+//! builds by identity form (`gendb_artifacts::verus::identity_form`: the text without generated proof bodies).
 //!
 //! Modules: `declared` (declared columns and their SQL types), the data-only generators `source_module`,
 //! `params_module`, `binder_module`, `declaration_module`, `flat_storage`, `flat_tables` and `whole_schema` (the
@@ -94,8 +98,9 @@ mod whole_schema;
 pub use candidate::{candidate_framework_files, framework_check_files, CANDIDATE_CRATE_NAME, ENTRY_IDENTITY, ENTRY_SOURCE};
 pub use claim::{
     AgentItem, EngineClaim, ProvedProperty, TrustedAssumption, AGENT_OBLIGATIONS, ENGINE_AUTHOR_OBLIGATIONS, ENGINE_CLAIM_V1, ENGINE_THEOREMS,
-    ENGINE_TRUSTED_ASSUMPTIONS, PROVED_PROPERTIES, FIXED_LINK_DEFINITIONS, QUERY_AUTHOR_OBLIGATIONS, QUERY_THEOREMS,
-    QUERY_TRUSTED_ASSUMPTIONS, QUERY_V5_AUTHOR_OBLIGATIONS, QUERY_V5_TRUSTED_ASSUMPTIONS, STORAGE_AUTHOR_OBLIGATIONS, STORAGE_THEOREMS,
+    ENGINE_TRUSTED_ASSUMPTIONS, PROVED_PROPERTIES, PROVED_PROPERTIES_POOL, FIXED_LINK_DEFINITIONS, QUERY_AUTHOR_OBLIGATIONS, QUERY_THEOREMS,
+    QUERY_TRUSTED_ASSUMPTIONS, QUERY_V5_AUTHOR_OBLIGATIONS, QUERY_V5_TRUSTED_ASSUMPTIONS, QUERY_V6_AUTHOR_OBLIGATIONS, QUERY_V6_TRUSTED_ASSUMPTIONS,
+    QUERY_V7_AUTHOR_OBLIGATIONS, QUERY_V7_TRUSTED_ASSUMPTIONS, STORAGE_AUTHOR_OBLIGATIONS, STORAGE_THEOREMS,
     STORAGE_TRUSTED_ASSUMPTIONS, STORAGE_V2_AUTHOR_OBLIGATIONS, STORAGE_V2_TRUSTED_ASSUMPTIONS, THEOREMS, TRUSTED_ASSUMPTIONS,
     STORAGE_DERIVED_AUTHOR_OBLIGATIONS, STORAGE_DERIVED_TRUSTED_ASSUMPTIONS, STORAGE_DERIVED_V2_TRUSTED_ASSUMPTIONS,
 };
@@ -103,6 +108,7 @@ pub use closure::{
     author_source_findings, check_storage_composition, compare_storage_closure, storage_closure, ClosureMismatch, CompositionError,
 };
 pub use crate_files::{declared_constraints_text, with_trusted_shim};
+pub use declaration_module::declaration_identity_form;
 pub use engine_crate::{
     check_engine_coverage, engine_crate_files, engine_crate_files_with, engine_toolkit_files, ENGINE_CODEC_PATH, ENGINE_CRATE_NAME, ENGINE_ENTRY_IDENTITY,
     ENGINE_ENTRY_SOURCE, ENGINE_TOOLKIT_DIRECTORY,
@@ -115,7 +121,8 @@ pub use plain_columns::{plain_columns_interface_file, PLAIN_COLUMNS, PLAIN_COLUM
 pub use whole_schema::{whole_schema_declaration, STORAGE_SCHEMA_EXEC_PATH, WHOLE_SCHEMA_GENERATOR, WHOLE_SCHEMA_PATH};
 pub use query_crate::{
     check_storage_coverage, query_crate_files, query_entry, query_statement_check_files, QueryEntry, StorageUse, QUERY_ENTRY_IDENTITY,
-    QUERY_ENTRY_SOURCE, QUERY_ENTRY_V4, QUERY_ENTRY_V5, QUERY_ENTRY_V5_IDENTITY, QUERY_ENTRY_V5_SOURCE,
+    QUERY_ENTRY_SOURCE, QUERY_ENTRY_V4, QUERY_ENTRY_V5, QUERY_ENTRY_V5_IDENTITY, QUERY_ENTRY_V5_SOURCE, QUERY_ENTRY_V6, QUERY_ENTRY_V6_IDENTITY,
+    QUERY_ENTRY_V6_SOURCE, QUERY_ENTRY_V7, QUERY_ENTRY_V7_IDENTITY, QUERY_ENTRY_V7_SOURCE,
 };
 pub use storage_crate::{
     derived_storage_crate_files, storage_crate_files, storage_entry, storage_entry_of, Derivation, StorageEntry, StorageName, STORAGE_CRATE_NAME,

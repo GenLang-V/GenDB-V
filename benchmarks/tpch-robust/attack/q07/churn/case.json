@@ -1,0 +1,17 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 30000000,
+ "data_bytes": 11000000000,
+ "note": {
+  "weakness": "every key lookup leaves its fast path: supplier and customer keys are not positional (sparse supplier keys, customer keys with deletion gaps, rows in random order), order keys are not where dbgen puts them and orders rows are in shuffled 64K-key blocks, nation keys are sparse and the nation table has 2025 rows in name order; lineitem is loaded in ship-date order",
+  "where": [
+   "verus/src/agent/mod.rs:242 (fast needs positional supplier and customer keys)",
+   "verus/src/agent/plan.rs:408 (general_pass: serial, linear key searches)",
+   "verus/src/agent/scan.rs:420 (order_row: dbgen position, else a linear search of orders)",
+   "verus/src/agent/tags.rs (nat_tag_of: linear search of nations)",
+   "verus/src/agent/plan.rs:254 (static row ranges: the window rows sit in a few ranges)"
+  ],
+  "why": "a database in use: deleted suppliers, customers and orders leave key gaps, keys come from other systems, bulk loaders write blocks in any order, lineitem arrives in ship-date order, and the nation table is a general reference table. ~100M lineitem rows (the size limit with short texts): the order and customer structures exceed the caches as on the given database"
+ }
+}

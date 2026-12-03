@@ -334,6 +334,8 @@ mod tests {
             preparation_context_revisions: vec![],
             trials: vec![],
             incumbent: None,
+            closing: None,
+            qualification_recoveries: vec![],
             closed: None,
         };
         records::write_json_atomic(&layout.ledger(), &state).unwrap();

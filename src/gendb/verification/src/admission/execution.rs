@@ -13,7 +13,7 @@ use super::{AdmissionError, FailureClass};
 use gendb_frontend::columns::SourceType;
 use gendb_runtime::abi::{CallOutcome, CallStatus, StatementArgument};
 use gendb_runtime::answer::QueryAnswer;
-use gendb_runtime::worker::{CallObservation, TableColumns, WorkerError, WorkerInput, WorkerRequest, WorkerResult, spawn};
+use gendb_runtime::worker::{CallObservation, CallsLease, TableColumns, WorkerError, WorkerInput, WorkerRequest, WorkerResult, spawn_leased};
 use gendb_sqlspec::codec::{RunOutcome, SqlErrorKind};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -29,6 +29,15 @@ pub const TIMED_REPETITIONS: u32 = 4;
 pub const PROFILE_REPETITIONS: u32 = 2;
 /// Dispatch ranges recorded per call.
 pub const RANGE_CAPACITY: u64 = 64;
+
+/// The start of the error of a child that reached the caller's bound ([`CandidateRunner::run`], [`is_censored`]).
+const CENSORED: &str = "censored: the child did not finish";
+
+/// Whether `error` is that of a child that reached the caller's bound (`bound` given to [`CandidateRunner::run`]): an
+/// `execution_failure` without a result or a timing.
+pub fn is_censored(error: &AdmissionError) -> bool {
+    error.class == FailureClass::ExecutionFailure && error.message.starts_with(CENSORED)
+}
 
 /// Runs candidate libraries in worker children: `worker` is the executable run as `<worker> worker REQUEST RESULT`.
 #[derive(Clone, Debug)]
@@ -48,11 +57,17 @@ impl CandidateRunner {
     /// Run one request in a fresh child under `work`. `bound`: an author-requested diagnostic bound in seconds (local
     /// trial/profile only), clamped to the framework bound; reaching it is a censored `execution_failure`.
     pub fn run(&self, work: &Path, request: &WorkerRequest, bound: Option<u64>) -> Result<WorkerResult, AdmissionError> {
+        self.run_leased(work, request, bound, None)
+    }
+
+    /// [`CandidateRunner::run`] with a timed cell's host lease held from the child's start to the end of its calls
+    /// (`gendb_runtime::worker::spawn_leased`); a lease that cannot be taken is a `tool_failure`.
+    pub fn run_leased(&self, work: &Path, request: &WorkerRequest, bound: Option<u64>, lease: Option<&dyn CallsLease>) -> Result<WorkerResult, AdmissionError> {
         let seconds = bound.unwrap_or(CHILD_TIMEOUT_SECONDS).clamp(1, CHILD_TIMEOUT_SECONDS);
-        match spawn(&self.worker, work, request, seconds) {
+        match spawn_leased(&self.worker, work, request, seconds, lease) {
             Ok(result) => Ok(result),
             Err(WorkerError::ChildFailed(failure)) if failure.timed_out() && bound.is_some() => Err(AdmissionError::execution(format!(
-                "censored: the child did not finish within the requested timeout_seconds={seconds} (no result, no timing); evidence {}",
+                "{CENSORED} within the requested timeout_seconds={seconds} (no result, no timing); evidence {}",
                 work.display()
             ))),
             Err(WorkerError::ChildFailed(failure)) if failure.timed_out() => {
@@ -178,7 +193,7 @@ pub fn check_prepared_data(
     let request =
         WorkerRequest::for_query(library, Some(parts), binding_arguments(preflight, bindings), worker_counts(workers), repetitions, RANGE_CAPACITY);
     let result = runner.run(work, &request, bound)?;
-    let cells = compare_prepared_data(preflight, references, &result, bindings, workers, work)?;
+    let cells = compare_prepared_data(preflight, references, &result, bindings, workers, work, None)?;
     prepared_data_record(preflight, cells.into_iter().map(|cell| cell.record).collect(), work)
 }
 
@@ -197,11 +212,53 @@ pub(super) struct PreparedCell<'r> {
     pub calls: Vec<&'r CallObservation>,
 }
 
+/// The verdicts of answers already compared at one statement's admission bindings against one set of references and
+/// saved answers (without it, every call's large answer, for example one of 10^6 rows, would be compared again in every
+/// child, under a held timing window): per admission binding and the SHA-256 of the answer's result wire, the call's
+/// verdict (the status it sets, when it sets one, and its rule). The same answer bytes at the same binding against the
+/// same references have the same verdict, so a later call with that answer (another call of the cell, another child,
+/// another version) is neither decoded nor compared again. Its owner keeps one per statement and dataset and uses it
+/// with that statement's preflight and references only (`gendb_synthesis::query::QuerySession`). A refusal is never
+/// kept: it is found again.
+#[derive(Debug, Default)]
+pub struct AnswerVerdicts(std::sync::Mutex<std::collections::HashMap<(usize, String), CallVerdict>>);
+
+/// One call's verdict ([`AnswerVerdicts`]): the cell status it sets (none: the cell's stays), and its rule.
+type CallVerdict = (Option<&'static str>, String);
+
+impl AnswerVerdicts {
+    /// The verdict of the answer whose result wire has the SHA-256 `sha256` (`None`: an answer without a rows wire, never
+    /// kept) at admission binding `binding`: the kept one, else `compare`'s, kept when it is a verdict (a refusal is not).
+    fn of(&self, binding: usize, sha256: Option<String>, compare: impl FnOnce() -> Result<CallVerdict, AdmissionError>) -> Result<CallVerdict, AdmissionError> {
+        let verdicts = || self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(sha256) = sha256 else { return compare() };
+        if let Some(kept) = verdicts().get(&(binding, sha256.clone())).cloned() {
+            return Ok(kept);
+        }
+        let verdict = compare()?;
+        verdicts().insert((binding, sha256), verdict.clone());
+        Ok(verdict)
+    }
+
+    /// How many distinct answers have a verdict.
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Compare every call of the query job `result` (argument list `i` = admission binding `bindings[i]`, at each count of
 /// `workers`) with that binding's prepared-data reference: the allowed-output rule where the reference is exact, the
 /// status only where it is not (no reference, or an integer overflow DataFusion wraps). A call whose answer the child
 /// stored bounded (`CallObservation::stored_answer`, a job that compares nothing) is judged by its summary
-/// ([`stored_answer_verdict`]); the cell's record then lists every call's `stored_answers`.
+/// ([`stored_answer_verdict`]); the cell's record then lists every call's `stored_answers`. The record lists every call's
+/// `answer_sha256` (the SHA-256 of its result wire, warm call first; `CallObservation::answer_digest`, which the worker's
+/// parent gives every call with an answer), so equal answers of the cell's calls, and of two versions' cells, show there.
+/// An answer compared before at its binding (by that SHA-256) takes its kept verdict: in this result, and with `verdicts`
+/// in every result its owner compares.
 pub(super) fn compare_prepared_data<'r>(
     preflight: &QueryPreflight,
     references: &[BindingReference],
@@ -209,8 +266,11 @@ pub(super) fn compare_prepared_data<'r>(
     bindings: &[usize],
     workers: &[usize],
     work: &Path,
+    verdicts: Option<&AnswerVerdicts>,
 ) -> Result<Vec<PreparedCell<'r>>, AdmissionError> {
     let statement = &preflight.statement;
+    let this_result = AnswerVerdicts::default();
+    let verdicts = verdicts.unwrap_or(&this_result);
     let mut cells = vec![];
     for (request_index, b) in bindings.iter().enumerate() {
         let binding = &statement.bindings[*b];
@@ -228,55 +288,12 @@ pub(super) fn compare_prepared_data<'r>(
                     (status, rule) = stored_answer_verdict(&preflight.validation, reference, *b, call.outcome.status, &stored.describe(), &what, work)?;
                     continue;
                 }
-                let got = call_answer(&call.outcome, &what, work)?;
-                match (reference, &got) {
-                    (Ok(exact), QueryAnswer::Rows(rows)) => {
-                        rule = preflight
-                            .window
-                            .allowed_output(&exact.rows, rows)
-                            .map_err(|d| {
-                                AdmissionError::execution(format!(
-                                    "{what}: {d}; expected {} got {}; evidence {}",
-                                    json!(rows_text(&exact.rows[..exact.rows.len().min(20)])),
-                                    json!(rows_text(&rows[..rows.len().min(20)])),
-                                    work.display()
-                                ))
-                            })?
-                            .to_string();
-                    }
-                    (Ok(exact), QueryAnswer::Capacity) => {
-                        return Err(AdmissionError::execution(format!(
-                            "{what} returned Capacity, but the independent reference has {} exact rows here; a Capacity answer is allowed by the claim only outside the capacity domain, which this test cannot confirm, so the package would not answer this data; not qualified; evidence {}",
-                            exact.rows.len(),
-                            work.display()
-                        )));
-                    }
-                    (Ok(exact), QueryAnswer::SqlError(e)) if preflight.reference_wraps_integers && is_numeric_out_of_range(&got) => {
-                        status = "status_only";
-                        rule = format!(
-                            "the candidate returned the exact SQL error {} and DataFusion {} rows: the statement has integer arithmetic, which DataFusion wraps on overflow (PostgreSQL/VERUS_SQL raise 22003), so the reference is not exact here; result correctness untested at this binding",
-                            e.name,
-                            exact.rows.len()
-                        );
-                    }
-                    (Ok(exact), QueryAnswer::SqlError(e)) => {
-                        return Err(AdmissionError::execution(format!(
-                            "{what} returned SqlError {}, but the independent reference has {} rows; evidence {}",
-                            e.name,
-                            exact.rows.len(),
-                            work.display()
-                        )));
-                    }
-                    (Err(reason), got) => {
-                        let (judged, text) = preflight.validation.judge_without_reference(&preflight.window, *b, got, &what, &reason.0).map_err(|mut e| {
-                            e.message = format!("{}; evidence {}", e.message, work.display());
-                            e
-                        })?;
-                        status = judged;
-                        rule = text;
-                    }
-                    (_, other) => return Err(AdmissionError::execution(format!("{what}: unexpected outcome {other:?}"))),
+                let answer = call.answer_digest.as_ref().map(|d| d.wire_sha256.clone()).filter(|_| call.outcome.status == CallStatus::Ok && call.outcome.result_wire.is_some());
+                let (sets, text) = verdicts.of(*b, answer, || call_verdict(preflight, reference, *b, call, &what, work))?;
+                if let Some(set) = sets {
+                    status = set;
                 }
+                rule = text;
             }
             let hot: Vec<u64> = calls.iter().skip(1).map(|o| o.outcome.usage.wall_ns).collect();
             let mut ordered = hot.clone();
@@ -292,10 +309,59 @@ pub(super) fn compare_prepared_data<'r>(
             if calls.iter().any(|o| o.stored_answer.is_some()) {
                 record["stored_answers"] = json!(calls.iter().map(|o| &o.stored_answer).collect::<Vec<_>>());
             }
+            if calls.iter().any(|o| o.answer_digest.is_some()) {
+                record["answer_sha256"] = json!(calls.iter().map(|o| o.answer_digest.as_ref().map(|d| &d.wire_sha256)).collect::<Vec<_>>());
+            }
             cells.push(PreparedCell { record, calls });
         }
     }
     Ok(cells)
+}
+
+/// The verdict of one call's answer at admission binding `binding` ([`compare_prepared_data`]): the cell status it sets
+/// (none: the cell's stays) and the comparison's rule; a refusal when the answer is not allowed.
+fn call_verdict(preflight: &QueryPreflight, reference: &BindingReference, binding: usize, call: &CallObservation, what: &str, work: &Path) -> Result<CallVerdict, AdmissionError> {
+    let got = call_answer(&call.outcome, what, work)?;
+    match (reference, &got) {
+        (Ok(exact), QueryAnswer::Rows(rows)) => {
+            let rule = preflight.window.allowed_output(&exact.rows, rows).map_err(|d| {
+                AdmissionError::execution(format!(
+                    "{what}: {d}; expected {} got {}; evidence {}",
+                    json!(rows_text(&exact.rows[..exact.rows.len().min(20)])),
+                    json!(rows_text(&rows[..rows.len().min(20)])),
+                    work.display()
+                ))
+            })?;
+            Ok((None, rule.to_string()))
+        }
+        (Ok(exact), QueryAnswer::Capacity) => Err(AdmissionError::execution(format!(
+            "{what} returned Capacity, but the independent reference has {} exact rows here; a Capacity answer is allowed by the claim only outside the capacity domain, which this test cannot confirm, so the package would not answer this data; not qualified; evidence {}",
+            exact.rows.len(),
+            work.display()
+        ))),
+        (Ok(exact), QueryAnswer::SqlError(e)) if preflight.reference_wraps_integers && is_numeric_out_of_range(&got) => Ok((
+            Some("status_only"),
+            format!(
+                "the candidate returned the exact SQL error {} and DataFusion {} rows: the statement has integer arithmetic, which DataFusion wraps on overflow (PostgreSQL/VERUS_SQL raise 22003), so the reference is not exact here; result correctness untested at this binding",
+                e.name,
+                exact.rows.len()
+            ),
+        )),
+        (Ok(exact), QueryAnswer::SqlError(e)) => Err(AdmissionError::execution(format!(
+            "{what} returned SqlError {}, but the independent reference has {} rows; evidence {}",
+            e.name,
+            exact.rows.len(),
+            work.display()
+        ))),
+        (Err(reason), got) => {
+            let (judged, text) = preflight.validation.judge_without_reference(&preflight.window, binding, got, what, &reason.0).map_err(|mut e| {
+                e.message = format!("{}; evidence {}", e.message, work.display());
+                e
+            })?;
+            Ok((Some(judged), text))
+        }
+        (_, other) => Err(AdmissionError::execution(format!("{what}: unexpected outcome {other:?}"))),
+    }
 }
 
 /// The verdict of a call (status `status`) whose rows answer the child stored bounded (`returned`: its description) at
@@ -325,6 +391,15 @@ fn stored_answer_verdict(
         )))),
         Err(reason) => validation.judge_stored(binding, returned, what, &reason.0).map_err(with_evidence),
     }
+}
+
+/// The record of a cell no call of which finished (the first call was stopped at a limit, or the limited child failed):
+/// the shape of [`compare_prepared_data`]'s records (admission binding `index` of `preflight` at `workers` workers) with
+/// no call; the caller adds the worker's `unfinished` report.
+pub(super) fn unfinished_cell(preflight: &QueryPreflight, index: usize, workers: usize) -> Value {
+    let binding = &preflight.statement.bindings[index];
+    json!({"binding":binding.name,"arguments":binding.texts,"workers":workers,"status":"unfinished","calls":0,
+        "warm_wall_ns":null,"hot_wall_ns":[],"median_hot_wall_ns":null})
 }
 
 /// The prepared-data record of compared `cells`; `no_independent_reference` when no cell had an exact reference, except
@@ -526,6 +601,36 @@ fn case_verdict(preflight: &QueryPreflight, label: &RunOutcome, got: &QueryAnswe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer is compared once per binding: a later call with the same answer bytes (equal SHA-256) takes the kept
+    /// verdict without a comparison; another binding, or other bytes, are compared; a refusal is not kept (the same
+    /// answer is compared again and refused again); an answer without a rows wire is always compared.
+    #[test]
+    fn an_answer_is_compared_once_per_binding() {
+        let verdicts = AnswerVerdicts::default();
+        let compared = std::cell::Cell::new(0);
+        let compare = |verdict: Result<CallVerdict, AdmissionError>| {
+            compared.set(compared.get() + 1);
+            verdict
+        };
+        let exact = || Ok::<CallVerdict, AdmissionError>((None, "exact_order".to_string()));
+        let sha = |s: &str| Some(s.repeat(64));
+        assert_eq!(verdicts.of(0, sha("a"), || compare(exact())).unwrap(), (None, "exact_order".to_string()));
+        for _ in 0..3 {
+            assert_eq!(verdicts.of(0, sha("a"), || compare(exact())).unwrap().1, "exact_order");
+        }
+        assert_eq!(compared.get(), 1, "the same answer at the same binding: compared once");
+        verdicts.of(1, sha("a"), || compare(exact())).unwrap();
+        verdicts.of(0, sha("b"), || compare(Ok((Some("saved_answers_agree"), "duckdb agrees".into())))).unwrap();
+        assert_eq!((compared.get(), verdicts.len()), (3, 3), "another binding, other bytes: compared");
+        for _ in 0..2 {
+            assert!(verdicts.of(0, sha("c"), || compare(Err(AdmissionError::execution("wrong answer")))).is_err());
+        }
+        assert_eq!((compared.get(), verdicts.len()), (5, 3), "a refusal is compared again, never kept");
+        verdicts.of(0, None, || compare(exact())).unwrap();
+        verdicts.of(0, None, || compare(exact())).unwrap();
+        assert_eq!(compared.get(), 7, "an answer without a rows wire: always compared");
+    }
     use crate::admission::prepared_reference::{ExactReference, NoReference};
     use crate::admission::validation::SavedAnswer;
     use gendb_runtime::worker::{AnswerBound, StoredAnswer};

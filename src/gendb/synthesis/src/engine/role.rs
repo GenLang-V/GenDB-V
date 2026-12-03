@@ -34,9 +34,16 @@
 //! Every engine call is one checked cell of `admission::engine::EngineRunner::cell` (one fresh worker child,
 //! the echo and the saved-answer comparison), under the host's exclusive timing lease; on the general line the runner
 //! carries the stored-answer bound (a cell without saved answers stores each answer over it as its summary and first
-//! rows; a failed cell's evidence is stored the same way after its comparison). The author's engine tools
+//! rows), and on every line the worker's parent stores each result file again under the record rule once it has read it
+//! (`gendb_runtime::worker::AnswerStorage::CURRENT`). The author's engine tools
 //! (`check`, `verify`, `compile`, `trial`, `profile`; `LocalJobs`) run the same freeze, builds and cells as diagnostics;
 //! the storage tools and `catalog` run through the session bench.
+//!
+//! The **step of robust code synthesis** (`generalization::subjects::engine`) wraps a general-line session's role: its
+//! evaluation is decided by the step between its two boundaries ([`EngineAuthorRole::evaluate_with`],
+//! `engine::acceptance::Decider`), its context carries the step's facts ([`EngineAuthorRole::prepare_with_cases`]), and
+//! `trial` / `profile` on a held case run as its jobs over the case's inputs and capture
+//! ([`EngineAuthorRole::case_job`]); the step times versions with an owned cell runner ([`DatasetRunner`]).
 //!
 //! A **run of several workloads** (`engine::stage`: a stage run, or `engine.workloads`) gives the
 //! role its stage ([`EngineAuthorRole::with_stage`]): every freeze is that workload's crate
@@ -55,13 +62,15 @@ use super::sessions::{GeneralSessionPolicy, RunSpend, SessionRecord};
 use crate::controller::request::EngineScale;
 use crate::controller::PromptInput;
 use super::submission::{EngineBuild, EngineBuilds, EngineFreeze, EngineManifest, FrozenEngine, GENERATION_IDENTITY, MANIFEST_FILE, engine_version_id, freeze_engine};
-use super::timing::{CellRequest, EngineCellRunner, EngineMatrix, EngineStatement, MatrixKind, run_matrix, run_matrix_recording_failures, variant_ratios};
-use super::totals::{Baselines, TotalsReport, totals};
+use super::timing::{EngineMatrix, MatrixKind, run_matrix, run_matrix_recording_failures, variant_ratios};
+use super::totals::{TotalsReport, totals};
+use crate::evaluation::baselines::Baselines;
+use crate::evaluation::runner::{CellRequest, CellRunner, TimedStatement};
 use crate::controller::author::{CandidateSubmission, resolve_candidate_manifest};
 use crate::controller::layout::NOTES_FILE;
 use crate::controller::limits::Limits;
 use crate::controller::records::{now_unix_ms, read_json, write_json_atomic, write_new_json};
-use crate::controller::session::{LocalJobs, LocalSessionEndpoint};
+use crate::controller::session::{JobTicket, LocalJobs, LocalSessionEndpoint};
 use crate::controller::{QualificationAttempt, RunRequest, SynthesisRole, Trial};
 use crate::prompts::brief::search_index::ReuseLibrary;
 use crate::prompts::engine_contract::{self, CONTRACT_DIRECTORY, ENGINE_MAP_FILE, EngineContractInputs, VERSIONS_DIRECTORY};
@@ -80,6 +89,7 @@ use crate::storage::payload::PayloadHolder;
 use crate::tools::bench::{UNVERIFIED_LABEL, Workbench};
 use crate::tools::{self, AuthorRole, LocalJobArguments, ToolAction, ToolWorkload, TrialVerification};
 use super::stage::StageRole;
+use gendb_artifacts::canonical_json::float_free;
 use gendb_artifacts::{ContentId, ObjectStore};
 use gendb_artifacts::verus::VerusStorageUseV1;
 use gendb_registry::CrateKind;
@@ -162,7 +172,7 @@ pub struct GeneralInputs {
     /// The per-call limits of every engine call (`engine.call_limit_seconds`, `engine.anon_memory_limit_bytes`).
     pub call_limits: CallLimits,
     /// The hot calls of every timed cell of the run's development timings (`engine.timed_calls`, default 3;
-    /// `engine::protocol::development`); every workload of a run shares it.
+    /// `evaluation::protocol::development`); every workload of a run shares it.
     pub timed_calls: u32,
     /// The run's branch slots (`b1`, ...).
     pub branches: Vec<String>,
@@ -240,7 +250,7 @@ pub struct SessionConfig {
     /// The prompt of every call (the general line's engine prompt).
     pub prompt: fn(&PromptInput) -> String,
     /// The ladder's first scale, where a session at a later scale checks its submissions' variants
-    /// (`engine::protocol::VariantRun::AnswersAtFirstScale`); `None` for a session at the first scale.
+    /// (`evaluation::protocol::VariantRun::AnswersAtFirstScale`); `None` for a session at the first scale.
     pub first_scale: Option<FirstScale>,
 }
 
@@ -308,7 +318,7 @@ pub(super) struct EngineCells<'a> {
     pub(super) bound: Option<u64>,
 }
 
-impl EngineCellRunner for EngineCells<'_> {
+impl CellRunner for EngineCells<'_> {
     fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError> {
         let statement = cell.statement;
         let check = self
@@ -319,23 +329,49 @@ impl EngineCellRunner for EngineCells<'_> {
         if let Some(parent) = work.parent() {
             fs::create_dir_all(parent).map_err(AdmissionError::tool)?;
         }
-        self.runner.cell(check, &statement.binding, &statement.ast, cell.workers, cell.calls, work, self.bound)
+        // A cell's own lower call limit (`CellRequest::call_limit_ns`: an information timing's bound) on a limited runner.
+        let limits = self.runner.limits.map(|l| CallLimits { call_limit_ns: cell.limit_under(l.call_limit_ns), ..l });
+        let runner = EngineRunner { runner: self.runner.runner, library: self.runner.library, uses: self.runner.uses, access: self.runner.access, limits, answer_bound: self.runner.answer_bound };
+        runner.cell(check, &statement.binding, &statement.ast, cell.workers, cell.calls, work, self.bound)
     }
 }
 
-/// `value` with every non-integer number written as its decimal text: the library's identity-bearing records hold no
-/// floating point (`gendb_artifacts`), and admission stores a version's evidence there (ratios and margins are reports).
-pub(super) fn float_free(value: &Value) -> Value {
-    match value {
-        Value::Number(n) if !(n.is_i64() || n.is_u64()) => Value::String(n.to_string()),
-        Value::Array(items) => Value::Array(items.iter().map(float_free).collect()),
-        Value::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), float_free(v))).collect()),
-        other => other.clone(),
+/// One version's cells over its storages on one dataset's inputs, as the step of robust code synthesis times them
+/// (`generalization::subjects::engine`): [`EngineCells`] that own what they run, under the dataset's call limits.
+pub struct DatasetRunner {
+    pub inputs: Arc<EngineInputs>,
+    pub library: PathBuf,
+    pub uses: Vec<StorageUseInput>,
+    pub limits: CallLimits,
+}
+
+impl CellRunner for DatasetRunner {
+    fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError> {
+        let (_, first) = self.inputs.sessions.first().ok_or_else(|| AdmissionError::tool("the dataset's inputs have no prepared statement"))?;
+        let runner = EngineRunner { runner: &first.runner, library: &self.library, uses: &self.uses, access: self.inputs.part_access, limits: Some(self.limits), answer_bound: Some(AnswerBound::STORED) };
+        EngineCells { runner, checks: &self.inputs.checks, adhoc: &[], bound: None }.run_cell(cell, work)
     }
+}
+
+/// What a local job of the session on a held case of the step runs over (`EngineAuthorRole::case_job`): the case's
+/// inputs (its role configuration of framework work), the view of its workload's library when it is not the primary's,
+/// the case's capture, statements and asset home, and its workload's crate.
+pub(crate) struct CaseJobView {
+    pub config: EngineRoleConfig,
+    pub view: Option<super::stage::WorkloadBench>,
+    pub case: crate::query::PreparedCase,
+    pub stage: Option<StageRole>,
+}
+
+/// An admitted version of the library `bench` views, ready to run at its capture (`EngineBench::admitted_runnable`, with
+/// the inputs of `config`): its library and its storages' inputs (assets found, or built by their verified builders).
+pub(crate) fn admitted_runnable_at(bench: &mut Workbench, config: &EngineRoleConfig, version: &str, out: &Path) -> Result<super::acceptance::Runnable, AdmissionError> {
+    let mut builds = EngineBuilds::default();
+    EngineBench { bench, config, builds: &mut builds, stage: None }.admitted_runnable(version, out)
 }
 
 /// The worker's storage uses of resolved storages, in use order.
-pub(super) fn storage_inputs(storages: &[ResolvedStorage]) -> Vec<StorageUseInput> {
+pub(crate) fn storage_inputs(storages: &[ResolvedStorage]) -> Vec<StorageUseInput> {
     storages.iter().map(|s| StorageUseInput { name: s.name.to_string(), parts_directory: s.parts.clone() }).collect()
 }
 
@@ -377,6 +413,79 @@ impl EngineAuthorRole {
     /// The role's working view (framework work of the general line runs through it directly, without a session).
     pub(super) fn view(&mut self) -> EngineBench<'_> {
         EngineBench { bench: &mut self.bench, config: &self.config, builds: &mut self.builds, stage: self.stage.as_ref() }
+    }
+
+    /// The session's bench.
+    pub(crate) fn bench_mut(&mut self) -> &mut Workbench {
+        &mut self.bench
+    }
+
+    pub(crate) fn config(&self) -> &EngineRoleConfig {
+        &self.config
+    }
+
+    /// The role's stage (a run of several workloads), else `None`.
+    pub(crate) fn stage(&self) -> Option<&StageRole> {
+        self.stage.as_ref()
+    }
+
+    /// A general-line session's preparation with the step's facts (`generalization::subjects::engine`): the session's
+    /// own (`EngineBench::prepare_session`), then `facts(workspace)` as `cases` and the author's case folders and
+    /// report among its files.
+    pub(crate) fn prepare_with_cases(&mut self, request: &RunRequest, workspace: &Path, facts: &dyn Fn(&Path) -> Value, case_folders: &str, report: &str) -> Result<Value, AdmissionError> {
+        let mut context = self.view().prepare_session(request, workspace)?;
+        let workspace = self.bench.workspace()?.to_path_buf();
+        context["cases"] = facts(&workspace);
+        context["files"]["cases"] = json!(workspace.join(case_folders));
+        context["files"]["weakness_report"] = json!(workspace.join(report));
+        Ok(context)
+    }
+
+
+    /// The local job `action` of the session on a held case of the step (module documentation): recorded as the role's
+    /// job, run by the engine tools over what `at` gives on the job's bench and workspace (the case's inputs, its
+    /// workload's library and crate, the case's capture and asset home).
+    pub(crate) fn case_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket, at: impl FnOnce(&mut Workbench, &Path) -> Result<CaseJobView, AdmissionError>) -> Result<Value, AdmissionError> {
+        let Self { bench, builds, .. } = self;
+        bench.job(AuthorRole::Engine, evidence_root, action, arguments, ticket, |bench, workspace, job, action, arguments| {
+            if arguments.workload.is_some() {
+                return Err(AdmissionError::missing_input("a held case is a database of one workload: trial and profile on a case take no workload"));
+            }
+            let at = at(bench, workspace)?;
+            let mut run = |bench: &mut Workbench| bench.at_case(&at.case, |bench| EngineBench { bench, config: &at.config, builds, stage: at.stage.as_ref() }.engine_job(workspace, job, action, arguments));
+            match &at.view {
+                Some(view) => view.enter(bench, run),
+                None => run(bench),
+            }
+        })
+    }
+
+    /// [`SynthesisRole::evaluate`] with `decider` between the two boundaries of a session's submission (the step of robust
+    /// code synthesis decides with `Decider::Step`, module documentation), and `also`'s fields added before the
+    /// evaluation's record is written.
+    pub(crate) fn evaluate_with(&mut self, frozen_dir: &Path, candidate: &Value, decider: super::acceptance::Decider<'_>, also: impl FnOnce() -> serde_json::Map<String, Value>) -> Result<Value, String> {
+        let started = Instant::now();
+        let dir = fresh_evaluation_dir(frozen_dir).map_err(|e| e.to_string())?;
+        let mut result = match self.config.mode {
+            EngineRoleMode::Round(_) | EngineRoleMode::Framework => {
+                let outcome = serde_json::from_value::<FrozenEngine>(candidate.clone())
+                    .map_err(AdmissionError::tool)
+                    .and_then(|engine| self.view().evaluate_frozen(&dir, frozen_dir, &engine));
+                match outcome {
+                    Ok(value) => value,
+                    Err(error) => json!({"kind":"verus_engine","eligible":false,"status":error.class,"failure_class":error.class,"error":error.to_string()}),
+                }
+            }
+            EngineRoleMode::Session(_) => self.view().evaluate_session_submission(&dir, frozen_dir, candidate, decider),
+        };
+        for (field, value) in also() {
+            result[field.as_str()] = value;
+        }
+        result["framework_evaluation_ns"] = json!(started.elapsed().as_nanos() as u64);
+        result["record"] = json!(dir.join("engine-evaluation.json"));
+        protect_eligible_assets(&mut self.bench, &mut result, &dir);
+        write_new_json(&dir.join("engine-evaluation.json"), &result).map_err(|e| e.to_string())?;
+        Ok(result)
     }
 }
 
@@ -548,7 +657,7 @@ impl EngineBench<'_> {
     /// Run `statements` as one matrix of `kind` at `workers` through the checked cells, each cell under the timing lease.
     pub(super) fn matrix(&self, build: &EngineBuild, storages: &[StorageUseInput], kind: MatrixKind, statements: &[&EncodedStatement], workers: &[usize], work: &Path) -> Result<EngineMatrix, AdmissionError> {
         let cells = EngineCells { runner: self.runner(&build.library, storages), checks: &self.inputs().checks, adhoc: &[], bound: None };
-        let matrix_statements: Vec<EngineStatement> = statements.iter().map(|s| s.statement.clone()).collect();
+        let matrix_statements: Vec<TimedStatement> = statements.iter().map(|s| s.statement.clone()).collect();
         let locks = self.bench.config.locks.clone();
         run_matrix(&cells, kind, &matrix_statements, workers, work, || locks.timing())
     }
@@ -557,7 +666,7 @@ impl EngineBench<'_> {
     /// the matrix (`timing::run_matrix_recording_failures`).
     pub(super) fn recorded_matrix(&self, build: &EngineBuild, storages: &[StorageUseInput], statements: &[&EncodedStatement], workers: &[usize], work: &Path) -> Result<EngineMatrix, AdmissionError> {
         let cells = EngineCells { runner: self.runner(&build.library, storages), checks: &self.inputs().checks, adhoc: &[], bound: None };
-        let matrix_statements: Vec<EngineStatement> = statements.iter().map(|s| s.statement.clone()).collect();
+        let matrix_statements: Vec<TimedStatement> = statements.iter().map(|s| s.statement.clone()).collect();
         let locks = self.bench.config.locks.clone();
         run_matrix_recording_failures(&cells, MatrixKind::Official, &matrix_statements, workers, work, || locks.timing())
     }
@@ -859,7 +968,7 @@ impl EngineBench<'_> {
         let mut sums: BTreeMap<usize, u64> = BTreeMap::new();
         for statement in &statements {
             for &w in &workers {
-                let request = CellRequest { statement: &statement.statement, workers: w, calls };
+                let request = CellRequest::new(&statement.statement, w, calls);
                 let record = {
                     let _lease = locks.timing().map_err(AdmissionError::tool)?;
                     cells.run_cell(request, &job.join("cells").join(statement.statement.name()).join(format!("w{w}")))?
@@ -890,7 +999,7 @@ impl EngineBench<'_> {
                 .filter_map(|w| {
                     let (duckdb, umbra) = inputs.baselines.totals(&names, &binding, *w).ok()?;
                     let engine = *sums.get(w)?;
-                    let (target, _) = super::totals::target_of(duckdb, umbra);
+                    let (target, _) = crate::evaluation::baselines::target_of(duckdb, umbra);
                     Some(json!({"workers":w,"engine_ns":engine,"umbra_ns":umbra,"duckdb_ns":duckdb,"target_ns":target,"margin":target as f64 / engine.max(1) as f64}))
                 })
                 .collect()
@@ -921,7 +1030,7 @@ impl EngineBench<'_> {
             let ast = check.ast(CONCRETE_BINDING)?;
             encoded.push(EncodedStatement {
                 echo: gendb_sqlspec::evaluator::echo_text(&ast.document),
-                statement: EngineStatement { template: name, variant: None, binding: CONCRETE_BINDING.into(), ast: ast.bytes },
+                statement: TimedStatement { template: name, variant: None, binding: CONCRETE_BINDING.into(), ast: ast.bytes },
                 translate_ns,
                 encode_ns: started.elapsed().as_nanos() as u64,
             });
@@ -1155,25 +1264,7 @@ impl SynthesisRole for EngineAuthorRole {
     }
 
     async fn evaluate(&mut self, frozen_dir: &Path, candidate: &Value) -> Result<Value, String> {
-        let started = Instant::now();
-        let dir = fresh_evaluation_dir(frozen_dir).map_err(|e| e.to_string())?;
-        let mut result = match self.config.mode {
-            EngineRoleMode::Round(_) | EngineRoleMode::Framework => {
-                let outcome = serde_json::from_value::<FrozenEngine>(candidate.clone())
-                    .map_err(AdmissionError::tool)
-                    .and_then(|engine| self.view().evaluate_frozen(&dir, frozen_dir, &engine));
-                match outcome {
-                    Ok(value) => value,
-                    Err(error) => json!({"kind":"verus_engine","eligible":false,"status":error.class,"failure_class":error.class,"error":error.to_string()}),
-                }
-            }
-            EngineRoleMode::Session(_) => self.view().evaluate_session_submission(&dir, frozen_dir, candidate),
-        };
-        result["framework_evaluation_ns"] = json!(started.elapsed().as_nanos() as u64);
-        result["record"] = json!(dir.join("engine-evaluation.json"));
-        protect_eligible_assets(&mut self.bench, &mut result, &dir);
-        write_new_json(&dir.join("engine-evaluation.json"), &result).map_err(|e| e.to_string())?;
-        Ok(result)
+        self.evaluate_with(frozen_dir, candidate, super::acceptance::Decider::Parent, serde_json::Map::new)
     }
 
     async fn qualify(&mut self, frozen_dir: &Path, evaluation: &Value) -> Result<Value, String> {
@@ -1218,7 +1309,7 @@ impl LocalJobs for EngineAuthorRole {
     /// The bench writes the job record; the engine tools run in [`EngineBench::engine_job`], the storage tools and
     /// `catalog` in the bench. On the general line, `storage_check` and `storage_register` also report the schema-name
     /// rule's findings over the storage's own interface and builder files ([`schema_name_feedback`]).
-    async fn run_local_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, job_id: u64) -> Result<Value, String> {
+    async fn run_local_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> Result<Value, String> {
         let Self { bench, config, builds, stage } = self;
         let other = job_workload(stage.as_ref(), &arguments).map_err(|e| e.to_string())?;
         // `catalog` rewrites the contract's own catalog files, which are the primary's (a stage run's goal's); another
@@ -1228,7 +1319,7 @@ impl LocalJobs for EngineAuthorRole {
             return Err(AdmissionError::missing_input(format!("catalog lists the {primary} workload's library; workload {}'s admitted storages are in its contract file workloads/{}/storages.json (as prepared), and storage_register returns each new storage's use_as", side.name, side.name)).to_string());
         }
         let run_job = |bench: &mut Workbench, config: &EngineRoleConfig, stage: Option<&StageRole>| {
-            bench.job(AuthorRole::Engine, evidence_root, action, arguments, job_id, |bench, workspace, job, action, arguments| {
+            bench.job(AuthorRole::Engine, evidence_root, action, arguments, ticket, |bench, workspace, job, action, arguments| {
                 EngineBench { bench, config, builds, stage }.engine_job(workspace, job, action, arguments)
             })
         };
@@ -1378,13 +1469,5 @@ mod tests {
         let earlier = workspace.join(VERSIONS_DIRECTORY).join("v001/code/agent/mod.rs");
         assert_eq!(mode(&earlier) & 0o222, 0, "the read-only copy of the version stays read-only");
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// Evidence stored in the library holds no floating point: every non-integer becomes its decimal text, integers
-    /// and structure stay.
-    #[test]
-    fn evidence_is_float_free() {
-        let value = json!({"margin":0.5,"rows":[{"ratio":1.25,"ns":7}],"name":"v1","stop":true});
-        assert_eq!(float_free(&value), json!({"margin":"0.5","rows":[{"ratio":"1.25","ns":7}],"name":"v1","stop":true}));
     }
 }

@@ -36,7 +36,8 @@ use gendb_storage::import::DatasetSpec;
 use gendb_storage::io::PartAccess;
 use gendb_storage::versions::{CapturedTable, CurrentCapture};
 use gendb_synthesis::engine::serving::{EngineServeStatement, EngineServing, serve_statement};
-use gendb_synthesis::engine::timing::{CellRequest, EngineCellRunner, EngineStatement, MatrixKind, VariantOf, run_matrix};
+use gendb_synthesis::engine::timing::{MatrixKind, run_matrix};
+use gendb_synthesis::evaluation::runner::{CellRequest, CellRunner, TimedStatement, VariantOf};
 use gendb_synthesis::query::source_items::requires_ensures;
 use gendb_synthesis::storage::engine_library::{admit_engine_version, engine_assets};
 use gendb_synthesis::storage::library_lock::{BUDGET_LOCK, LibraryLock};
@@ -245,13 +246,13 @@ fn template(name: &str) -> Template {
     Template { name: name.into(), sql: std::fs::read_to_string(dir.join(entry["sql"].as_str().unwrap())).unwrap(), parameters: serde_json::from_value(entry["parameters"].clone()).unwrap(), bindings }
 }
 
-/// The variant cells of the timing harness, each run through `EngineRunner::cell` (B4 wires the same way).
+/// The variant cells of the timing harness, each run through `EngineRunner::cell`.
 struct VariantCells<'a> {
     engine: &'a EngineRunner<'a>,
     checks: BTreeMap<String, &'a TemplateCheck>,
 }
 
-impl EngineCellRunner for VariantCells<'_> {
+impl CellRunner for VariantCells<'_> {
     fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError> {
         let check = self.checks[cell.statement.name()];
         self.engine.cell(check, &cell.statement.binding, &cell.statement.ast, cell.workers, cell.calls, work, None)
@@ -371,9 +372,9 @@ fn engine_admission_serving_and_refusals_at_tiny_scale() {
         })
         .collect();
     let (distinct, same_ast) = distinct_variants(&checks, &variants, "v0").unwrap();
-    let statements: Vec<EngineStatement> = distinct
+    let statements: Vec<TimedStatement> = distinct
         .iter()
-        .map(|(v, ast)| EngineStatement { template: v.template.clone(), variant: Some(VariantOf { id: v.id.clone(), kind: v.kind.clone() }), binding: "v0".into(), ast: ast.bytes.clone() })
+        .map(|(v, ast)| TimedStatement { template: v.template.clone(), variant: Some(VariantOf { id: v.id.clone(), kind: v.kind.clone() }), binding: "v0".into(), ast: ast.bytes.clone() })
         .collect();
     let cells = VariantCells { engine: &engine, checks: variants.iter().map(|v| (v.id.clone(), &v.check)).collect() };
     let matrix = run_matrix(&cells, MatrixKind::Variants, &statements, &[64], &work.join("variants"), || Ok::<_, String>(())).unwrap();

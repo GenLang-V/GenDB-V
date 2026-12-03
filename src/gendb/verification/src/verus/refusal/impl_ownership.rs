@@ -4,8 +4,8 @@
 //! that other code can name can therefore change what that code means, without changing its text: an inherent `view`
 //! for a framework type takes precedence over its `View` implementation at every `x@` in the SQLSpec library, and a
 //! method a storage interface calls can be supplied differently by a storage crate's builder and a query crate's query
-//! module (both verified in S1c probes P1-P4, P7, P8). Author roots are `builder/**`, `stores/<name>/interface/**` and
-//! `agent/**`; a storage interface lies outside the closure of every other storage, so the rule applies to all of them.
+//! module (both verified in probes). Author roots are `builder/**`, `stores/<name>/interface/**` and `agent/**`; a
+//! storage interface lies outside the closure of every other storage, so the rule applies to all of them.
 //!
 //! An `impl` block is accepted exactly when:
 //! 1. it is an item at the top level of the file's `verus!` block (brace depth 1): not nested in an inline module
@@ -266,12 +266,12 @@ fn g<'a>(x: &impl Key, y: &mut impl Key, z: &'a impl Key) {}
     #[test]
     fn implementations_of_other_types_are_refused() {
         for src in [
-            // Framework and interface types, imported or qualified (S1c probes P1, P2, P4).
+            // Framework and interface types, imported or qualified.
             "use crate::exec::value::EVal;\nverus! {\nimpl EVal { pub open spec fn view(&self) -> int { 0 } }\n}",
             "verus! {\nimpl crate::gendb_entry::stored::StoredParts { }\n}",
             "use crate::stores::s::interface::*;\nverus! {\nimpl View for Z { type V = int; open spec fn view(&self) -> int { 0 } }\n}",
             "use crate::stores::s::interface::Reader;\nverus! {\nimpl Reader for u64 { }\n}",
-            // A type alias names another type (probe P8); an inline module is not the file's top level (probe P7).
+            // A type alias names another type; an inline module is not the file's top level.
             "verus! {\npub type L = crate::stores::s::interface::Z;\nimpl L { }\n}",
             "verus! {\npub mod inner {\n    pub struct M;\n    impl M { }\n}\n}",
             // Blanket implementations, also behind a same-name local struct.

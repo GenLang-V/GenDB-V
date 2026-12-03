@@ -34,7 +34,7 @@ use gendb_sqlspec::fixtures::{Fixture, fixtures_dir};
 use gendb_storage::import::DatasetSpec;
 use gendb_storage::io::{PartAccess, PartElem, PartFilesWriter, PartsFormat};
 use gendb_synthesis::engine::profile::{ProfileSubject, profile_statement, render_profile_md};
-use gendb_synthesis::engine::timing::EngineStatement;
+use gendb_synthesis::evaluation::runner::TimedStatement;
 use gendb_verification::admission::execution::CandidateRunner;
 use gendb_verification::admission::{IntegrityConstraints, dataset_ddl};
 use gendb_verification::obligations::{
@@ -188,7 +188,7 @@ fn version_zero(schema: &[TableDef], flats: &[FlatStorage]) -> (PathBuf, Value) 
         flats.iter().map(|f| f.files.iter().filter(|x| x.path.starts_with(&f.name.interface_prefix())).cloned().collect()).collect();
     let uses: Vec<StorageUse<'_>> =
         flats.iter().zip(&interfaces).map(|(f, interface)| StorageUse { name: &f.name, declaration: &f.declaration, interface }).collect();
-    let mut files = engine_crate_files(schema, &uses, "general engine v0 (G2 limits test)").unwrap();
+    let mut files = engine_crate_files(schema, &uses, "general engine v0 (limits test)").unwrap();
     files.extend(interpreter_engine(schema, &uses).unwrap());
     let files = with_trusted_shim(files, GENDB_ENGINE_SHIM_SOURCE);
     let key = serde_json::to_string(&files.iter().map(|f| (&f.path, &f.text)).collect::<BTreeMap<_, _>>()).unwrap();
@@ -350,7 +350,7 @@ fn limits_stop_calls_and_keep_earlier_observations() {
 fn profile_of_v0_names_interpreter_functions() {
     let s = setup("profile");
     let runner = CandidateRunner { worker: s.worker.clone() };
-    let statement = |template: &str, ast: &[u8]| EngineStatement { template: template.into(), variant: None, binding: "adhoc".into(), ast: ast.to_vec() };
+    let statement = |template: &str, ast: &[u8]| TimedStatement { template: template.into(), variant: None, binding: "adhoc".into(), ast: ast.to_vec() };
     let subject = |call_limit_ns| ProfileSubject {
         runner: &runner,
         library: &s.library,
@@ -377,7 +377,7 @@ fn profile_of_v0_names_interpreter_functions() {
     assert_eq!((finished.calls.len(), finished.sampled_call), (2, Some(1)));
     assert!(finished.calls.iter().all(|c| c.peak_anon_bytes.is_some()), "the watchdog's sampled peak is recorded");
 
-    let md = render_profile_md("version 0 (G2 profile test)", &[stopped.clone(), finished.clone()]);
+    let md = render_profile_md("version 0 (profile test)", &[stopped.clone(), finished.clone()]);
     std::fs::write(s.work.join("PROFILE.md"), &md).unwrap();
     let evidence = json!({"engine": s.library, "engine_origin": s.library_origin, "lineitem_rows": LINEITEM_ROWS,
         "load_average_before": load_before, "load_average_after": load_average(),

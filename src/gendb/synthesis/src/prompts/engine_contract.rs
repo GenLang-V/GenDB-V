@@ -55,7 +55,7 @@ use gendb_verification::obligations::{
     query_statement_check_files,
 };
 use gendb_verification::verus::engine_rules::{ALLOWED_EXEC_HELPERS, ENGINE_RULES, EVALUATOR_ROUTES, WHOLE_STATEMENT_EVALUATOR_RULE};
-use gendb_verification::verus::{FrameworkSource, FrozenCrate, VerusMode, VerusToolchain, verus_args};
+use gendb_verification::verus::{FrameworkSource, FrozenCrate, ParallelRuntime, VerusMode, VerusToolchain, verus_args};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -207,9 +207,9 @@ fn write_contract(root: &Path, inputs: &EngineContractInputs, several: Option<Se
         workloads::amend_registry(&mut registry_file);
     }
     write(&c("registry.json"), &registry_file)?;
-    common::write_proof_library(&contract, &reference, &library)?;
+    common::write_proof_library(&contract, &reference, &library, ParallelRuntime::ThreadsPerCall)?;
     let workers = &first.worker_counts;
-    write(&c("parallel.json"), &common::parallel(workers))?;
+    write(&c("parallel.json"), &common::parallel(workers, ParallelRuntime::ThreadsPerCall))?;
     let mut performance_file = general_line.map_or_else(|| performance(inputs.training, workers), |g| general::performance(inputs.training, workers, g));
     let mut rules_file = general_line.map_or_else(rules, general::rules);
     let mut failure_classes_file = general_line.map_or_else(failure_classes, general::failure_classes);
@@ -266,11 +266,20 @@ fn write_contract(root: &Path, inputs: &EngineContractInputs, several: Option<Se
     if let (Some(set), Some(shape)) = (set, shape) {
         workloads::amend_index(&mut index_file, &contract, set, shape);
     }
+    // The reference files of the engine's initial synthesis (`prompts::assembly`), named in the index as `guides`; the
+    // step writes its own at the session's preparation (`generalization::StepRole`).
+    if inputs.general.is_some() {
+        let kind = crate::prompts::assembly::Kind {
+            scale_ladder: stage.is_none() && set.is_none(),
+            ..crate::prompts::assembly::Kind::of(&json!({"general":{}}), crate::prompts::assembly::Subject::Engine)
+        };
+        index_file["guides"] = crate::prompts::assembly::write_guides(&contract, &kind).map_err(AdmissionError::tool)?;
+    }
     write(&c("index.json"), &index_file)?;
     let workloads_files = stage.map(|stage| stage::write_workload_files(&contract, stage)).transpose()?;
     let member_files = set.map(|set| workloads::write_member_files(&contract, set)).transpose()?;
     let mut constraints = common::constraints_fact(statement, &c("integrity-constraints.json"));
-    constraints["in_words"] = json!("the engine entry states bound_db with these declarations: the engine is proved for every database that satisfies them; a storage may opt in (uses_declared_constraints, storage entry v2) and then applies only to runs with exactly these declarations; the declarations are never checked against the data");
+    constraints["in_words"] = json!("the engine entry states bound_db with these declarations: the engine is proved for every database that satisfies them; a storage may opt in (uses_declared_constraints, storage entry v2) and then applies only to runs with exactly these declarations; the proofs assume the declarations; GenDB tests them once on the source data with DuckDB when the data is loaded through a workload folder (validate_constraints, on by default), a test and not a proof");
     let mut facts = json!({"files":{"workspace":root,"author_contract":c("index.json"),"engine_manifest":root.join(MANIFEST_FILE),"engine_crate":root.join("engine"),
             "engine_map":root.join(ENGINE_MAP_FILE),"notes":root.join(NOTES_FILE),"versions":root.join(VERSIONS_DIRECTORY),"templates":c("templates.md"),
             "toolkit":c("toolkit.md"),"versions_detail":c("versions.md"),"data":c("data.json"),"toolchain":c("toolchain.json"),"search_index":search_index,
@@ -287,7 +296,7 @@ fn write_contract(root: &Path, inputs: &EngineContractInputs, several: Option<Se
         // The main author may run sub-agents, at most 5 at a time; the
         // transport reads this key (`ClaudeCode::configure_context`).
         facts["author_subagents"] = json!({"max_concurrent":5});
-        facts["performance"]["evaluation_timing"] = json!(format!("each submission is timed interleaved with its parent under the development plan: per cell (template at the timing binding, worker count) both in fresh children back to back, 1 warm + {} each (engine.timed_calls), the median hot call the cell's time, under the call limits; planning inside the call is timed, SQL translation and encoding are not. The full protocol (the version timed alone, 1 warm + 3 hot calls per cell, every visible binding, the variants timed and a profile) runs only in the final evaluation, for the final numbers", crate::engine::protocol::hot_calls_text(g.inputs.timed_calls)));
+        facts["performance"]["evaluation_timing"] = json!(format!("each submission is timed interleaved with its parent under the development plan: per cell (template at the timing binding, worker count) both in fresh children back to back, 1 warm + {} each (engine.timed_calls), the median hot call the cell's time, under the call limits; planning inside the call is timed, SQL translation and encoding are not. The full protocol (the version timed alone, 1 warm + 3 hot calls per cell, every visible binding, the variants timed and a profile) runs only in the final evaluation, for the final numbers", crate::evaluation::protocol::hot_calls_text(g.inputs.timed_calls)));
     }
     if let Some(workloads) = workloads_files {
         facts["files"]["workloads"] = workloads;
@@ -377,7 +386,7 @@ fn data_facts(inputs: &EngineContractInputs, schema: &[gendb_frontend::ast::Tabl
 /// `performance.json`: the timing protocol of the official matrix, the variants and the totals, and the execution
 /// environment (`common::measurement_protocol`).
 fn performance(training: &Value, workers: &[usize]) -> Value {
-    let protocol = common::measurement_protocol(workers);
+    let protocol = common::measurement_protocol(workers, ParallelRuntime::ThreadsPerCall);
     json!({"format_version":1,
         "official_matrix":format!("every training template at the timing binding {} x every configured worker count {workers:?}: one fresh worker child per cell holding the host's exclusive timing lease, 1 warm call then 3 hot calls; the cell's time is the median hot call", training["timing_binding"]),
         "timed_call":"wall time of one engine call (abi_engine_query) over the mapped storage parts, the engine's planning included; SQL translation, binding substitution, AST encoding and the echo are untimed and recorded separately",
@@ -459,7 +468,7 @@ fn tools_file(training: &Value, workers: &[usize]) -> Value {
         "result_fields":{"trial":"cells[] per (statement, binding, workers): status (saved_answers_agree / saved_answers_agree_partly / not_compared for sql), warm_wall_ns, hot_wall_ns, median_hot_wall_ns, rows, echo_equal, baseline {umbra_ns, duckdb_ns, faster_ns}, ratio_to_faster; totals per worker count when every template ran (with the baselines' totals); storage[] per use; build {reused, record}",
             "profile":"trial's fields for one cell with one measured call, plus dispatch {spawned, joined, ranges}, process user/system CPU and calling_thread_share_permille",
             "authority":"each job's result.json (result_record) holds the full record"},
-        "diagnostics":"every job is a diagnostic: never a submission, never the official measurement; jobs run one at a time in the session's framework service. storage_register admits a storage version into the library",
+        "diagnostics":"every job is a diagnostic: never a submission, never the official measurement; the session's framework service runs some jobs beside each other (`host.md` item 3). storage_register admits a storage version into the library",
         "child_timeout_seconds":CHILD_TIMEOUT_SECONDS,"direct_use":"you may also run rust_verify yourself (toolchain.json engine_crate)"})
 }
 
@@ -688,8 +697,8 @@ mod tests {
         assert!(classes["named_reasons"]["whole_statement_evaluator"].is_null() && classes["named_reasons"]["schema_name"].is_string() && classes["named_reasons"]["over_time_limit"].is_string());
         let performance = general::performance(&training, &[1, 32, 64], &g);
         assert!(performance["stop_rule"].is_null() && performance["official_matrix"].is_null());
-        assert_eq!(performance["submission_timing"]["rule"], crate::engine::race::RACE_RULE);
-        assert_eq!(performance["score"]["rule"], crate::engine::score::SCORE_RULE);
+        assert_eq!(performance["submission_timing"]["rule"], crate::evaluation::race::RACE_RULE);
+        assert_eq!(performance["score"]["rule"], crate::evaluation::score::SCORE_RULE);
         assert_eq!((performance["call_limits"]["call_limit_seconds"].as_u64(), performance["call_limits"]["anon_memory_limit_bytes"].as_u64()), (Some(60), Some(154_618_822_656)));
         assert_eq!(performance["sampling_profile"]["method"], crate::engine::profile::PROFILE_METHOD);
         assert!(general::tools_file(&training, &[1, 32, 64], &g)["tools"]["profile"].as_str().unwrap().contains("sampled self time"));

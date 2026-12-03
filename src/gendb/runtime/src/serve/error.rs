@@ -2,7 +2,7 @@
 
 use super::statement::StatementError;
 use crate::answer::AnswerError;
-use crate::worker::WorkerError;
+use crate::worker::{Unfinished, WorkerError};
 use gendb_artifacts::verus::RecordError;
 use gendb_artifacts::{CanonError, StoreError};
 use gendb_frontend::params::ParamError;
@@ -39,6 +39,9 @@ pub enum ServeError {
     Answer(AnswerError),
     /// The worker returned no call.
     NoCall,
+    /// A call of the caller's per-call limit did not finish (`WorkerExecutor::with_call_limit`): the child's watchdog
+    /// stopped it (or the child ended without a result); the calls before it are the executor's `calls`.
+    Unfinished(Unfinished),
 }
 
 impl fmt::Display for ServeError {
@@ -69,6 +72,10 @@ impl fmt::Display for ServeError {
             Self::Worker(error) => write!(f, "{error}"),
             Self::Answer(error) => write!(f, "Verus package call: {error}"),
             Self::NoCall => f.write_str("child returned no observation"),
+            Self::Unfinished(unfinished) => match unfinished.stopped() {
+                Some(call) => write!(f, "unfinished: {:?}: call {} stopped after {} ns at its limit {}", unfinished.reason(), call.repetition, call.elapsed_ns, call.limit),
+                None => write!(f, "unfinished: {:?}: the child ended without a result", unfinished.reason()),
+            },
         }
     }
 }

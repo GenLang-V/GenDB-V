@@ -1,0 +1,11 @@
+{
+  "format": "gendb.case.v1",
+  "seed": 15002,
+  "trial_bytes": 60000000,
+  "data_bytes": 3400000000,
+  "note": {
+    "weakness": "Sparse supplier keys (no dense slot table), a Zipf-skewed supplier distribution with ~50% selectivity (fixed-capacity partition regions overflow), lines with terms >= 2^32 (packed entries cannot hold them), and a quarter in which all 1M suppliers tie (1M output rows, sorted by insertion sort when supplier rows are not in key order).",
+    "where": ["verus/src/agent/fast.rs:57 dense_base", "verus/src/agent/general.rs:38 find_key (quadratic)", "verus/src/agent/part.rs:214 push_listed (cap / term < 2^32)", "verus/src/agent/fast.rs:408 MIN_BUF_ENTRIES", "verus/src/agent/mod.rs:117 sort_rows_exec (insertion sort)"],
+    "why": "Keys are bigint ids that a source system may assign sparsely (hashed or snowflake-like ids); sales concentrate on few suppliers; a young database covers only a few months, so a quarter keeps half of the lines; some lines are very large orders; a flat-fee quarter gives every supplier the same revenue. ~31M lineitem rows (3.4 GB) and 1M suppliers keep the slot tables (8-16 MB) and the gathered columns beyond the caches, as on the given database."
+  }
+}

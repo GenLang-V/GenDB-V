@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 18001, "trial_bytes": 20000000, "data_bytes": 4000000000,
+ "note": {"weakness": "lineitem not in ascending l_orderkey runs; orders/customer keys not at generator positions",
+  "where": ["verus/src/agent/common/runplan.rs:94", "verus/src/agent/lookup.rs:33", "verus/src/agent/lookup.rs:55"],
+  "why": "Rows of a table in use come in any order (bulk loads in parallel, reorganisation, keys from another system spread over the bigint range); the run scan then gives up and the general path is quadratic, and every hit's orders/customer row is a linear search."}}

@@ -3,9 +3,9 @@
 //! 0 and the scale ladder reuse (`engine::branches`).
 //!
 //! A submission is evaluated under the development plan ([`EngineBench::submission_plan`],
-//! `engine::protocol::development`; the full protocol is for the final numbers only, `engine::final_evaluation`; its
-//! timed cells are 1 warm + `engine.timed_calls` hot calls, by default 3 as the final plan's, the median hot call the
-//! cell's time), every step gating:
+//! `evaluation::protocol::development`: the full protocol is for the final numbers only,
+//! `engine::final_evaluation`; its timed cells are 1 warm + `engine.timed_calls` hot calls, by default
+//! 3 as the final plan's, the median hot call the cell's time), every step gating:
 //! 1. freeze and scans (`engine::submission::freeze_engine` under the general line's rule set). A refusal there is
 //!    evaluated as an attempt like any other outcome ([`REFUSED_CANDIDATE_KIND`]), so every submission's evaluation
 //!    names the next call's provider session and every refused submission is a node of the tree;
@@ -13,10 +13,11 @@
 //! 3. storages: the new storages built, the storage policy and the budget rule (plain storage
 //!    only is allowed as is; changed storage within the original data size at the current scale;
 //!    `engine::role::GeneralInputs::budget_rule`);
-//! 4. the interleaved timing against the parent at the current scale (`engine::race`), each side of a cell 1 warm call
+//! 4. the interleaved timing against the parent at the current scale (`evaluation::race`), each side of a cell 1 warm call
 //!    and the run's timed hot calls (the median hot call is the cell's time), every answer compared with the saved
-//!    answers; each pair after the host's quiet-moment gate, and the suspicious pairs timed again once at the end;
-//! 5. the score decision (`engine::score`): not better, the submission is an attempt and the branch head stays;
+//!    answers; each pair after the host's quiet-moment gate, and the suspicious pairs timed again once at the end
+//!   ;
+//! 5. the score decision (`evaluation::score`): not better, the submission is an attempt and the branch head stays;
 //! 6. every variant with AST bytes of its own, at the first scale of the ladder (every template finishes there), one
 //!    call each at 64 workers for its answer only (a session at a later scale resolves the candidate's storages there
 //!    with its checked storages, a derived storage's asset built by its verified builder: `Workbench::at_capture`); no
@@ -27,6 +28,15 @@
 //!    acceptance race, which already timed it against the head (adopted, recorded as such, not timed again); any other
 //!    branch version whose score beats the main-line head's recorded score is timed against it, and the winner is the
 //!    main-line head (the library's selection record and `main-line.jsonl`).
+//!
+//! **Two boundaries**: steps 1-3 (a run of several workloads: with every check
+//! workload's answers) are the submission's freeze and verification, steps 6-7 its admission; between them a
+//! [`Decider`] decides it: the general line's interleaved timing against the parent and the score (steps 4-5), or the
+//! step of robust code synthesis (`generalization`, the engine kind `generalization::subjects::engine`), which times the
+//! verified crates against the head on the given data and on its cases and decides by its own order. A submission the
+//! step selects is admitted with the step's race on each counted workload's given data as that workload's race (scored
+//! against its baselines, `race.json`) and with the step's decision as the combined decision (`combined.step`), which
+//! the main line adopts; one it does not select is an attempt whose reason starts [`NOT_SELECTED_REASON`].
 //!
 //! No profile follows an admission (the author's `profile` tool and the final evaluation profile). Each evaluation
 //! records its plan and the wall time of each step it ran (`steps`), which the next call's facts show. The admission
@@ -68,7 +78,7 @@
 //! budget rule); every check workload's answers at every visible binding before any timing (a wrong answer is
 //! flagged); the primary's interleaved timing against its parent, then every other counted workload's against the
 //! parent's side of it; the **combined decision** (the sums of the counted workloads' scores of these races,
-//! `engine::score::CombinedScore`; no guard per workload): not better, the submission is an attempt with every counted
+//! `evaluation::score::CombinedScore`; no guard per workload): not better, the submission is an attempt with every counted
 //! workload's race recorded and every kept workload `not_run`; then every kept workload's timing (recorded, never
 //! deciding); then every workload's variants at its first scale. Every workload's status goes to `members.json` and the
 //! combined decision to `combined.json` of the evaluation (its record's `members` and `combined`). The admission and the records are the stage run's, over every workload: every crate in
@@ -88,16 +98,16 @@
 
 use super::branches::{due_scale_move, ladder_check};
 use super::facts::EncodedStatement;
-use super::protocol::{DEFAULT_TIMED_CALLS, EvaluationPlan, VariantRun, development, hot_calls_text};
+use crate::evaluation::protocol::{DEFAULT_TIMED_CALLS, EvaluationPlan, VariantRun, development, hot_calls_text};
 use super::re_evaluation::ReEvaluationPlan;
-use super::quiet::{HostClock, QuietGate};
-use super::race::{Contender, RaceError, RaceHost, RaceReport, RaceSetup, RecordedRace, Side, race, retime_recorded};
-use super::timing::read_load_average;
-use super::role::{EngineBench, EngineCells, copy_tree, float_free, storage_inputs, storage_view, write_matrix};
-use super::score::{CellResult, CellStatus, ScaleScore, ScoreError, score};
+use crate::evaluation::race::{Contender, RaceError, RaceReport, RaceSetup, RecordedRace, Side, race, retime_recorded, this_host};
+use super::role::{EngineBench, EngineCells, copy_tree, storage_inputs, storage_view, write_matrix};
+use crate::evaluation::cell::{CellResult, CellStatus};
+use crate::evaluation::score::{ScaleScore, ScoreError, score};
 use super::sessions::{ProviderContext, SessionKind, next_call, session_end};
 use super::submission::{CRATE_DIRECTORY, EngineManifest, FrozenEngine, GENERATION_IDENTITY, SubmissionBase, engine_version_id};
-use super::timing::{EngineMatrix, EngineStatement, MatrixKind, check_answers, run_matrix_recording_failures, run_official_recording_failures};
+use super::timing::{EngineMatrix, MatrixKind, check_answers, run_matrix_recording_failures, run_official_recording_failures};
+use crate::evaluation::runner::TimedStatement;
 use super::tree::{
     self, ADOPTED_ACCEPTANCE_RACE, MainLineChange, NodeKind, RecordedScore, TreeNode, VersionTree, append_finding, append_flag, append_main_line, node_directory,
     record_scale_score, take_attempt_directory, version_id, version_number,
@@ -112,6 +122,7 @@ use crate::controller::records::{self, now_unix_ms, read_json, write_json_atomic
 use crate::controller::run::RunRequest;
 use crate::controller::Trial;
 use crate::file_lock::FileLock;
+use crate::generalization::subject::StepTiming;
 use crate::query::candidate::{FrozenUse, StorageSource};
 use crate::query::compile::agent_modules;
 use crate::storage::engine_library::{NewEngineStorage, admit_engine_version_on_line, check_engine_storage_uses, engine_assets, library_bytes};
@@ -123,6 +134,7 @@ use gendb_artifacts::verus::{
     EngineVersion, VERUS_ENGINE_LINEAGE_KIND, VerusEngineLineageV1, VerusEngineSelectionV1, VerusSourceOwnerV1, VerusStorageUseV1, check_build_evidence,
     engine_versions, library_path, select_engine_version,
 };
+use gendb_artifacts::canonical_json::float_free;
 use gendb_artifacts::{ContentId, ObjectStore, blob_id};
 use gendb_runtime::worker::{AnswerBound, StorageUseInput};
 use gendb_storage::versions::CurrentCapture;
@@ -166,6 +178,9 @@ const MAIN_LINE_LOCK: &str = "main-line.lock";
 /// The claim of an accepted general-line version.
 const ACCEPTED_CLAIM: &str = "Verus checked the whole frozen engine crate (framework files, toolkit, copied storage interfaces and the agent) with 0 errors against the fixed engine entry under the recorded TCB and the general line's source rules: the engine claim is the correctness claim. It beat its parent in one interleaved timing of the development plan (@CELL@; more finished cells, or as many and a smaller normalized time), and every answer of the timing and of the variants (at the first scale of the ladder) agreed with the saved answers of other engines (agreement and echo are checks of the trusted base, not proof)";
 
+/// The claim of a version the step of robust code synthesis selected (module documentation).
+const STEP_ACCEPTED_CLAIM: &str = "Verus checked every whole frozen engine crate of the submission (framework files, toolkit, copied storage interfaces and the agent) with 0 errors against the fixed engine entry under the recorded TCB and the run's source rules: the engine claim is the correctness claim. It replaced the head by the order of the step of robust code synthesis: timed against the head in one window on the given data of every counted workload and on every held case (@CELL@), it finished more cells, or as many and passed more of the step's success tests in that timing, or as many of both and its two-part score was lower beyond the noise of identical code; every answer of these timings and of the variants agreed with the saved answers of other engines (agreement and echo are checks of the trusted base, not proof)";
+
 /// The claim of the first one-engine version of a run of several workloads accepted by the one-engine rule
 /// (`engine::stage::one_engine`): the same proof and answer checks, without the timing claim.
 const ONE_ENGINE_TRANSITION_CLAIM: &str = "Verus checked every workload's whole frozen engine crate (framework files, toolkit, copied storage interfaces and the agent) with 0 errors against the fixed engine entry under the recorded TCB and the run's source rules: the engine claim is the correctness claim. It is the first one-engine version of the line, accepted by the request's one-engine rule although its combined score is not better than its parent's: every check workload's answers and every counted cell of its interleaved timings (@CELL@) finished and agreed with the saved answers of other engines, and so did its variants (agreement and echo are checks of the trusted base, not proof)";
@@ -174,13 +189,49 @@ const ONE_ENGINE_TRANSITION_CLAIM: &str = "Verus checked every workload's whole 
 /// evaluation's `parts`), else [`ACCEPTED_CLAIM`], each with its timings' cell (`timed_calls` hot calls after the warm
 /// one, `engine.timed_calls`).
 fn accepted_claim(parts: &Value, timed_calls: u32) -> String {
-    let claim = if parts["combined"][stage::one_engine::ONE_ENGINE_TRANSITION].is_object() { ONE_ENGINE_TRANSITION_CLAIM } else { ACCEPTED_CLAIM };
+    let combined = &parts["combined"];
+    let claim = if combined[stage::one_engine::ONE_ENGINE_TRANSITION].is_object() {
+        ONE_ENGINE_TRANSITION_CLAIM
+    } else if combined[STEP_DECISION].is_object() {
+        STEP_ACCEPTED_CLAIM
+    } else {
+        ACCEPTED_CLAIM
+    };
     claim.replace("@CELL@", &format!("1 warm + {} per cell, the median hot call the cell's time", hot_calls_text(timed_calls)))
 }
 
 /// How an attempt's reason starts when the score decision (step 5) refused it: the attempts `gendb engine re-evaluate`
 /// takes.
 pub(super) const NOT_BETTER_REASON: &str = "not better than its parent";
+
+/// How an attempt's reason starts when the step of robust code synthesis kept the head (module documentation).
+pub(super) const NOT_SELECTED_REASON: &str = "not selected by the step of robust code synthesis";
+
+/// The combined decision's field that holds the step's decision of a submission it decided.
+pub(super) const STEP_DECISION: &str = "step";
+
+/// One crate of a verified submission (boundary A): its workload, whether it is the primary's, its frozen crate and its
+/// verified library.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VerifiedCrate {
+    pub workload: String,
+    pub primary: bool,
+    pub frozen: PathBuf,
+    pub library: PathBuf,
+}
+
+/// The step's decision of a verified submission: given the session's bench and every verified crate (the primary's
+/// first), its timing and decision (`generalization::subject::StepTiming`, its given races named by workload).
+pub(crate) type StepDecide<'d> = dyn FnMut(&mut crate::tools::bench::Workbench, &[VerifiedCrate]) -> StepTiming + 'd;
+
+/// How a session submission is decided between its two boundaries (module documentation).
+pub(crate) enum Decider<'d> {
+    /// The general line: the interleaved timing against the parent and the score (steps 4-5; a run of several
+    /// workloads: every counted workload's race and the combined decision).
+    Parent,
+    /// The step of robust code synthesis.
+    Step(&'d mut StepDecide<'d>),
+}
 
 /// The wall time of each step one evaluation ran, in order (`steps` of the evaluation record; the next call's facts
 /// show them). A step that failed is timed too.
@@ -203,7 +254,7 @@ impl StepTimes {
 }
 
 /// One version ready to run at the current capture: its compiled library and the storage inputs of its uses.
-pub(super) struct Runnable {
+pub(crate) struct Runnable {
     /// The version (`v003`) or the candidate's label.
     pub label: String,
     pub library: PathBuf,
@@ -300,7 +351,7 @@ pub(super) enum JudgedFrom<'a> {
     Submission,
     /// The re-evaluation of a recorded attempt: the whole-crate Verus run recorded in `build` (its `run.json` and
     /// library; not run again) and the attempt's race recorded at `race`, its suspicious pairs timed again
-    /// (`engine::race::retime_recorded`).
+    /// (`evaluation::race::retime_recorded`).
     RecordedAttempt { build: &'a Path, race: &'a Path },
 }
 
@@ -485,14 +536,14 @@ impl EngineBench<'_> {
 
     /// The evaluation of a general-line submission (module documentation). Every outcome but a framework failure is
     /// recorded as a version or an attempt; the evaluation names the next call's provider session.
-    pub(super) fn evaluate_session_submission(&mut self, dir: &Path, frozen_dir: &Path, candidate: &Value) -> Value {
+    pub(super) fn evaluate_session_submission(&mut self, dir: &Path, frozen_dir: &Path, candidate: &Value, decider: Decider<'_>) -> Value {
         let mut steps = StepTimes::default();
         let result = (|| -> Result<Value, AdmissionError> {
             let config = self.config;
             let session = config.session()?;
             let facts = SubmissionFacts::read(&session.directory, frozen_dir)?;
             let context = ProviderContext::of_call(&session.directory, facts.call_id).map_err(AdmissionError::tool)?;
-            let verdict = match self.judge(dir, frozen_dir, candidate, &facts, &mut steps) {
+            let verdict = match self.judge(dir, frozen_dir, candidate, &facts, &mut steps, decider) {
                 Ok(verdict) => verdict,
                 Err(Failure::Framework(error)) => return Err(error),
                 // `judge` records the candidate's failures as attempts; one reaching here failed while being recorded.
@@ -533,7 +584,7 @@ impl EngineBench<'_> {
     /// framework failure is an `Err`. A verdict recorded by an earlier evaluation of the same frozen submission is
     /// returned as recorded; an admission recorded before an interruption has its records finished, and an admission
     /// intended before one is made once from its intent ([`EngineBench::admit_intended`]): no second admission or timing.
-    fn judge(&mut self, dir: &Path, frozen_dir: &Path, candidate: &Value, facts: &SubmissionFacts, steps: &mut StepTimes) -> Result<Verdict, Failure> {
+    fn judge(&mut self, dir: &Path, frozen_dir: &Path, candidate: &Value, facts: &SubmissionFacts, steps: &mut StepTimes, decider: Decider<'_>) -> Result<Verdict, Failure> {
         let config = self.config;
         let engine_dir = &config.engine_dir;
         let session = config.session()?;
@@ -581,7 +632,7 @@ impl EngineBench<'_> {
             }
             None => {
                 let parent = self.parent_of(&tree, facts)?;
-                let outcome = self.accept(dir, frozen_dir, candidate, facts, &parent, &tree, steps, JudgedFrom::Submission).and_then(|prepared| {
+                let outcome = self.accept(dir, frozen_dir, candidate, facts, &parent, &tree, steps, JudgedFrom::Submission, decider).and_then(|prepared| {
                     let keep = SubmissionKeep { node: node(true, String::new(), &parent.id, Some(prepared.score), None), record: prepared.record, parent: parent.id.clone(), kept: prepared.kept };
                     let intent = AdmissionIntent { evaluation: dir.to_path_buf(), build: prepared.build, evidence: prepared.evidence, keep: json!(keep), written_unix_ms: now_unix_ms() };
                     intent.write(&intent_file)?;
@@ -772,7 +823,7 @@ impl EngineBench<'_> {
             let candidate: Value = read_json(&frozen_dir.join("candidate.json")).map_err(AdmissionError::tool)?;
             let chosen = Parent { id: parent.clone(), chosen: "the parent of its first evaluation, still a head (re-evaluation)" };
             let from = JudgedFrom::RecordedAttempt { build: &plan.build, race: &plan.race };
-            self.accept(dir, frozen_dir, &candidate, &facts, &chosen, &tree, steps, from).and_then(|prepared| {
+            self.accept(dir, frozen_dir, &candidate, &facts, &chosen, &tree, steps, from, Decider::Parent).and_then(|prepared| {
                 let node = TreeNode { accepted: true, id: String::new(), score: Some(prepared.score), reason: None, created_unix_ms: now_unix_ms(), ..plan.node.clone() };
                 let mut record = prepared.record;
                 record["re_evaluation"] = plan.record(dir);
@@ -818,17 +869,20 @@ impl EngineBench<'_> {
     }
 
     /// Steps 1-6 and the admission's inputs (module documentation): the score, the record and what the admission needs.
-    /// `from` says where the build and the timing come from (a submission's own, or a recorded attempt's).
+    /// `from` says where the build and the timing come from (a submission's own, or a recorded attempt's); `decider` how
+    /// the verified submission is decided (module documentation, the two boundaries).
     #[allow(clippy::too_many_arguments)]
-    fn accept(&mut self, dir: &Path, frozen_dir: &Path, candidate: &Value, facts: &SubmissionFacts, parent: &Parent, tree: &VersionTree, steps: &mut StepTimes, from: JudgedFrom<'_>) -> Result<Prepared, Failure> {
+    fn accept(&mut self, dir: &Path, frozen_dir: &Path, candidate: &Value, facts: &SubmissionFacts, parent: &Parent, tree: &VersionTree, steps: &mut StepTimes, from: JudgedFrom<'_>,
+        decider: Decider<'_>) -> Result<Prepared, Failure> {
         // A run of several workloads has its own order over every workload (`engine::stage::members`).
         if let Some(stage) = self.stage.filter(|s| s.is_members()) {
-            return self.accept_members(stage, dir, frozen_dir, candidate, facts, parent, tree, steps, from);
+            return self.accept_members(stage, dir, frozen_dir, candidate, facts, parent, tree, steps, from, decider);
         }
         let config = self.config;
         let session = config.session()?;
-        let inputs = config.inputs.clone();
-        let general = inputs.general.as_ref().ok_or_else(|| AdmissionError::tool("a general-line session without general inputs"))?;
+        if config.inputs.general.is_none() {
+            return Err(Failure::Framework(AdmissionError::tool("a general-line session without general inputs")));
+        }
         // 1. Freeze and scans (refused at freeze: the controller's candidate says so).
         if candidate["kind"] == REFUSED_CANDIDATE_KIND {
             return Err(Failure::Candidate { reason: candidate["error"].as_str().unwrap_or("refused at freeze").to_string(), flagged: false, score: None });
@@ -857,38 +911,23 @@ impl EngineBench<'_> {
             Ok((storages, storage_policy, parent_run))
         })?;
         let store = self.bench.store()?;
-        // 4. The interleaved timing against the parent, under the submission plan.
         let candidate_run = Runnable { label: format!("{} iteration {}", session.record.branch, facts.iteration), library: build.library.clone(), inputs: storage_inputs(&storages) };
-        let parent_record = recorded_cells(&config.engine_dir, &parent.id, &general.scale.name);
-        let plan = self.submission_plan();
-        let raced = steps.time("interleaved_timing", || match from {
-            JudgedFrom::Submission => self.race_runnables(&parent_run, &candidate_run, parent_record.as_deref(), plan.cell_calls, &dir.join("race")),
-            JudgedFrom::RecordedAttempt { race, .. } => RecordedRace::read(race)
-                .map_err(|e| RaceError::Score(ScoreError(format!("the attempt's recorded race: {e}"))))
-                .and_then(|recorded| self.retime_runnables(&parent_run, &candidate_run, parent_record.as_deref(), plan.cell_calls, recorded, &dir.join("race"))),
-        });
-        let report = match raced {
-            Ok(report) => report,
-            Err(error) => return Err(race_failure(&config.engine_dir, &parent.id, error)),
+        let crate_version = engine_version_id(&engine, frozen_dir)?;
+        // 4-5. The decision between the two boundaries.
+        let (report, race_file, candidate_score, identical_code, step_decision) = match decider {
+            Decider::Parent => {
+                let (report, race_file, candidate_score, identical_code) = self.decide_by_parent_race(dir, &crate_version, parent, &parent_run, &candidate_run, steps, from)?;
+                (report, race_file, candidate_score, identical_code, Value::Null)
+            }
+            Decider::Step(decide) => {
+                let crates = [VerifiedCrate { workload: String::new(), primary: true, frozen: frozen_dir.to_path_buf(), library: build.library.clone() }];
+                let timing = steps.time("step_timing", || decide(self.bench, &crates));
+                let (report, race_file, candidate_score, decision) = self.adopt_step_race(dir, parent, timing)?;
+                (report, race_file, candidate_score, Value::Null, decision)
+            }
         };
-        let race_file = dir.join("race.json");
-        write_json_atomic(&race_file, &json!(report)).map_err(AdmissionError::tool)?;
-        let candidate_score = RecordedScore::of(&general.scale.name, &report.candidate_score, &race_file);
-        // 5. The score decision.
-        if !report.candidate_better {
-            let (p, c) = (&report.parent_score.score, &report.candidate_score.score);
-            let retimed = match report.retimed_pairs {
-                0 => String::new(),
-                n => format!("; {n} pair(s) timed again because a side was much slower than the parent's recorded time (race.json, `retimed`)"),
-            };
-            return Err(Failure::Candidate {
-                reason: format!("{NOT_BETTER_REASON} {} ({}) in one interleaved timing: finished cells {} vs {}, normalized time {} vs {} (parent first){retimed}",
-                    parent.id, parent.chosen, p.finished, c.finished, p.normalized_time, c.normalized_time),
-                flagged: false,
-                score: Some(candidate_score),
-            });
-        }
         // 6. The finished templates' checks under the submission plan: the variants' answers at the ladder's first scale.
+        let plan = self.submission_plan();
         let subject = CheckedEngine { library: &build.library, inputs: &candidate_run.inputs, frozen: Some((&engine.storage_uses, frozen_dir)) };
         let checks = steps.time("variants", || self.check_finished_templates(&plan, &subject, &report.candidate_score, dir)).map_err(|f| match f {
             Failure::Candidate { reason, flagged, .. } => Failure::Candidate { reason, flagged, score: Some(candidate_score.clone()) },
@@ -918,12 +957,85 @@ impl EngineBench<'_> {
             (ENGINE_FINISHED_CHECKS_KIND.to_string(), float_free(&checks))];
         let mut record = json!({"race":race_file,"race_summary":race_summary,"finished_checks":checks,"storage_policy_at_evaluation":storage_policy,
             "storage":{"assets":storages.iter().map(storage_view).collect::<Vec<_>>(),"budget_rule":rule},
-            "build":build.record,"crate_version":engine_version_id(&engine, frozen_dir)?,"parent":parent.id,"parent_chosen":parent.chosen,
+            "build":build.record,"crate_version":crate_version,"parent":parent.id,"parent_chosen":parent.chosen,
             "candidate_cells":report.candidate_score.cells.iter().map(|c| CellResult { template: c.template.clone(), workers: c.workers, status: c.status }).collect::<Vec<_>>()});
         if self.stage.is_some() {
             record["kept_workloads"] = self.kept_workloads_of(dir);
         }
+        if !identical_code.is_null() {
+            record["identical_code_race"] = identical_code;
+        }
+        if !step_decision.is_null() {
+            record["combined"] = step_decision;
+        }
         Ok(Prepared { score: candidate_score, record, build: build.record, evidence, kept })
+    }
+
+    /// Steps 4-5 of a run of one workload (module documentation): the interleaved timing of the candidate against the
+    /// parent under the submission plan (or the re-timing of a recorded attempt's race), written as `race.json`, then
+    /// the score decision; a race of identical code is recorded as an A/A race. Returns the report, its file, the
+    /// candidate's recorded score and the identical-code record.
+    #[allow(clippy::too_many_arguments)]
+    fn decide_by_parent_race(&mut self, dir: &Path, crate_version: &str, parent: &Parent, parent_run: &Runnable, candidate_run: &Runnable, steps: &mut StepTimes,
+        from: JudgedFrom<'_>) -> Result<(RaceReport, PathBuf, RecordedScore, Value), Failure> {
+        let engine_dir = self.config.engine_dir.clone();
+        let general = self.inputs().general.clone().ok_or_else(|| AdmissionError::tool("a general-line session without general inputs"))?;
+        let parent_record = recorded_cells(&engine_dir, &parent.id, &general.scale.name);
+        let plan = self.submission_plan();
+        let raced = steps.time("interleaved_timing", || match from {
+            JudgedFrom::Submission => self.race_runnables(parent_run, candidate_run, parent_record.as_deref(), plan.cell_calls, &dir.join("race")),
+            JudgedFrom::RecordedAttempt { race, .. } => RecordedRace::read(race)
+                .map_err(|e| RaceError::Score(ScoreError(format!("the attempt's recorded race: {e}"))))
+                .and_then(|recorded| self.retime_runnables(parent_run, candidate_run, parent_record.as_deref(), plan.cell_calls, recorded, &dir.join("race"))),
+        });
+        let report = match raced {
+            Ok(report) => report,
+            Err(error) => return Err(race_failure(&engine_dir, &parent.id, error)),
+        };
+        let race_file = dir.join("race.json");
+        write_json_atomic(&race_file, &json!(report)).map_err(AdmissionError::tool)?;
+        let candidate_score = RecordedScore::of(&general.scale.name, &report.candidate_score, &race_file);
+        // A race of identical code is recorded as an A/A race (a report; `engine::aa_race`).
+        let identical_code = super::aa_race::identical_code_race(&engine_dir, &parent.id, crate_version, parent_run.inputs == candidate_run.inputs, &report, &race_file);
+        // 5. The score decision.
+        if !report.candidate_better {
+            let (p, c) = (&report.parent_score.score, &report.candidate_score.score);
+            let retimed = match report.retimed_pairs {
+                0 => String::new(),
+                n => format!("; {n} pair(s) timed again because a side was much slower than the parent's recorded time (race.json, `retimed`)"),
+            };
+            return Err(Failure::Candidate {
+                reason: format!("{NOT_BETTER_REASON} {} ({}) in one interleaved timing: finished cells {} vs {}, normalized time {} vs {} (parent first){retimed}",
+                    parent.id, parent.chosen, p.finished, c.finished, p.normalized_time, c.normalized_time),
+                flagged: false,
+                score: Some(candidate_score),
+            });
+        }
+        Ok((report, race_file, candidate_score, identical_code))
+    }
+
+    /// The step's decision of a run of one workload (module documentation): its race on the given data, timed against
+    /// the head (which must be the parent), scored against the baselines and written as `race.json`; not selected, an
+    /// attempt with that score. Returns the report, its file, the candidate's recorded score and the combined decision
+    /// that records the step's.
+    fn adopt_step_race(&mut self, dir: &Path, parent: &Parent, timing: StepTiming) -> Result<(RaceReport, PathBuf, RecordedScore, Value), Failure> {
+        step_head_is_parent(&timing.record, parent)?;
+        let inputs = self.config.inputs.clone();
+        let general = inputs.general.as_ref().ok_or_else(|| AdmissionError::tool("a general-line session without general inputs"))?;
+        let decision = step_combined(&timing, &["".to_string()]);
+        let Some((_, race, step_race)) = timing.given.into_iter().next() else {
+            return Err(Failure::Candidate { reason: format!("{NOT_SELECTED_REASON}: {}", timing.reason), flagged: false, score: None });
+        };
+        let report = race.scored(&inputs.baselines, &inputs.workers).map_err(|e| AdmissionError::tool(format!("the step's race on the given data: {e}")))?;
+        let race_file = dir.join("race.json");
+        let mut written = json!(report);
+        written["step_race"] = json!(step_race);
+        write_json_atomic(&race_file, &written).map_err(AdmissionError::tool)?;
+        let candidate_score = RecordedScore::of(&general.scale.name, &report.candidate_score, &race_file);
+        if !timing.replaces_head {
+            return Err(Failure::Candidate { reason: format!("{NOT_SELECTED_REASON}: {}", timing.reason), flagged: false, score: Some(candidate_score) });
+        }
+        Ok((report, race_file, candidate_score, decision))
     }
 
     /// [`EngineBench::accept`] of a run of several workloads (module documentation; `engine::stage::members`): the order
@@ -933,7 +1045,7 @@ impl EngineBench<'_> {
     /// evaluation runs here (a re-evaluation of such an attempt is not supported).
     #[allow(clippy::too_many_arguments)]
     fn accept_members(&mut self, stage: &stage::StageRole, dir: &Path, frozen_dir: &Path, candidate: &Value, facts: &SubmissionFacts, parent: &Parent, tree: &VersionTree, steps: &mut StepTimes,
-        from: JudgedFrom<'_>) -> Result<Prepared, Failure> {
+        from: JudgedFrom<'_>, decider: Decider<'_>) -> Result<Prepared, Failure> {
         let session = self.config.session()?;
         let members = stage.members();
         let mut statuses = MemberStatuses::start(dir, &members)?;
@@ -960,7 +1072,10 @@ impl EngineBench<'_> {
             true => Some(stage::one_engine::OneEngineRule::of(&work.member_records(), &engine_dir, &parent.id)?),
             false => None,
         };
-        let decided = stage::members::evaluate_members(&members, &mut work, &mut statuses, parent, dir, one_engine.as_ref());
+        let decided = match decider {
+            Decider::Parent => stage::members::evaluate_members(&members, &mut work, &mut statuses, parent, dir, one_engine.as_ref()),
+            Decider::Step(decide) => stage::members::evaluate_members_by_step(&members, &mut work, &mut statuses, parent, dir, one_engine.as_ref(), decide),
+        };
         let combined = match decided {
             Ok(combined) => combined,
             Err(Failure::Candidate { reason, flagged, score }) => return Err(Failure::Candidate { reason, flagged, score: score.or_else(|| work.primary_score()) }),
@@ -1009,7 +1124,7 @@ impl EngineBench<'_> {
     }
 
     /// The checks of the templates not unfinished in `scored` (the engine's timing at the current scale) under `plan`
-    /// (step 6; `engine::protocol`): the qualification at every visible binding when the plan has it, and the variants
+    /// (step 6; `evaluation::protocol`): the qualification at every visible binding when the plan has it, and the variants
     /// as the plan runs them ([`selected_variants`]: at the first scale every one, at the evaluated scale those of the
     /// templates finished at every worker count). A wrong answer refuses the candidate
     /// (flagged); an unfinished call is recorded, never refused; a variant whose answer was not compared with its
@@ -1208,7 +1323,7 @@ impl EngineBench<'_> {
         let all = self.inputs();
         let Some(general) = all.general.as_ref() else { return json!({"status":"not_run","reason":"no general inputs"}) };
         let subject = super::profile::ProfileSubject { runner: self.bench.runner(), library, uses: inputs, access: all.part_access, limits: general.call_limits };
-        let statements: Vec<EngineStatement> = all.statements.official.iter().map(|s| s.statement.clone()).collect();
+        let statements: Vec<TimedStatement> = all.statements.official.iter().map(|s| s.statement.clone()).collect();
         let locks = self.bench.config.locks.clone();
         let started = std::time::Instant::now();
         let outcome = super::profile::profile_version(&subject, scored, &statements, &dir.join("profile-work"), || locks.timing()).and_then(|profiles| {
@@ -1261,15 +1376,15 @@ impl EngineBench<'_> {
         Ok(Runnable { label: id.to_string(), library, inputs: storage_inputs(&resolved) })
     }
 
-    /// Time `parent` and `candidate` interleaved over the official cells of the current scale (`engine::race`), `calls`
-    /// calls per side of a cell (the plan's, `engine::protocol::EvaluationPlan::cell_calls`), each pair after the host's
-    /// quiet-moment gate (`engine::quiet`), the suspicious pairs timed again once.
+    /// Time `parent` and `candidate` interleaved over the official cells of the current scale (`evaluation::race`), `calls`
+    /// calls per side of a cell (the plan's, `evaluation::protocol::EvaluationPlan::cell_calls`), each pair after the host's
+    /// quiet-moment gate (`evaluation::quiet`), the suspicious pairs timed again once.
     pub(super) fn race_runnables(&self, parent: &Runnable, candidate: &Runnable, parent_record: Option<&[CellResult]>, calls: u32, work: &Path) -> Result<RaceReport, RaceError> {
         self.timed_race(parent, candidate, parent_record, calls, work, None)
     }
 
     /// The re-timing of `recorded`, an earlier race of `parent` and `candidate` at the current scale
-    /// (`engine::race::retime_recorded`): its suspicious pairs timed again once, as [`EngineBench::race_runnables`] times
+    /// (`evaluation::race::retime_recorded`): its suspicious pairs timed again once, as [`EngineBench::race_runnables`] times
     /// pairs, its other pairs reused.
     pub(super) fn retime_runnables(&self, parent: &Runnable, candidate: &Runnable, parent_record: Option<&[CellResult]>, calls: u32, recorded: RecordedRace, work: &Path) -> Result<RaceReport, RaceError> {
         self.timed_race(parent, candidate, parent_record, calls, work, Some(recorded))
@@ -1280,18 +1395,18 @@ impl EngineBench<'_> {
     fn timed_race(&self, parent: &Runnable, candidate: &Runnable, parent_record: Option<&[CellResult]>, calls: u32, work: &Path, recorded: Option<RecordedRace>) -> Result<RaceReport, RaceError> {
         let inputs = self.inputs();
         let limit = inputs.general.as_ref().map_or(u64::MAX, |g| g.call_limits.call_limit_ns);
-        let statements: Vec<EngineStatement> = inputs.statements.official.iter().map(|s| s.statement.clone()).collect();
-        let setup = RaceSetup { statements: &statements, workers: &inputs.workers, baselines: &inputs.baselines, call_limit_ns: limit, calls, parent_record, work };
+        let statements: Vec<TimedStatement> = inputs.statements.official.iter().map(|s| s.statement.clone()).collect();
+        let setup = RaceSetup { statements: &statements, workers: &inputs.workers, call_limit_ns: limit, calls, parent_record, work, known_unfinished: None, cliff_limits: None };
         let parent_cells = EngineCells { runner: self.runner(&parent.library, &parent.inputs), checks: &inputs.checks, adhoc: &[], bound: None };
         let candidate_cells = EngineCells { runner: self.runner(&candidate.library, &candidate.inputs), checks: &inputs.checks, adhoc: &[], bound: None };
         let locks = self.bench.config.locks.clone();
-        let gate = QuietGate::for_host();
-        let host = RaceHost { timing_lease: || locks.timing(), load_average: read_load_average, wait_for_quiet: || Some(gate.wait(read_load_average, &HostClock::start())) };
+        let host = this_host(|| locks.timing());
         let (parent, candidate) = (Contender { version: &parent.label, runner: &parent_cells }, Contender { version: &candidate.label, runner: &candidate_cells });
-        match recorded {
-            None => race(&setup, parent, candidate, &host),
-            Some(recorded) => retime_recorded(&setup, parent, candidate, recorded, &host),
-        }
+        let timing = match recorded {
+            None => race(&setup, parent, candidate, &host)?,
+            Some(recorded) => retime_recorded(&setup, parent, candidate, recorded, &host)?,
+        };
+        timing.scored(&inputs.baselines, &inputs.workers)
     }
 
     /// Time one version alone over the official cells of the current scale, `calls` calls per cell (the plan's), every
@@ -1306,13 +1421,13 @@ impl EngineBench<'_> {
     /// (`timing::run_official_recording_failures`).
     pub(super) fn official_matrix(&self, run: &Runnable, calls: u32, work: &Path) -> Result<EngineMatrix, AdmissionError> {
         let inputs = self.inputs();
-        let statements: Vec<EngineStatement> = inputs.statements.official.iter().map(|s| s.statement.clone()).collect();
+        let statements: Vec<TimedStatement> = inputs.statements.official.iter().map(|s| s.statement.clone()).collect();
         let cells = EngineCells { runner: self.runner(&run.library, &run.inputs), checks: &inputs.checks, adhoc: &[], bound: None };
         let locks = self.bench.config.locks.clone();
         run_official_recording_failures(&cells, &statements, &inputs.workers, calls, work, || locks.timing())
     }
 
-    /// The score of an official matrix at the current scale (`engine::score`); a matrix with a failed cell has none.
+    /// The score of an official matrix at the current scale (`evaluation::score`); a matrix with a failed cell has none.
     pub(super) fn score_matrix(&self, matrix: &EngineMatrix) -> Result<ScaleScore, AdmissionError> {
         let inputs = self.inputs();
         let limit = inputs.general.as_ref().map_or(u64::MAX, |g| g.call_limits.call_limit_ns);
@@ -1723,6 +1838,23 @@ fn admit_stage_version(
     gendb_verification::admission::engine::admit_stage_engine(store, schema, candidate, rules, &clause_text)
 }
 
+/// The step's head must be the parent the submission is admitted on (one line of versions: the branch head is the
+/// head); a step that raced another version is the framework's failure.
+pub(super) fn step_head_is_parent(record: &Value, parent: &Parent) -> Result<(), Failure> {
+    match record["head_label"].as_str() {
+        Some(head) if head != parent.id => Err(Failure::Framework(AdmissionError::tool(format!(
+            "the step of robust code synthesis raced the submission against {head}, but its parent is {} ({}): a step run searches on one line of versions", parent.id, parent.chosen)))),
+        _ => Ok(()),
+    }
+}
+
+/// The combined decision recording the step's decision of a submission (module documentation): whether it replaces the
+/// head (`better`, which the main line adopts), the step's decision, and the counted workloads whose given data it raced.
+pub(super) fn step_combined(timing: &StepTiming, counted: &[String]) -> Value {
+    json!({"better":timing.replaces_head,STEP_DECISION:timing.record["decision"],"workloads":counted,"reason":timing.reason,
+        "rule":"the step of robust code synthesis decides (generalization::score): its races against the head on the given data and on the held cases, the two-part score and the noise-aware order"})
+}
+
 /// The verdict recorded beside a frozen submission by an earlier evaluation (`recorded.json`), if any.
 fn recorded_verdict(frozen_dir: &Path) -> Result<Option<Verdict>, Failure> {
     let path = frozen_dir.join(RECORDED_FILE);
@@ -1901,7 +2033,7 @@ struct RaceOutcome {
 }
 
 impl RaceOutcome {
-    /// The acceptance race recorded at `file` (`race.json`, an `engine::race::RaceReport`), timed at `scale`; `None`
+    /// The acceptance race recorded at `file` (`race.json`, an `evaluation::race::RaceReport`), timed at `scale`; `None`
     /// when there is no such record.
     fn read(file: &Path, scale: &str) -> Result<Option<Self>, AdmissionError> {
         if !file.is_file() {
@@ -1945,7 +2077,7 @@ pub(super) fn record_cells(engine_dir: &Path, version: &str, scale: &str, scored
 
 /// The variants `run` runs among `variants` (the variants with AST bytes of their own): those of the templates in
 /// `finished` when it runs only the finished templates' (`VariantRun::finished_templates_only`), else every one.
-fn selected_variants(run: VariantRun, variants: &[EncodedStatement], finished: &BTreeSet<String>) -> Vec<EngineStatement> {
+fn selected_variants(run: VariantRun, variants: &[EncodedStatement], finished: &BTreeSet<String>) -> Vec<TimedStatement> {
     variants.iter().filter(|v| !run.finished_templates_only() || finished.contains(&v.statement.template)).map(|v| v.statement.clone()).collect()
 }
 
@@ -2129,16 +2261,16 @@ pub fn session_resolution(trials: &[Trial], trial_assets: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::score::{NormalizedTime, Score};
+    use crate::evaluation::score::{NormalizedTime, Score};
 
     fn recorded(scale: &str, finished: usize, g: u64) -> RecordedScore {
         RecordedScore { scale: scale.into(), score: Score { finished, normalized_time: NormalizedTime::from_billionths(g) }, cells: 66, beats_both: false, record: PathBuf::new() }
     }
 
-    /// Every submission is evaluated under the development plan (its race 1 warm call and the run's timed hot calls
-    /// per cell, by default 3, its variants at the first scale for their answers, no qualification and no profile), and
-    /// the evaluation records the wall time of each step it ran, in order, a failed step included. The claim names the
-    /// cell.
+    /// Every submission is evaluated under the development plan (its race 1 warm call and the run's timed hot
+    /// calls per cell, by default 3, its variants at the first scale for their answers, no qualification and no
+    /// profile), and the evaluation records the wall time of each step it ran, in order, a failed step included. The
+    /// claim names the cell.
     #[test]
     fn submissions_are_evaluated_under_the_development_plan_with_step_times() {
         let plan = development(DEFAULT_TIMED_CALLS);
@@ -2159,10 +2291,10 @@ mod tests {
     /// first scale, whatever the race finished; the final plan (at the evaluated scale) only the finished templates'.
     #[test]
     fn every_variant_runs_at_the_first_scale() {
-        use super::super::timing::VariantOf;
+        use crate::evaluation::runner::VariantOf;
         let variant = |template: &str, kind: &str| EncodedStatement {
             echo: String::new(),
-            statement: EngineStatement { template: template.into(), variant: Some(VariantOf { id: format!("{template}-{kind}"), kind: kind.into() }), binding: "v0".into(), ast: vec![1] },
+            statement: TimedStatement { template: template.into(), variant: Some(VariantOf { id: format!("{template}-{kind}"), kind: kind.into() }), binding: "v0".into(), ast: vec![1] },
             translate_ns: 0,
             encode_ns: 0,
         };
@@ -2170,7 +2302,7 @@ mod tests {
         let finished = BTreeSet::from(["Q01".to_string()]);
         let names = |run: VariantRun| -> Vec<String> { selected_variants(run, &variants, &finished).iter().map(|s| s.name().to_string()).collect() };
         assert_eq!(names(development(DEFAULT_TIMED_CALLS).variants), ["Q01-wrapped_tables", "Q09-from_permutation", "Q21-between_expansion"], "every variant at the first scale");
-        assert_eq!(names(super::super::protocol::FINAL.variants), ["Q01-wrapped_tables"], "the final plan: the finished templates' only");
+        assert_eq!(names(crate::evaluation::protocol::FINAL.variants), ["Q01-wrapped_tables"], "the final plan: the finished templates' only");
     }
 
     /// An admission intent written before the current budget rule (with the old rule's `rule`, as the live run's records hold

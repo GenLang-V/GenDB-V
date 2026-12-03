@@ -83,9 +83,9 @@ impl Statement {
         self.benchmark.iter().map(|&b| self.bindings[b].name.as_str()).collect()
     }
 
-    /// Header identity of the generated framework files (comments only; the statement key is not repeated there).
+    /// Header identity of the generated framework files (comments only; deterministic per statement key).
     pub fn identity(&self) -> String {
-        "this statement".to_string()
+        format!("statement {}", self.key_id)
     }
 
     /// The same statement with every free parameter fixed at `binding` (substituted in the AST, never in SQL text).
@@ -147,7 +147,7 @@ impl Statement {
         match (&self.integrity_constraints, self.key_v4.constraints_digest()) {
             (Some(constraints), Some(digest)) => json!({"trust":constraints.trust,"declarations":constraints.declarations,
                 "constraints_digest":digest.to_hex(),
-                "basis":"assumed about the full source tables as declared by the user; never checked against the data"}),
+                "basis":"assumed about the full source tables as declared by the user; tested once on the source data with DuckDB when loaded through a workload folder (validate_constraints, on by default), not proved"}),
             _ => json!("none"),
         }
     }

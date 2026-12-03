@@ -20,7 +20,8 @@
 //! The Verus framework sources: [`GENDB_ABI_SOURCE`] (`crate::gendb_abi`, types inside `verus!{}`, every crate kind),
 //! [`GENDB_ARGUMENTS_SOURCE`] (`crate::gendb_arguments`, the query-only argument type with `text`) and the trusted C glue `crate::gendb_shim` of the crate kind: [`GENDB_SHIM_SOURCE`] (v3 candidates),
 //! [`GENDB_STORAGE_SHIM_SOURCE`] (v4 storage crates; [`GENDB_STORAGE_NULLABLE_SHIM_SOURCE`] when the declaration has a
-//! nullable column), [`GENDB_QUERY_SHIM_V4_SOURCE`] (v4 query crates). Saved ABI
+//! nullable column), [`GENDB_QUERY_SHIM_V4_SOURCE`] (query crates of the query entries v4 and v5) and
+//! [`GENDB_QUERY_SHIM_POOL_SOURCE`] (query entries v6 and v7: the pool runtime, [`crate::parallel_runtime`]). Saved ABI
 //! v1/v2 packages are served only by the earlier GenDB version (not part of this repository).
 //!
 //! TRUSTED (not verified): this module, the framework shims and the `dlopen` loader. The shims hand verified code
@@ -51,13 +52,14 @@ pub use engine::{
 pub use error::AbiError;
 pub use library::VerusLibrary;
 pub use outcome::{
-    CallOutcome, CallStatus, CallUsage, DispatchEvidence, RESULT_MAGIC, SQL_ERROR_CODES, StorageRequestCounts,
+    CallOutcome, CallStatus, CallUsage, DispatchEvidence, PoolPhase, PoolProfile, RESULT_MAGIC, SQL_ERROR_CODES, StorageRequestCounts,
     check_query_wire,
 };
 pub use parts::MappedParts;
 pub use records::{
     ABI_V4_VERSION, ABI_VERSION, ArgumentDescriptor, BUILD_SYMBOL, LAYOUT_SYMBOL, LAYOUT_V4_SYMBOL, MAX_WORKERS,
-    PartDescriptor, QUERY_SYMBOL, REQUEST_COUNT_WORDS, STORAGE_BUILD_SYMBOL, STORAGE_DERIVED_BUILD_SYMBOL, STORAGE_QUERY_SYMBOL, StorageUseDescriptor,
+    POOL_PREPARE_SYMBOL, POOL_PROFILE_SYMBOL, POOL_PROFILE_TAKE_SYMBOL, PartDescriptor, QUERY_SYMBOL, REQUEST_COUNT_WORDS, STORAGE_BUILD_SYMBOL, STORAGE_DERIVED_BUILD_SYMBOL, STORAGE_QUERY_SYMBOL,
+    StorageUseDescriptor,
     expected_layout, expected_layout_v4,
 };
 pub use storage_library::{DerivedStorageBuildLibrary, StorageBuildLibrary, StorageQueryLibrary};
@@ -83,10 +85,21 @@ pub const GENDB_STORAGE_NULLABLE_SHIM_SOURCE: &str =
 /// list per source).
 pub const GENDB_STORAGE_DERIVED_SHIM_SOURCE: &str =
     concat!(include_str!("../verus/shim_v4/records.rs"), include_str!("../verus/shim_v4/storage_derive.rs"));
-/// `crate::gendb_shim` of every v4 query crate: the shared v4 records, then the query entry
-/// (`gendb_verus_query_v4` -> `crate::gendb_entry::abi_query` over one part list per storage use).
-pub const GENDB_QUERY_SHIM_V4_SOURCE: &str =
-    concat!(include_str!("../verus/shim_v4/records.rs"), include_str!("../verus/shim_v4/query.rs"));
+/// `crate::gendb_shim` of every query crate of the query entries v4 and v5 (one thread per task): the shared v4 records,
+/// then the query entry (`gendb_verus_query_v4` -> `crate::gendb_entry::abi_query` over one part list per storage use).
+pub const GENDB_QUERY_SHIM_V4_SOURCE: &str = concat!(
+    include_str!("../verus/shim_v4/records.rs"),
+    include_str!("../verus/shim_v4/query.rs"),
+    include_str!("../verus/shim_v4/query_call.rs")
+);
+/// `crate::gendb_shim` of every query crate of the query entries v6 and v7 (the pool runtime, crate `gendb_rt`): the
+/// same text as [`GENDB_QUERY_SHIM_V4_SOURCE`] except the entry, which first gives the call's worker count to the
+/// process's worker pool (`gendb_rt::begin_call`). The same symbols and records (ABI v4).
+pub const GENDB_QUERY_SHIM_POOL_SOURCE: &str = concat!(
+    include_str!("../verus/shim_v4/records.rs"),
+    include_str!("../verus/shim_v4/query.rs"),
+    include_str!("../verus/shim_v4/query_call_pool.rs")
+);
 
 /// Trusted items of the v3 ABI boundary, `(id, statement)`, for the TCB list of admitted v3 packages. The child
 /// worker, argument conversion and source delivery items are composed by their owners.

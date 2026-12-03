@@ -33,7 +33,7 @@ use super::records::{create_dir, write_new_json};
 use super::statement::{Statement, StatementInputs};
 use super::validation::StatementValidation;
 use super::{AdmissionError, Refused};
-use crate::obligations::{ENTRY_IDENTITY, QUERY_ENTRY_V5, QueryEntry, candidate_framework_files, query_entry, query_statement_check_files};
+use crate::obligations::{ENTRY_IDENTITY, QueryEntry, candidate_framework_files, query_entry, query_statement_check_files};
 use crate::verus::{CodegenOptions, FrameworkSource, VerusMode, VerusOptions, VerusOutcome, VerusToolchain, freeze_framework_crate, run_verus};
 use gendb_frontend::ast::{AstDocument, FieldValue, schema};
 use gendb_frontend::columns;
@@ -313,9 +313,10 @@ fn check_framework(toolchain: &VerusToolchain, entry: QueryEntry, files: &[Frame
     let run = run_verus(toolchain, &frozen, &options, VerusMode::Verify, &out.join("verus")).map_err(AdmissionError::tool)?;
     let mut record = json!({"outcome":run.outcome,"verification":run.verification,"wall_ns":run.wall_ns,"errors":run.rendered_errors(),
         "argv":run.invocation.args,"frozen":frozen.root,"files":frozen.framework_files,"entry_identity":entry.identity,
-        "scope":"statement check of the query entry v4: SQLSpec library + schema.rs + query.rs + gendb_params + ABI + fixed entry submodules (query_statement_check_files); the storages' declarations and interfaces, the entry items and the shim need the author's storage choice and module and are checked in every query crate"});
-    if entry == QUERY_ENTRY_V5 {
-        record["scope"] = json!("statement check of the query entry v5: SQLSpec library + schema.rs + gendb_constraints.rs (lemma_declared_schema: the declared constraints are well formed over the column schema) + query.rs + gendb_params + ABI + fixed entry submodules (query_statement_check_files); the storages' declarations and interfaces, the entry items and the shim need the author's storage choice and module and are checked in every query crate");
+        "scope":format!("statement check of the {}: SQLSpec library + schema.rs + query.rs + gendb_params + ABI + fixed entry submodules (query_statement_check_files, on the entry's runtime); the storages' declarations and interfaces, the entry items and the shim need the author's storage choice and module and are checked in every query crate", entry.name),
+        "runtime":frozen.runtime});
+    if entry.constrained {
+        record["scope"] = json!(format!("statement check of the {}: SQLSpec library + schema.rs + gendb_constraints.rs (lemma_declared_schema: the declared constraints are well formed over the column schema) + query.rs + gendb_params + ABI + fixed entry submodules (query_statement_check_files, on the entry's runtime); the storages' declarations and interfaces, the entry items and the shim need the author's storage choice and module and are checked in every query crate", entry.name));
     }
     write_new_json(&out.join("check.json"), &record)?;
     if run.outcome != VerusOutcome::Verified {

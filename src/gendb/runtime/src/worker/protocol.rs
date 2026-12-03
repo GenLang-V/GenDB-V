@@ -1,16 +1,22 @@
-//! Request and result files of one worker run. v3 JSON forms are those of the earlier version's `quality_gate::verus_worker` v3 runs
-//! (`VerusRunRequestV3`, `VerusRunResultV3`, ...); only the build identity has the new, single-field form. v4 runs
-//! (`"abi": "v4"`) are storage builds and storage-use queries; their extra result fields are absent from v3 results.
+//! Request and result files of one worker run. v3 JSON forms are those of the earlier version's
+//! `quality_gate::verus_worker` v3 runs (`VerusRunRequestV3`, `VerusRunResultV3`, ...); only the build identity has the
+//! new, single-field form. v4 runs (`"abi": "v4"`) are storage builds and storage-use queries; their extra result
+//! fields are absent from v3 results.
 //!
-//! Engine jobs may carry per-call limits (`call_limit_ns`,
-//! `anon_memory_limit_bytes`), profile sampling (`sampling`) and a stored-answer bound (`answer_bound`, `super::stored_answer`).
+//! Engine jobs and v4 storage query jobs may carry per-call limits (`call_limit_ns`,
+//! `anon_memory_limit_bytes`); engine jobs also profile sampling (`sampling`) and a stored-answer
+//! bound (`answer_bound`, `super::stored_answer`).
 //! Every such field is absent from the JSON when unset, so requests and results without them keep their earlier form
 //! byte for byte. A call stopped at a limit ends the child with the result so far ([`WorkerResult::unfinished`],
 //! [`Unfinished`]); see `super::watchdog` and `super::sampler`.
+//!
+//! The parent stores every result file it reads again under the record rule of `super::stored_answer`
+//! ([`WorkerResult::answer_storage`], [`CallObservation::answer_digest`]); the child never writes those fields, and a
+//! result without them (the child's own file, or a file of an earlier build) stores every answer as the child wrote it.
 
 use super::parent::ChildFailure;
 use super::process_io::ProcessIoDelta;
-use super::stored_answer::{AnswerBound, StoredAnswer};
+use super::stored_answer::{AnswerBound, AnswerDigest, AnswerStorage, StoredAnswer};
 use crate::abi::{CallOutcome, StatementArgument};
 use crate::answer::SqlErrorAnswer;
 use crate::identity::WorkerBuildIdentity;
@@ -150,11 +156,16 @@ pub struct WorkerRequest {
     pub repetitions: u32,
     /// Dispatch ranges recorded per call (the caller's declared evidence capacity).
     pub range_capacity: u64,
-    /// Engine jobs only: the wall-time limit of each call, in nanoseconds. A call still running at the limit is
-    /// stopped by the child's watchdog ([`Unfinished::OverTimeLimit`]).
+    /// Engine and v4 storage query jobs only: the wall-time limit of each call, in nanoseconds. A call still running at
+    /// the limit is stopped by the child's watchdog ([`Unfinished::OverTimeLimit`]), and no later call of the job runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_limit_ns: Option<u64>,
-    /// Engine jobs only: the limit of the child's anonymous resident memory during a call, in bytes, polled every
+    /// Engine and v4 storage query jobs only, with `call_limit_ns`: the wall-time limit of the first call of each binding
+    /// and worker count (its warm call: a fresh child's first call maps the storage, and no cell time includes it), in
+    /// place of `call_limit_ns` for that call ([`Self::limit_of_call`]). Absent: `call_limit_ns` limits every call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_call_limit_ns: Option<u64>,
+    /// Engine and v4 storage query jobs only: the limit of the child's anonymous resident memory during a call, in bytes, polled every
     /// [`MEMORY_POLL_INTERVAL_MS`] ms ([`Unfinished::OverMemoryLimit`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anon_memory_limit_bytes: Option<u64>,
@@ -166,6 +177,10 @@ pub struct WorkerRequest {
     /// as its summary and first rows ([`CallObservation::stored_answer`]). Absent: every answer in full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_bound: Option<AnswerBound>,
+    /// v4 storage query jobs only (profile runs): record each call's pool profile, one phase per `fork_join`, when the
+    /// library is on the pool runtime and exports it (`CallOutcome::pool_profile`). Timed cells and serving never set it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pool_profile: bool,
 }
 
 /// The per-call limits of an engine job, both set together ([`WorkerRequest::with_call_limits`]).
@@ -179,7 +194,7 @@ pub struct CallLimits {
 }
 
 impl CallLimits {
-    /// The general-engine run's framework safety limits, the same for every scale and version: 60 s per call (the
+    /// The general line's framework safety limits, the same for every scale and version: 60 s per call (the
     /// general line's setting) and 144 GiB of anonymous memory, the memory of the Umbra container in
     /// the saved SF100 baselines.
     pub const GENERAL_ENGINE: CallLimits = CallLimits { call_limit_ns: 60_000_000_000, anon_memory_limit_bytes: 144 << 30 };
@@ -212,7 +227,7 @@ pub enum UnfinishedReason {
     ChildFailure,
 }
 
-/// The call of an engine job that did not finish (the observations before it are kept in the result).
+/// The call of a limited job that did not finish (the observations before it are kept in the result).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Unfinished {
@@ -247,7 +262,8 @@ impl Unfinished {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoppedCall {
-    /// The statement's index in the job's ASTs, the worker count and the repetition of the call.
+    /// The statement's index in the job's ASTs (a storage query job: the argument list's index in `bindings`), the worker
+    /// count and the repetition of the call.
     pub statement: usize,
     pub workers: u32,
     pub repetition: u32,
@@ -259,6 +275,12 @@ pub struct StoppedCall {
     /// `/proc/self/status` could not be read).
     pub anon_bytes: Option<u64>,
     pub peak_anon_bytes: Option<u64>,
+    /// The bytes the process caused to be read from the storage layer from arming to the stop (`read_bytes` of
+    /// `/proc/self/io`, `super::process_io`: page-cache hits count 0; absent when unreadable, and in older records). A
+    /// call stopped while its pages came from the device measured the device, not the code (the step runs such a cell
+    /// once more: `gendb-synthesis` `evaluation::runner::ColdRetry`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_bytes: Option<u64>,
     /// Sampling armed: the samples of the call up to the stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples: Option<CallSamples>,
@@ -310,9 +332,11 @@ impl WorkerRequest {
             repetitions: 1,
             range_capacity,
             call_limit_ns: None,
+            warm_call_limit_ns: None,
             anon_memory_limit_bytes: None,
             sampling: None,
             answer_bound: None,
+            pool_profile: false,
         }
     }
 
@@ -338,9 +362,11 @@ impl WorkerRequest {
             repetitions,
             range_capacity,
             call_limit_ns: None,
+            warm_call_limit_ns: None,
             anon_memory_limit_bytes: None,
             sampling: None,
             answer_bound: None,
+            pool_profile: false,
         }
     }
 
@@ -404,6 +430,27 @@ impl WorkerRequest {
         Self { call_limit_ns: Some(limits.call_limit_ns), anon_memory_limit_bytes: Some(limits.anon_memory_limit_bytes), ..self }
     }
 
+    /// This job (an engine or v4 storage query job) with a wall-time limit of `call_limit_ns` on each call and no memory
+    /// limit (the child's watchdog stops the first call that reaches it, and the job ends there).
+    pub fn with_call_limit(self, call_limit_ns: u64) -> Self {
+        Self { call_limit_ns: Some(call_limit_ns), ..self }
+    }
+
+    /// This limited job with its warm calls (each binding and worker count's first call) stopped at `warm_call_limit_ns`
+    /// instead of the call limit ([`Self::limit_of_call`]).
+    pub fn with_warm_call_limit(self, warm_call_limit_ns: u64) -> Self {
+        Self { warm_call_limit_ns: Some(warm_call_limit_ns), ..self }
+    }
+
+    /// The wall-time limit of the call of repetition `repetition` (0: the warm call) under the limits `call_limit_ns` and
+    /// `warm_call_limit_ns` of a request ([`Self::warm_call_limit_ns`]).
+    pub fn limit_of_call(call_limit_ns: Option<u64>, warm_call_limit_ns: Option<u64>, repetition: u32) -> Option<u64> {
+        match repetition {
+            0 => warm_call_limit_ns.or(call_limit_ns),
+            _ => call_limit_ns,
+        }
+    }
+
     /// This engine job with profile sampling of every call (profile jobs only; serving never samples).
     pub fn with_sampling(self, sampling: SamplingRequest) -> Self {
         Self { sampling: Some(sampling), ..self }
@@ -415,27 +462,42 @@ impl WorkerRequest {
         Self { answer_bound: Some(bound), ..self }
     }
 
+    /// This v4 storage query job with each call's pool profile recorded (profile runs only).
+    pub fn with_pool_profile(self) -> Self {
+        Self { pool_profile: true, ..self }
+    }
+
     /// Whether the request carries a per-call limit (its child then runs a watchdog, and the parent reads a stopped or
     /// failed child as an unfinished result).
     pub fn is_limited(&self) -> bool {
         self.call_limit_ns.is_some() || self.anon_memory_limit_bytes.is_some()
     }
 
-    /// The request rules above; the v3 reason texts are the earlier version's refusals. Limits and sampling belong to engine jobs
-    /// only, and every limit and interval is positive.
+    /// The request rules above; the v3 reason texts are the earlier version's refusals. Limits belong to engine and v4 storage query
+    /// jobs only, sampling to engine jobs only, and every limit and interval is positive.
     pub(super) fn check_shape(&self) -> Result<(), &'static str> {
         if self.abi != self.job.abi() {
             return Err("the request's ABI marker differs from its job's ABI version");
         }
         let engine = matches!(self.job, WorkerJob::EngineQuery { .. });
-        if !engine && (self.is_limited() || self.sampling.is_some()) {
-            return Err("call limits and profile sampling belong to engine jobs only");
+        let limitable = engine || matches!(self.job, WorkerJob::StorageQuery { .. });
+        if !limitable && self.is_limited() {
+            return Err("call limits belong to engine and storage query jobs only");
+        }
+        if !engine && self.sampling.is_some() {
+            return Err("profile sampling belongs to engine jobs only");
+        }
+        if self.pool_profile && !matches!(self.job, WorkerJob::StorageQuery { .. }) {
+            return Err("a pool profile belongs to storage query jobs only");
         }
         if !engine && self.answer_bound.is_some() {
             return Err("a stored-answer bound belongs to engine jobs only");
         }
-        if self.call_limit_ns == Some(0) || self.anon_memory_limit_bytes == Some(0) || self.sampling.is_some_and(|s| s.interval_us == 0) {
+        if self.call_limit_ns == Some(0) || self.warm_call_limit_ns == Some(0) || self.anon_memory_limit_bytes == Some(0) || self.sampling.is_some_and(|s| s.interval_us == 0) {
             return Err("a call limit, memory limit or sampling interval must be positive");
+        }
+        if self.warm_call_limit_ns.is_some() && self.call_limit_ns.is_none() {
+            return Err("a warm-call limit belongs to a request with a call limit");
         }
         if self.workers.is_empty() || self.repetitions == 0 {
             return Err("verus run requires worker counts and repetitions");
@@ -502,6 +564,69 @@ pub struct WorkerResult {
     /// child failure). Absent when every call finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<Unfinished>,
+    /// The child's allocator setting, `GLIBC_TUNABLES` as it started (`parent::CHILD_MALLOC_TUNABLES` unless the
+    /// caller's environment set another); absent in results of children before the setting was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub malloc_tunables: Option<String>,
+    /// Where the calling thread ran its calls (`super::calling_thread`): present for a query job of a library on the
+    /// pool runtime; absent otherwise and in results of earlier builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calling_thread: Option<CallingThreadPlacement>,
+    /// Set by the parent once it has read the result (`super::parent::spawn`): the record rule the result file was then
+    /// stored under (each call's [`CallObservation::answer_digest`] says where its answer is). Absent in the file the
+    /// child writes and in files of earlier builds (every answer as the child wrote it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_storage: Option<AnswerStorage>,
+}
+
+/// Where a worker child's calling thread ran its 1-worker calls (`super::calling_thread`): its steps, before the first
+/// call and after the first 1-worker call, each with the stored pages it counted per node and the node it bound the
+/// thread to, or why not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallingThreadPlacement {
+    /// The CPUs the child was allowed before any binding (Linux CPU list).
+    pub allowed_cpus: String,
+    /// The steps in order (none when the CPUs or nodes could not be read: `not_bound`).
+    pub steps: Vec<PlacementStep>,
+    /// Why no step ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_bound: Option<String>,
+    /// Bindings changed between calls by their worker count (bound for a 1-worker call, every allowed CPU for more
+    /// workers), and those the system refused.
+    #[serde(default)]
+    pub changes_between_calls: u64,
+    #[serde(default)]
+    pub refused_between_calls: u64,
+}
+
+/// One step of the calling thread's placement.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacementStep {
+    /// Which pages it counted: the resident stored pages before the first call, or those the first call touched.
+    pub probe: String,
+    /// Page addresses sampled over the child's stored parts.
+    pub sampled: u64,
+    /// Of those, the pages counted, per NUMA node.
+    pub pages_by_node: Vec<NodePages>,
+    /// The node the calling thread was bound to from this step on, and its CPUs (Linux CPU list); absent when not
+    /// bound (`not_bound`; it then stayed as it was).
+    pub bound_node: Option<u32>,
+    pub bound_cpus: Option<String>,
+    pub not_bound: Option<String>,
+    /// Pages of the process's heap moved to the bound node; absent when not bound or when the heap could not be read.
+    pub heap_pages_moved: Option<u64>,
+    /// Nanoseconds of the step (between calls, never inside one).
+    pub took_ns: u64,
+}
+
+/// Present stored pages on one NUMA node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodePages {
+    pub node: u32,
+    pub pages: u64,
 }
 
 /// The bytes of lowercase hex text (two digits per byte), or `None`.
@@ -529,6 +654,10 @@ pub struct MappedStorageUse {
 /// watchdog saw during the call (polled every [`MEMORY_POLL_INTERVAL_MS`] ms, so a sampled peak). `samples` (profile
 /// jobs): the call's instruction-pointer samples. `stored_answer` (an answer stored over its bound,
 /// `super::stored_answer`): `rows` then holds only the answer's first rows and `outcome.result_wire` is absent.
+/// `answer_digest` (set by the parent on every call with an answer, `super::parent::spawn`): the SHA-256 and size of the
+/// call's result wire, its row count and where the stored result file keeps the answer; in a stored file a call whose
+/// answer is kept elsewhere (`as_earlier`) or nowhere (`digest_only`) has neither `rows` nor `outcome.result_wire`, while
+/// the result the parent returns keeps every answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallObservation {
@@ -546,4 +675,6 @@ pub struct CallObservation {
     pub samples: Option<CallSamples>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored_answer: Option<StoredAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_digest: Option<AnswerDigest>,
 }

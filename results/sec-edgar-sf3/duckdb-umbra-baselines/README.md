@@ -29,5 +29,14 @@ DuckDB 1.5.6 and Umbra, each with the 7 keys of [`benchmarks/sec-edgar/schema.sq
 | File | Content |
 |---|---|
 | [`times.json`](times.json) | The time of every cell (ms), per query, binding and thread count |
-| [`run_sec_timing.sh`](run_sec_timing.sh) | The timing run: `sec_baselines_runner.py` (with `run_sec_baselines.py`, the TPC-H runner with the SEC-EDGAR parameter types), then the TPC-H `aggregate.py` |
-| [`load/`](load/) | The DuckDB schema and load (`duckdb-create.sql`, `load_duckdb_canonical.py`), the Umbra export, schema and load (`export_for_umbra.py`, `make_umbra_sql.py`, `umbra-create-load.sql`, `umbra_load.sh`) and the Umbra server (`umbra_server.sh`) |
+
+## Run it
+
+The baseline runner [`src/gendb/baselines/`](../../../src/gendb/baselines/README.md) loads the data into DuckDB and Umbra with the keys declared and times every cell. Make the data first (`bash benchmarks/sec-edgar/setup_data.sh`), then, from the repository root:
+
+```sh
+python3 src/gendb/baselines/run_baselines.py --schema benchmarks/sec-edgar/schema.sql --queries benchmarks/sec-edgar/queries \
+  --data benchmarks/sec-edgar/data/sf3 --bindings benchmarks/sec-edgar/bindings.json --threads 1,32,64 --out OUT
+```
+
+It writes the times to `OUT/times.json` and DuckDB's answers to `OUT/answers/duckdb/`.

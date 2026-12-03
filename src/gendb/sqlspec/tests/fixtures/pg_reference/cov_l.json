@@ -1,6 +1,6 @@
 {
  "fixture": "cov_l",
- "description": "VERUS_SQL_COVERAGE task L: LIKE (default and explicit ESCAPE, NULLs, escape errors, multibyte _ and escape, char(n) padding seen by LIKE), SUBSTRING (start <= 0, negative length 22011, int4-extreme bounds, multibyte, char(n) argument), EXTRACT YEAR/MONTH/DAY from date and timestamp, including BC results reached by interval arithmetic (the GenDB fixture loader reads astronomical ISO dates only). Error cases filter one row by id so the failing expression is evaluated per row (no constant folding).",
+ "description": "LIKE (default and explicit ESCAPE, NULLs, escape errors, multibyte _ and escape, char(n) padding seen by LIKE), SUBSTRING (start <= 0, negative length 22011, int4-extreme bounds, multibyte, char(n) argument), EXTRACT YEAR/MONTH/DAY from date and timestamp, including BC results reached by interval arithmetic (the GenDB fixture loader reads astronomical ISO dates only). Error cases filter one row by id so the failing expression is evaluated per row (no constant folding).",
  "ddl": [
   {
    "sql": "CREATE TABLE lk (id integer NOT NULL, t text, p text);\nCREATE TABLE lke (id integer NOT NULL, t text, p text, x text);\nCREATE TABLE bp (id integer NOT NULL, c char(4), v varchar(30), m char(3));\nCREATE TABLE ss (id integer NOT NULL, t text, st integer, ln integer);\nCREATE TABLE dd (id integer NOT NULL, dt date, ts timestamp);"

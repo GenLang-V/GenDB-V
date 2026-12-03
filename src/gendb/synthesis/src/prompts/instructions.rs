@@ -1,8 +1,9 @@
 //! The instruction sections of a prompt and their digests.
 //!
-//! A full prompt of the general engine line is Markdown: the key paths and scope (with the opening line), then the
-//! instruction sections (`# Goal` ... `# Appendix: processes on a shared host`), then the data (`# CURRENT FACTS AND
-//! PATHS`, the handoff, the ledger, the latest feedback). An instruction section is one level-1 section: its `# `
+//! A full prompt is Markdown: the instruction sections (`# Your job` or `# Goal` ... `# Rules on this host`), then the
+//! data (`# CURRENT FACTS`, its first section the paths; the handoff, the ledger, the latest feedback). A prompt of an
+//! older build began with the key paths (`# Key paths and scope`) and named its data `# CURRENT FACTS AND PATHS`; both
+//! are read too, so a record of such a prompt still splits into the same instruction sections. An instruction section is one level-1 section: its `# `
 //! heading line and every line up to the next level-1 heading outside a code fence, without trailing blank lines. Its
 //! digest is the SHA-256 of that text.
 //!
@@ -14,7 +15,10 @@
 use serde::{Deserialize, Serialize};
 
 /// The level-1 heading that starts the data of a full prompt; instruction sections end before it.
-pub const DATA_HEADING: &str = "CURRENT FACTS AND PATHS";
+pub const DATA_HEADING: &str = "CURRENT FACTS";
+/// The data heading and the first section of a prompt of an older build (module documentation).
+const OLDER_DATA_HEADING: &str = "CURRENT FACTS AND PATHS";
+const OLDER_KEY_PATHS_HEADING: &str = "Key paths and scope";
 /// The level-1 heading of the operator's notes at the very top of a prompt (`engine::operator_note`); not an
 /// instruction section.
 pub const OPERATOR_NOTE_HEADING: &str = "NOTE FROM THE RUN'S OPERATOR";
@@ -70,10 +74,15 @@ pub fn level_one_sections(text: &str) -> Vec<Section> {
     sections
 }
 
-/// The instruction sections of a full prompt: every level-1 section after the first one (the key paths and scope),
-/// up to the data ([`DATA_HEADING`]). Operator notes before the key paths ([`OPERATOR_NOTE_HEADING`]) are not counted.
+/// The instruction sections of a full prompt: every level-1 section up to the data ([`DATA_HEADING`]). Operator notes
+/// at the top ([`OPERATOR_NOTE_HEADING`]) and an older build's key paths are not counted.
 pub fn instruction_sections(prompt: &str) -> Vec<Section> {
-    level_one_sections(prompt).into_iter().skip_while(|s| s.heading == OPERATOR_NOTE_HEADING).skip(1).take_while(|s| s.heading != DATA_HEADING).collect()
+    level_one_sections(prompt)
+        .into_iter()
+        .skip_while(|s| s.heading == OPERATOR_NOTE_HEADING)
+        .skip_while(|s| s.heading == OLDER_KEY_PATHS_HEADING)
+        .take_while(|s| s.heading != DATA_HEADING && s.heading != OLDER_DATA_HEADING)
+        .collect()
 }
 
 /// The digest of a whole set of instruction sections (their digests in order).
@@ -107,16 +116,18 @@ pub fn changes(held: &[SectionDigest], current: &[Section]) -> Changes {
 mod tests {
     use super::*;
 
-    const PROMPT: &str = "# Key paths and scope\n\n- `a`: /a\n\nGenDB owns evaluation.\n\n# Goal\n\nBe fast.\n\n## Detail\n\nMore.\n\n\n# Tools\n\n- trial\n\n# CURRENT FACTS AND PATHS\n\n## Scale\n\nsf1\n\n# HANDOFF\n\n```markdown\n# Notes\n```\n";
+    const PROMPT: &str = "This is session 1.\n\n# Goal\n\nBe fast.\n\n## Detail\n\nMore.\n\n\n# Tools\n\n- trial\n\n# CURRENT FACTS\n\n## Paths\n\n- `a`: /a\n\n# HANDOFF\n\n```markdown\n# Notes\n```\n";
+    const OLDER_PROMPT: &str = "# Key paths and scope\n\n- `a`: /a\n\n# Goal\n\nBe fast.\n\n## Detail\n\nMore.\n\n\n# Tools\n\n- trial\n\n# CURRENT FACTS AND PATHS\n\n## Scale\n";
 
     /// Sections run from a level-1 heading to the next one outside a code fence; the instruction sections are those
-    /// between the key paths and the data.
+    /// before the data, in a prompt of this build and of an older one.
     #[test]
     fn instruction_sections_are_the_level_one_sections_before_the_data() {
         let all = level_one_sections(PROMPT);
-        assert_eq!(all.iter().map(|s| s.heading.as_str()).collect::<Vec<_>>(), ["Key paths and scope", "Goal", "Tools", DATA_HEADING, "HANDOFF"], "a fenced `# Notes` is no heading");
+        assert_eq!(all.iter().map(|s| s.heading.as_str()).collect::<Vec<_>>(), ["Goal", "Tools", DATA_HEADING, "HANDOFF"], "a fenced `# Notes` is no heading");
         let sections = instruction_sections(PROMPT);
         assert_eq!(sections.iter().map(|s| s.heading.as_str()).collect::<Vec<_>>(), ["Goal", "Tools"]);
+        assert_eq!(instruction_sections(OLDER_PROMPT), sections, "an older build's key paths and data heading");
         let noted = format!("# {OPERATOR_NOTE_HEADING}\n\n> a note\n\n{PROMPT}");
         assert_eq!(instruction_sections(&noted), sections, "an operator note at the top is not an instruction section");
         assert_eq!(sections[0].text, "# Goal\n\nBe fast.\n\n## Detail\n\nMore.", "level-2 headings stay inside; trailing blank lines are dropped");
@@ -127,7 +138,7 @@ mod tests {
     fn changes_name_new_changed_and_removed_sections() {
         let held: Vec<SectionDigest> = instruction_sections(PROMPT).iter().map(Section::digest).collect();
         assert!(changes(&held, &instruction_sections(PROMPT)).is_empty());
-        let now = "# Key paths and scope\n\n# Goal\n\nBe fast, now.\n\n# Work fast\n\nMeasure.\n\n# CURRENT FACTS AND PATHS\n";
+        let now = "# Goal\n\nBe fast, now.\n\n# Work fast\n\nMeasure.\n\n# CURRENT FACTS\n";
         let found = changes(&held, &instruction_sections(now));
         assert_eq!(found.changed.iter().map(|s| s.heading.as_str()).collect::<Vec<_>>(), ["Goal", "Work fast"]);
         assert_eq!(found.removed, ["Tools"]);

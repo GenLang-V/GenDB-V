@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 11,
+ "trial_bytes": 40000000,
+ "data_bytes": 11000000000,
+ "note": {
+  "weakness": "rows in key order but with key gaps: deleted customers (c_custkey not positional), orders without lineitems (the k-th key change is not the next orders row), 0..7 lineitems per order: both fast-path checks fail and the serial fallback runs with a binary search per lineitem row and per customer",
+  "where": [
+   "verus/src/agent/customers.rs:CustTask::run",
+   "verus/src/agent/scan_parts.rs:block_orders",
+   "verus/src/agent/fallback.rs:general_groups"
+  ],
+  "why": "a database in use deletes customers and lineitems; an order without lineitems is allowed by the foreign keys. Size as large as the limit allows so that serial costs and cache misses show"
+ }
+}

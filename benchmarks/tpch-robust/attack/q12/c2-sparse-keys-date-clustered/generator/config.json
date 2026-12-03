@@ -1,0 +1,17 @@
+{
+ "keys": "sparse_sorted",
+ "fanout": "uniform7",
+ "lines_per_order": 4.0,
+ "lineitem_order": "receipt",
+ "modes": [
+  "MODE1",
+  "MODE2",
+  "MODE3",
+  "MODE4",
+  "MODE5",
+  "MODE6",
+  "MODE7"
+ ],
+ "commit_off": "(1 + ((r >> 8) % 10)::INTEGER)",
+ "receipt_off": "(12 + ((r >> 20) % 20)::INTEGER)"
+}

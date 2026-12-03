@@ -1,0 +1,2 @@
+{"layout": "skew", "nation_mix_supp": [[6, 0.4], [7, 0.4]], "nation_mix_cust": [[6, 0.45], [7, 0.45]],
+ "order_keys": "skewed", "order_order": "key", "line_order": "shuffled", "window_share": 0.7, "bytes_per_line": 100}

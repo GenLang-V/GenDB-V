@@ -10,7 +10,7 @@ use super::declared::DeclaredSource;
 use super::params_module::{check_free_params, params_module, ArgumentAbi};
 use super::source_module::{source_module, STATEMENT_SOURCE};
 use super::AssemblyError;
-use crate::verus::FrameworkSource;
+use crate::verus::{FrameworkSource, ParallelRuntime};
 use gendb_frontend::columns::SourceDeclaration;
 use gendb_frontend::params::Instance;
 use gendb_frontend::translator::{emit_instance_module, EmitOptions};
@@ -27,8 +27,9 @@ pub const ENTRY_SOURCE: &str = include_str!("../../obligations/gendb_entry.rs");
 /// Verus `--crate-name` of every candidate crate; recorded item paths start with it (`gendb_query::agent::build`).
 pub const CANDIDATE_CRATE_NAME: &str = "gendb_query";
 
-/// The fixed submodules of `crate::gendb_entry` that every crate kind (v3 candidate, storage, query v4) carries
-/// unchanged, in assembly order: `(logical path, text)`.
+/// The fixed submodules of `crate::gendb_entry` that every crate kind (v3 candidate, storage, query, engine) carries
+/// unchanged, in assembly order: `(logical path, text)`, on one thread per task. A crate on the pool runtime carries
+/// [`POOL_SUBMODULE_FILES`] in place of the files of the same paths ([`entry_submodule_files`]).
 pub(super) const ENTRY_SUBMODULE_FILES: [(&str, &str); 5] = [
     ("gendb_entry/runtime.rs", include_str!("../../obligations/gendb_entry/runtime.rs")),
     ("gendb_entry/parallel.rs", include_str!("../../obligations/gendb_entry/parallel.rs")),
@@ -36,6 +37,22 @@ pub(super) const ENTRY_SUBMODULE_FILES: [(&str, &str); 5] = [
     ("gendb_entry/work.rs", include_str!("../../obligations/gendb_entry/work.rs")),
     ("gendb_entry/source_check.rs", include_str!("../../obligations/gendb_entry/source_check.rs")),
 ];
+
+/// The `runtime` and `parallel` submodules of a crate on the pool runtime (query entries v6 and v7): `fork_join` on the
+/// process's worker pool of the runtime crate `gendb_rt` (`verification/obligations/pool/`).
+pub(super) const POOL_SUBMODULE_FILES: [(&str, &str); 2] = [
+    ("gendb_entry/runtime.rs", include_str!("../../obligations/pool/runtime.rs")),
+    ("gendb_entry/parallel.rs", include_str!("../../obligations/pool/parallel.rs")),
+];
+
+/// The fixed submodules of a crate on `runtime`, in assembly order: [`ENTRY_SUBMODULE_FILES`], with the pool's
+/// `runtime.rs` and `parallel.rs` on the pool.
+pub(super) fn entry_submodule_files(runtime: ParallelRuntime) -> impl Iterator<Item = (&'static str, &'static str)> {
+    ENTRY_SUBMODULE_FILES.iter().map(move |&(path, text)| match runtime {
+        ParallelRuntime::Pool => POOL_SUBMODULE_FILES.iter().find(|(pool, _)| *pool == path).map_or((path, text), |&file| file),
+        ParallelRuntime::ThreadsPerCall => (path, text),
+    })
+}
 
 /// The submodules `gendb_entry.rs` declares: the fixed ones and the generated `binder`.
 pub(super) const ENTRY_SUBMODULES: [&str; 6] = ["binder", "layout", "parallel", "runtime", "source_check", "work"];

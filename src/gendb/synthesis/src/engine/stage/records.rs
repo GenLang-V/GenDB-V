@@ -30,7 +30,8 @@
 //!   the shared sources).
 
 use super::super::role::{EngineBench, copy_tree};
-use super::super::score::{CellResult, CombinedScore};
+use crate::evaluation::cell::CellResult;
+use crate::evaluation::score::CombinedScore;
 use super::super::submission::members::MemberRecord;
 use super::super::submission::{CRATE_DIRECTORY, EngineManifest, FrozenEngine, WORKLOAD_MODULE, WorkloadModules};
 use super::super::tree::{RecordedScore, TreeNode, WORKLOAD_RECORD_FILE, WORKLOADS_DIRECTORY, node_directory};
@@ -59,7 +60,7 @@ pub struct WorkloadRecord {
     /// workload (never timed).
     #[serde(default)]
     pub score: Option<RecordedScore>,
-    /// Its cells at `scale` (`engine::score::CellResult`), a file of the version folder; `None` for a check workload.
+    /// Its cells at `scale` (`evaluation::cell::CellResult`), a file of the version folder; `None` for a check workload.
     #[serde(default)]
     pub cells: Option<PathBuf>,
     /// Its serving storage's bytes when known, and its storage uses (admitted packages of its library).

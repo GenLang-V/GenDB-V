@@ -1,0 +1,7 @@
+{"queries": {"Q06": [
+ {"binding_id": "year_sel", "arguments": ["1995-01-01", "0.06", "24"]},
+ {"binding_id": "late_year", "arguments": ["1998-01-01", "0.03", "25"]},
+ {"binding_id": "qty_selective", "arguments": ["1996-01-01", "0.00", "3"]},
+ {"binding_id": "all_pass_year", "arguments": ["1997-03-15", "0.00", "51"]},
+ {"binding_id": "no_rows", "arguments": ["2003-01-01", "0.05", "24"]}
+]}}

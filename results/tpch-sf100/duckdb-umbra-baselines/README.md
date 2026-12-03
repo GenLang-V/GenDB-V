@@ -61,6 +61,14 @@ DuckDB 1.5.6 and Umbra, each with the 8 primary keys and 7 foreign keys of [`ben
 | File | Content |
 |---|---|
 | [`times.json`](times.json) | The time of every cell (ms), per query, binding and thread count |
-| [`run_baselines.py`](run_baselines.py) | The timing runner: one block per engine, query, binding and thread count, 1 warm and 3 hot executions |
-| [`aggregate.py`](aggregate.py) | The median of each block's hot executions: `times.json` |
-| [`load/`](load/) | The schema with the keys (`constrained-schema.sql`), the DuckDB load (`load_duckdb.py`), the Umbra load (`umbra_load_sql.py`, `umbra-create-load.sql`, `umbra_run.sh`) and the Umbra server (`umbra_server.sh`) |
+
+## Run it
+
+The baseline runner [`src/gendb/baselines/`](../../../src/gendb/baselines/README.md) loads the data into DuckDB and Umbra with the keys declared and times every cell. Make the data first (`bash benchmarks/tpc-h/setup_data.sh sf100`), then, from the repository root:
+
+```sh
+python3 src/gendb/baselines/run_baselines.py --schema benchmarks/tpc-h/schema.sql --queries benchmarks/tpc-h/queries \
+  --data benchmarks/tpc-h/data/sf100 --bindings benchmarks/tpc-h/bindings/sf100.json --threads 1,32,64 --out OUT
+```
+
+It writes the times to `OUT/times.json` and DuckDB's answers to `OUT/answers/duckdb/`.

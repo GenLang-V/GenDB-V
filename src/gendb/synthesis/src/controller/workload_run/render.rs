@@ -3,6 +3,9 @@
 //! `gendb render-saved-prompt SESSION_DIR CALL OUT.md` ([`render_saved_prompt`]): the prompt of a saved call of a
 //! closed or open author session, rendered again from the session's records by the current prompt code.
 //!
+//! `gendb render-storage-inputs REQUEST.json OUT_DIR` ([`render_storage_inputs`]): the same for the workload storage
+//! author's first call (the step's storage session in a run with cases); the run stops before the query sessions.
+//!
 //! `gendb render-query-inputs REQUEST.json QUERY OUT_DIR`: the inputs of one query author's first call, rendered for
 //! review without any provider. The named query of the request runs alone through the public controller (statements,
 //! data preparation, its preflight, its role and author workspace) with a render-only author ([`RenderAuthor`]) that
@@ -126,7 +129,8 @@ pub fn render_query_inputs(request_path: &Path, name: &str, out: &Path, framewor
     request.validate()?;
     let query = request.queries.iter().find(|q| q.name.as_deref() == Some(name)).cloned().ok_or_else(|| WorkloadError::invalid(format!("the request has no query named {name}")))?;
     request.queries = vec![QueryRequest { limits: crate::controller::Limits { max_iterations: 1, ..query.limits.clone() }, ..query }];
-    request.max_concurrent_queries = 1;
+    // `max_concurrent_queries` stays the run's: one query runs alone anyway, and the facts show the disk share of a
+    // session among the run's sessions that run at once (`generalization::subjects::template`).
     request.output_home = None;
     request.workload_storage = None;
     if let gendb_verification::admission::ValidationPolicy::FormalProofs { saved_answers, .. } = &mut request.validation {
@@ -139,6 +143,33 @@ pub fn render_query_inputs(request_path: &Path, name: &str, out: &Path, framewor
     let summary = runtime.block_on(run_workload(&request, &out.join("run"), authors, framework_executable))?;
     let record = json!({"format_version":1,"query":name,"rendered":rendered,"prompt":rendered.join("prompt.md"),"rendered_call":rendered.join("prompt.md").is_file(),
         "run":out.join("run"),"summary":summary,"scope":"the inputs of one query author's first call through the public controller with a render-only author: no provider, no admission"});
+    records::write_new_json(&out.join("render.json"), &record)?;
+    Ok(record)
+}
+
+/// Render the inputs of the workload storage author's first call into the new directory `out` (module documentation):
+/// the request's workload storage session runs through the public controller with a render-only author, one submission,
+/// and the run stops before the query sessions (`workload_storage.stop_before_queries`); every statement is prepared as
+/// in a real run. The run directory is `OUT_DIR/run`; no output home is written and nothing is admitted.
+pub fn render_storage_inputs(request_path: &Path, out: &Path, framework_executable: &Path) -> Result<Value, WorkloadError> {
+    let _ = crash_dumps::contain();
+    if out.exists() {
+        return Err(WorkloadError::invalid(format!("{} exists; render-storage-inputs writes a new directory", out.display())));
+    }
+    let mut request = WorkloadRequest::read(request_path)?;
+    request.validate()?;
+    let storage = request.workload_storage.as_mut().ok_or_else(|| WorkloadError::invalid("the request asks for no workload storage session (workload_storage)"))?;
+    storage.limits.max_iterations = 1;
+    storage.stop_before_queries = true;
+    request.output_home = None;
+    records::create_dir(out)?;
+    let rendered = out.join("rendered");
+    let queries = request.queries.iter().map(|_| RenderAuthor { out: out.join("not-called") }).collect();
+    let authors = WorkloadAuthors { storage: Some(RenderAuthor { out: rendered.clone() }), queries };
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| WorkloadError::invalid(format!("async runtime: {e}")))?;
+    let summary = runtime.block_on(run_workload(&request, &out.join("run"), authors, framework_executable))?;
+    let record = json!({"format_version":1,"workload_storage":true,"rendered":rendered,"prompt":rendered.join("prompt.md"),"rendered_call":rendered.join("prompt.md").is_file(),
+        "run":out.join("run"),"summary":summary,"scope":"the inputs of the workload storage author's first call through the public controller with a render-only author: no provider, no admission, no query session"});
     records::write_new_json(&out.join("render.json"), &record)?;
     Ok(record)
 }

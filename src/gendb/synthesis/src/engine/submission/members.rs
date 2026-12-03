@@ -13,20 +13,23 @@
 //!
 //! **What the freeze keeps** under the frozen directory, besides the crate and the frozen storages
 //! (`storages/<family>/`): a copy of every declared family's source (`family-sources/<family>/`: `verus-family.json`,
-//! `default_plan.rs`, the builder and interface), of the workload's own plans (`plans/<family>.rs`) and of the default
-//! module (`default-module/`), byte for byte, from which a version's code is written ([`write_member_code`]). Its record
-//! ([`MemberRecord`], `candidate.json` `workload.member`) names the module, the families composed, the storages by kind
-//! and the digest of the shared sources ([`shared_sources_digest`]: equal for every workload's crate of one submission,
-//! the recorded "one engine").
+//! `default_plan.rs`, the builder and interface), of the workload's own plans (`plans/<family>.rs`, whether this freeze
+//! composes the family or reads an instance admitted earlier) and of the default module (`default-module/`), byte for
+//! byte, from which a version's code is written ([`write_member_code`]). Its record ([`MemberRecord`], `candidate.json`
+//! `workload.member`) names the module, the families composed, the storages by kind, the lines of the plans in effect and
+//! the digest of the shared sources ([`shared_sources_digest`]: equal for every workload's crate of one submission, the
+//! recorded "one engine").
 //!
 //! **A version's code** (written by [`write_member_code`], read by [`write_side_root`]): `code/agent/**` (the shared
 //! engine), `code/workloads/<workload>/**` (own modules), `code/workloads/default/**`, `code/families/<family>/**` (each
 //! family's source) and `code/plans/<workload>/<family>.rs`; its seed manifest names every family's source relative to
-//! `code/` ([`EngineManifest::with_version_family_sources`]).
+//! `code/` ([`EngineManifest::with_version_family_sources`]). A version's plans in effect are read with
+//! [`plans_in_effect`] (a version's code may hold only the plans of the instances it composed; the plan of an instance
+//! it read as admitted earlier is then in the code of the version that composed it).
 //!
 //! **Root writers** (each writes a fresh workspace for one workload's side of the root, whose manifest names only that
 //! workload): [`write_side_root`] from an accepted version folder (a version of one workload, or one workload of a
-//! version of several), [`write_source_root`] from an exported engine folder (`gendb engine export`: `agent/**`,
+//! version of several), [`write_source_root`] from an exported engine folder (`gendb engine export`: `engine/**`,
 //! `workloads/default/**`, the families its `manifest.json` names, `plans/<workload>/**`). In the workspace the families
 //! lie under `storages/<family>/` and the plans under `<crate_dir>/plans/<workload>/`.
 //!
@@ -103,7 +106,8 @@ pub struct MemberRecord {
     pub inherited_storages: Vec<String>,
     /// Lines of the workload's own module (0 with the default module or none).
     pub own_module_lines: u64,
-    /// Lines of the workload's own plans (0 when every family uses its default plan).
+    /// Lines of the workload's own plans of the family instances its crate reads, composed now or admitted earlier (0
+    /// when each of them uses its family's default plan).
     pub plan_lines: u64,
     /// [`shared_sources_digest`] of the crate's shared sources.
     pub shared_sources_digest: String,
@@ -182,7 +186,7 @@ impl ComposedFamilies {
 /// Every family use of workload `member.workload` composed into the frozen directory, and copies of the shared sources
 /// kept there (module documentation): the plans directory checked ([`check_plans_directory`]), every declared family's
 /// source read and copied, each family use composed with the workload's plan or the default one, the workload's own
-/// plans and the default module copied.
+/// plans (all of them, also those of instances admitted earlier) and the default module copied.
 pub(super) fn compose_families(sources: &SharedSources<'_>, member: &MemberCrate<'_>, schema: &[TableDef], frozen_dir: &Path) -> Result<ComposedFamilies, AdmissionError> {
     let manifest = sources.manifest;
     check_plans_directory(sources.crate_dir, member.workloads, &manifest.families)?;
@@ -210,11 +214,6 @@ pub(super) fn compose_families(sources: &SharedSources<'_>, member: &MemberCrate
         fs::create_dir_all(&scratch).map_err(AdmissionError::tool)?;
         let input = InstanceInput { family: source, schema, flat_storages: member.flat_storages, plan };
         let instance: ComposedInstance = compose_instance(&input, &scratch.join(family))?;
-        if let Some(plan) = plan {
-            let copy = frozen_dir.join(FROZEN_PLANS).join(format!("{family}.rs"));
-            fs::create_dir_all(copy.parent().unwrap_or(frozen_dir)).map_err(AdmissionError::tool)?;
-            fs::copy(plan, &copy).map_err(|e| AdmissionError::tool(format!("{}: {e}", plan.display())))?;
-        }
         composed.records.push(FrozenFamily { name: family.to_string(), source: relative.clone(), plan: instance.plan, plan_lines: instance.plan_lines, parts: instance.manifest.parts.len() });
         composed.uses.insert(family.to_string(), ComposedUse { workspace: instance.workspace, family_manifest: relative.clone() });
     }
@@ -222,6 +221,12 @@ pub(super) fn compose_families(sources: &SharedSources<'_>, member: &MemberCrate
         composed.scratch = None;
     } else {
         composed.scratch = Some(scratch);
+    }
+    // The workload's plans are kept whatever this freeze composes: an instance admitted earlier and read again still
+    // runs on the plan it was composed with, so the version's code (and the next session's workspace) carries it too.
+    let plans = sources.crate_dir.join(PLANS_DIRECTORY).join(member.workload);
+    if plans.is_dir() {
+        copy_author_tree(&plans, &frozen_dir.join(FROZEN_PLANS))?;
     }
     let default = sources.crate_dir.join(WORKLOADS_DIRECTORY).join(DEFAULT_WORKLOAD);
     if default.is_dir() {
@@ -301,7 +306,7 @@ pub(super) fn check_module_scope(workload: &CrateWorkload<'_>, uses: &[ResolvedU
 pub(super) fn member_record(workload: &CrateWorkload<'_>, families: &ComposedFamilies, storages: MemberStorages, module_report: &serde_json::Value, frozen_dir: &Path) -> Result<MemberRecord, AdmissionError> {
     let module = workload.module.unwrap_or(MemberModule::None);
     let own_module_lines = if module == MemberModule::Own { module_report["lines"].as_u64().unwrap_or(0) } else { 0 };
-    let plan_lines = families.records.iter().filter(|f| f.plan == PlanChoice::Workload).map(|f| f.plan_lines as u64).sum();
+    let plan_lines = kept_plan_lines(frozen_dir, &storages.family)?;
     Ok(MemberRecord {
         module,
         families: families.records.clone(),
@@ -312,6 +317,21 @@ pub(super) fn member_record(workload: &CrateWorkload<'_>, families: &ComposedFam
         plan_lines,
         shared_sources_digest: shared_sources_digest(frozen_dir)?,
     })
+}
+
+/// The lines of the plans in effect of a crate frozen in `frozen_dir`: its kept plan (`plans/<family>.rs`) of every
+/// family instance in `instances` (the family storages it reads, composed now or admitted earlier; an instance is named
+/// after its family). An instance without one uses its family's default plan and adds none.
+fn kept_plan_lines(frozen_dir: &Path, instances: &[String]) -> Result<u64, AdmissionError> {
+    let mut lines = 0;
+    for family in instances {
+        let plan = frozen_dir.join(FROZEN_PLANS).join(format!("{family}.rs"));
+        if plan.is_file() {
+            let text = fs::read(&plan).map_err(|e| AdmissionError::tool(format!("{}: {e}", plan.display())))?;
+            lines += String::from_utf8_lossy(&text).lines().count() as u64;
+        }
+    }
+    Ok(lines)
 }
 
 /// SHA-256 of the shared sources a crate of a run of several workloads was frozen from: every file of its shared engine
@@ -395,8 +415,8 @@ struct SideParts<'a> {
     module: Option<PathBuf>,
     /// The default module, when the source has one.
     default_module: PathBuf,
-    /// The workload's plans directory, when the source has one.
-    plans: PathBuf,
+    /// The workload's plans, `(<family>.rs, the file holding it)`.
+    plans: Vec<(PathBuf, PathBuf)>,
     /// The source's manifest (its modules, compiler, notes, families and default module declarations) and the
     /// directory its families' sources are relative to.
     manifest: &'a EngineManifest,
@@ -436,9 +456,7 @@ fn write_side_workspace(workspace: &Path, parts: SideParts<'_>) -> Result<Vec<St
         copy_author_tree(dir, &workspace.join(WORKSPACE_FAMILIES_DIRECTORY).join(&family.name))?;
         families.push(FamilyDeclaration { name: family.name.clone(), source: family_manifest_in(WORKSPACE_FAMILIES_DIRECTORY, &family.name) });
     }
-    if parts.plans.is_dir() {
-        copy_author_tree(&parts.plans, &crate_dir.join(PLANS_DIRECTORY).join(parts.member))?;
-    }
+    write_plans(&parts.plans, &crate_dir.join(PLANS_DIRECTORY).join(parts.member))?;
     let manifest = EngineManifest { crate_dir: CRATE_DIRECTORY.into(), storage_uses: vec![], workloads: vec![parts.entry], families, ..parts.manifest.for_seed() };
     fs::write(workspace.join(MANIFEST_FILE), format!("{}\n", serde_json::to_string_pretty(&manifest).map_err(AdmissionError::tool)?)).map_err(AdmissionError::tool)?;
     let mut written: Vec<String> = tree_files(workspace)?.into_iter().map(|f| f.display().to_string()).collect();
@@ -450,7 +468,8 @@ fn write_side_workspace(workspace: &Path, parts: SideParts<'_>) -> Result<Vec<St
 /// seed `{run, version, workload?}`): the version's shared engine (`code/agent/**`), and
 /// - of a version of one workload (`seed_workload` none): its storage uses, no module;
 /// - of a version of several workloads, the workload `seed_workload`'s (required there): its storage uses, its own module
-///   (`code/workloads/<seed_workload>/**`, as the member's own module) with its declarations, and its plans;
+///   (`code/workloads/<seed_workload>/**`, as the member's own module) with its declarations, and its plans in effect
+///   ([`plans_in_effect`]);
 ///
 /// plus the version's default module and families when it has them (a run of several workloads' version). The manifest
 /// names only `member`'s entry, so the side is frozen with `MemberCrate { workloads: [member], .. }`. Refused (missing
@@ -461,7 +480,7 @@ pub fn write_side_root(workspace: &Path, version_dir: &Path, seed_workload: Opti
     let code = version_dir.join("code");
     let missing = |what: String| AdmissionError::missing_input(format!("seed version {}: {what}", version_dir.display()));
     let (entry, module, plans) = match (seed.workloads.is_empty(), seed_workload) {
-        (true, None) => (WorkloadModules { name: member.into(), storage_uses: seed.storage_uses.clone(), modules: vec![] }, None, PathBuf::new()),
+        (true, None) => (WorkloadModules { name: member.into(), storage_uses: seed.storage_uses.clone(), modules: vec![] }, None, vec![]),
         (true, Some(w)) => return Err(missing(format!("a version of one workload has no workload {w} (seed.workload is for versions of several workloads)"))),
         (false, None) => return Err(missing(format!("a version of several workloads ({:?}): the seed names the workload whose side it is (seed.workload)", seed.workloads.iter().map(|w| &w.name).collect::<Vec<_>>()))),
         (false, Some(w)) => {
@@ -469,7 +488,8 @@ pub fn write_side_root(workspace: &Path, version_dir: &Path, seed_workload: Opti
             let module = code.join(WORKLOADS_DIRECTORY).join(w);
             let module = module.is_dir().then_some(module);
             let modules = if module.is_some() { found.modules.clone() } else { vec![] };
-            (WorkloadModules { name: member.into(), storage_uses: found.storage_uses.clone(), modules }, module, code.join(PLANS_DIRECTORY).join(w))
+            let plans = plans_in_effect(version_dir)?.into_iter().filter_map(|(plan, file)| Some((plan.strip_prefix(w).ok()?.to_path_buf(), file))).collect();
+            (WorkloadModules { name: member.into(), storage_uses: found.storage_uses.clone(), modules }, module, plans)
         }
     };
     let parts = SideParts {
@@ -485,15 +505,17 @@ pub fn write_side_root(workspace: &Path, version_dir: &Path, seed_workload: Opti
     write_side_workspace(workspace, parts)
 }
 
-/// The manifest of an exported engine folder (`gendb engine export`), beside its `agent/`.
+/// The manifest of an exported engine folder (`gendb engine export`), beside its `engine/`.
 pub const EXPORT_MANIFEST_FILE: &str = "manifest.json";
+/// The shared engine's folder in an exported engine folder; in each workload's crate it is the module `crate::agent`.
+pub const EXPORT_ENGINE_DIRECTORY: &str = "engine";
 
 /// The root workspace of workload `member`'s side from the exported engine folder `source` (a seed `{source}`):
-/// the folder's shared engine (`agent/**`), default module (`workloads/default/**`), the families its
+/// the folder's shared engine (`engine/**`), default module (`workloads/default/**`), the families its
 /// `manifest.json` names (sources relative to the folder) and `member`'s plans (`plans/<member>/**`) when it has them.
 /// The workload's storage uses are one family use per family when the engine has families, else `plain_uses` (its plain
 /// flat storages, admitted in its library); an exported workload's own module is not carried (it opens storages of the
-/// exporting run). Refused (missing input): a folder without `agent/mod.rs` or its manifest; a workspace that already
+/// exporting run). Refused (missing input): a folder without `engine/mod.rs` or its manifest; a workspace that already
 /// has code (tool).
 pub fn write_source_root(workspace: &Path, source: &Path, member: &str, plain_uses: &[(String, ContentId)]) -> Result<Vec<String>, AdmissionError> {
     let manifest_file = source.join(EXPORT_MANIFEST_FILE);
@@ -503,12 +525,13 @@ pub fn write_source_root(workspace: &Path, source: &Path, member: &str, plain_us
     } else {
         manifest.families.iter().map(|f| StorageUseDeclaration { name: f.name.clone(), admitted: None, workspace: None, family: Some(f.name.clone()) }).collect()
     };
+    let plans_dir = source.join(PLANS_DIRECTORY).join(member);
     let parts = SideParts {
         member,
-        agent: source.join("agent"),
+        agent: source.join(EXPORT_ENGINE_DIRECTORY),
         module: None,
         default_module: source.join(WORKLOADS_DIRECTORY).join(DEFAULT_WORKLOAD),
-        plans: source.join(PLANS_DIRECTORY).join(member),
+        plans: tree_files(&plans_dir)?.into_iter().map(|plan| (plan.clone(), plans_dir.join(plan))).collect(),
         manifest: &manifest,
         families_root: source,
         entry: WorkloadModules { name: member.into(), storage_uses, modules: vec![] },
@@ -546,6 +569,76 @@ pub fn write_member_code(code: &Path, crates: &[(&str, &Path)]) -> Result<(), Ad
         if frozen.join(FROZEN_PLANS).is_dir() {
             copy_author_tree(&frozen.join(FROZEN_PLANS), &code.join(PLANS_DIRECTORY).join(workload))?;
         }
+    }
+    Ok(())
+}
+
+/// The plans in effect at the accepted version folder `version_dir` of a run of several workloads, as
+/// `(<workload>/<family>.rs, the file holding it)`, sorted: every plan of its code (`code/plans/**`), and for each family
+/// instance a workload reads admitted earlier (its seed manifest names a package for a use named after a declared family)
+/// that has none there, the plan in the code of the nearest version of its lineage ([`version_lineage`]) that reads the
+/// same package and has that plan. A package is content-addressed, its composed plan included, so that version composed
+/// the instance with this plan. An instance found with none was composed with its family's default plan.
+pub fn plans_in_effect(version_dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>, AdmissionError> {
+    let in_code = |dir: &Path, plan: &Path| dir.join("code").join(PLANS_DIRECTORY).join(plan);
+    let mut plans: BTreeMap<PathBuf, PathBuf> = tree_files(&version_dir.join("code").join(PLANS_DIRECTORY))?.into_iter().map(|plan| (plan.clone(), in_code(version_dir, &plan))).collect();
+    let Some(manifest) = version_manifest(version_dir)? else { return Ok(plans.into_iter().collect()) };
+    let lineage = version_lineage(version_dir);
+    for workload in &manifest.workloads {
+        for instance in workload.storage_uses.iter().filter(|u| manifest.families.iter().any(|f| f.name == u.name)) {
+            let Some(package) = instance.admitted else { continue };
+            let plan = Path::new(&workload.name).join(format!("{}.rs", instance.name));
+            if plans.contains_key(&plan) {
+                continue;
+            }
+            if let Some(composer) = lineage.iter().find(|dir| in_code(dir, &plan).is_file() && reads_package(dir, &workload.name, &instance.name, package)) {
+                let file = in_code(composer, &plan);
+                plans.insert(plan, file);
+            }
+        }
+    }
+    Ok(plans.into_iter().collect())
+}
+
+/// A version folder's manifest: its seed manifest (naming the packages it admitted), else its submitted manifest; `None`
+/// without either.
+fn version_manifest(version_dir: &Path) -> Result<Option<EngineManifest>, AdmissionError> {
+    let Some(file) = ["seed-manifest.json", "manifest.json"].into_iter().map(|f| version_dir.join(f)).find(|p| p.is_file()) else { return Ok(None) };
+    read_json(&file).map(Some).map_err(AdmissionError::tool)
+}
+
+/// Whether the version folder `dir` reads `package` as workload `workload`'s storage `name` (its manifest).
+fn reads_package(dir: &Path, workload: &str, name: &str, package: ContentId) -> bool {
+    let Ok(Some(manifest)) = version_manifest(dir) else { return false };
+    manifest.workloads.iter().filter(|w| w.name == workload).flat_map(|w| &w.storage_uses).any(|u| u.name == name && u.admitted == Some(package))
+}
+
+/// The version folders `version_dir` descends from within its run, nearest first, itself first: breadth first over each
+/// `node.json`'s parents, which are versions beside it.
+fn version_lineage(version_dir: &Path) -> Vec<PathBuf> {
+    let versions = version_dir.parent().unwrap_or(version_dir);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut queue = std::collections::VecDeque::from([version_dir.to_path_buf()]);
+    let mut lineage = vec![];
+    while let Some(dir) = queue.pop_front() {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let node: serde_json::Value = read_json(&dir.join(crate::engine::tree::NODE_FILE)).unwrap_or_default();
+        queue.extend(node["parents"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).map(|p| versions.join(p)));
+        lineage.push(dir);
+    }
+    lineage
+}
+
+/// Write each plan `(path, file)` of `plans` at `<to>/<path>`, its bytes unchanged; every copy is writable (a version
+/// folder keeps the frozen read-only modes; the copies are the author's or the user's).
+pub fn write_plans(plans: &[(PathBuf, PathBuf)], to: &Path) -> Result<(), AdmissionError> {
+    for (path, file) in plans {
+        let target = to.join(path);
+        fs::create_dir_all(target.parent().unwrap_or(to)).map_err(AdmissionError::tool)?;
+        let bytes = fs::read(file).map_err(|e| AdmissionError::tool(format!("{}: {e}", file.display())))?;
+        fs::write(&target, bytes).map_err(|e| AdmissionError::tool(format!("{}: {e}", target.display())))?;
     }
     Ok(())
 }
@@ -709,8 +802,9 @@ mod tests {
     }
 
     /// Family composition at freeze: each family use is composed with the workload's plan, else the
-    /// default plan; every declared family's source, the workload's plans and the default module are kept; a plan
-    /// outside `plans/<workload>/<family>.rs` and a family manifest of another name are refused.
+    /// default plan; every declared family's source, the workload's plans (also beside an instance admitted earlier) and
+    /// the default module are kept; a plan outside `plans/<workload>/<family>.rs` and a family manifest of another name
+    /// are refused.
     #[test]
     fn family_uses_are_composed_per_workload() {
         let root = crate::controller::test_support::scratch_root("members-compose");
@@ -741,11 +835,22 @@ mod tests {
         assert!(sec.join("default-module/mod.rs").is_file());
         composed.remove_scratch().unwrap();
         assert!(!sec.join("families").exists());
+        // A workload reading its instance as admitted earlier composes none and keeps its plan all the same, counted as
+        // in effect when its crate reads that instance.
+        let mut reused = members_manifest();
+        reused.workloads[1].storage_uses = vec![admitted("plainfam", 7)];
+        let reused_sources = SharedSources { manifest: &reused, manifest_dir: &workspace, workspace: &workspace, crate_dir: &crate_dir };
+        let kept = root.join("frozen-sec-reused");
+        fs::create_dir_all(&kept).unwrap();
+        assert!(compose_families(&reused_sources, &MemberCrate { workload: "sec", workloads: &names, flat_storages: &flats }, &tables, &kept).unwrap().records.is_empty());
+        assert_eq!(fs::read(kept.join("plans/plainfam.rs")).unwrap(), fs::read(crate_dir.join("plans/sec/plainfam.rs")).unwrap());
+        assert_eq!((kept_plan_lines(&kept, &["plainfam".into()]).unwrap(), kept_plan_lines(&kept, &[]).unwrap()), (3, 0));
         let any = root.join("frozen-anyschema");
         fs::create_dir_all(&any).unwrap();
         let composed = compose("anyschema", &any).unwrap();
         assert_eq!(composed.records[0].plan, PlanChoice::Default);
         assert!(!any.join("plans").exists());
+        assert_eq!(kept_plan_lines(&any, &["plainfam".into()]).unwrap(), 0, "the default plan adds no lines");
         let tpch = root.join("frozen-tpch");
         fs::create_dir_all(&tpch).unwrap();
         assert!(compose("tpch", &tpch).unwrap().uses.is_empty(), "a workload without family uses composes none");
@@ -833,7 +938,7 @@ mod tests {
     fn side_roots_from_exported_engines() {
         let root = crate::controller::test_support::scratch_root("members-source-root");
         let export = root.join("export");
-        write(&export.join("agent/mod.rs"), "pub mod workload;\n");
+        write(&export.join("engine/mod.rs"), "pub mod workload;\n");
         write(&export.join("workloads/default/mod.rs"), "// default\n");
         write(&export.join("workloads/tpch/mod.rs"), "// opens the exporting run's storages\n");
         write_family(&export.join("storages/plainfam"), "plainfam");
@@ -850,12 +955,53 @@ mod tests {
         written.check(CrateForm::Members(&MemberCrate { workload: "newschema", workloads: &only, flat_storages: &plain })).unwrap();
         // Without families: the plain flat storages.
         let bare = root.join("bare");
-        write(&bare.join("agent/mod.rs"), "// agent\n");
+        write(&bare.join("engine/mod.rs"), "// agent\n");
         write(&bare.join(EXPORT_MANIFEST_FILE), &json!(EngineManifest::example(&[])).to_string());
         write_source_root(&root.join("author2"), &bare, "newschema", &plain).unwrap();
         let written: EngineManifest = read_json(&root.join("author2").join(MANIFEST_FILE)).unwrap();
         assert_eq!(written.workloads[0].storage_uses, vec![admitted("flat_ax_owner", 1)]);
         assert!(write_source_root(&root.join("author3"), &root.join("missing"), "newschema", &plain).unwrap_err().to_string().contains("exported engine"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The plans in effect of a version (export, session seeding, side roots): its code's plans, and for an instance it
+    /// reads as admitted earlier without that plan in its code, the plan of the nearest version of its lineage that reads
+    /// the same package and has it; never a plan of another package.
+    #[test]
+    fn plans_in_effect_follow_an_admitted_instance_to_its_composition() {
+        let root = crate::controller::test_support::scratch_root("members-plans-in-effect");
+        let versions = root.join("run/engine/versions");
+        let plan = "verus! {\npub fn plan() -> Plan { Plan { sorted: vec![] } }\n}\n";
+        // v001 composed tpch's instance (package 1) with its plan and sec's (package 2) with the default plan; v002 and
+        // v003 read both again with no plan in their code; v004 composed tpch's again with the default plan (package 3).
+        let version = |id: &str, parents: &[&str], tpch: u8, with_plan: bool| {
+            let dir = versions.join(id);
+            write(&dir.join("node.json"), &json!({"id":id,"accepted":true,"parents":parents}).to_string());
+            write(&dir.join("code/agent/mod.rs"), "// agent\n");
+            write_family(&dir.join("code/families/plainfam"), "plainfam");
+            let mut seed = members_manifest().with_version_family_sources();
+            seed.workloads = vec![
+                WorkloadModules { name: "tpch".into(), storage_uses: vec![admitted("plainfam", tpch)], modules: vec![] },
+                WorkloadModules { name: "sec".into(), storage_uses: vec![admitted("plainfam", 2)], modules: vec![] },
+            ];
+            write(&dir.join("seed-manifest.json"), &json!(seed).to_string());
+            if with_plan {
+                write(&dir.join("code/plans/tpch/plainfam.rs"), plan);
+            }
+            dir
+        };
+        let v1 = version("v001", &[], 1, true);
+        version("v002", &["v001"], 1, false);
+        let v3 = version("v003", &["v002"], 1, false);
+        let v4 = version("v004", &["v003"], 3, false);
+        let composed = vec![(PathBuf::from("tpch/plainfam.rs"), v1.join("code/plans/tpch/plainfam.rs"))];
+        assert_eq!(plans_in_effect(&v1).unwrap(), composed, "its own");
+        assert_eq!(plans_in_effect(&v3).unwrap(), composed, "the composing version's, two versions up; none for sec");
+        assert!(plans_in_effect(&v4).unwrap().is_empty(), "an instance composed with the default plan has none");
+        // A side root from v003 carries the plan, under the member's name.
+        let workspace = root.join("author");
+        write_side_root(&workspace, &v3, Some("tpch"), "newschema").unwrap();
+        assert_eq!(fs::read_to_string(workspace.join("engine/plans/newschema/plainfam.rs")).unwrap(), plan);
         fs::remove_dir_all(&root).unwrap();
     }
 

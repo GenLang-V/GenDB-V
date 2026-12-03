@@ -4,10 +4,10 @@
 
 use super::declaration_module::declaration_module;
 use super::declared::DeclaredSource;
-use super::candidate::ENTRY_SUBMODULE_FILES;
+use super::candidate::entry_submodule_files;
 use super::storage_crate::StorageName;
 use super::AssemblyError;
-use crate::verus::FrameworkSource;
+use crate::verus::{FrameworkSource, ParallelRuntime};
 use gendb_frontend::ast::TableDef;
 use gendb_frontend::translator::{emit_column_schema_module, emit_constraints_module, EmitOptions};
 use gendb_registry::STORED_PARTS_SOURCE;
@@ -73,9 +73,10 @@ pub(super) fn stores_list_file(names: &[&StorageName]) -> FrameworkSource {
     file("stores.rs", text)
 }
 
-/// The fixed submodules of `crate::gendb_entry` both kinds carry: the v3 submodules and the stored-parts read handle.
-pub(super) fn shared_entry_files() -> impl Iterator<Item = FrameworkSource> {
-    ENTRY_SUBMODULE_FILES.iter().map(|(path, text)| file(*path, *text)).chain([file("gendb_entry/stored.rs", STORED_PARTS_SOURCE)])
+/// The fixed submodules of `crate::gendb_entry` every kind carries, for a crate on `runtime`: the v3 submodules (the
+/// pool's `runtime.rs` and `parallel.rs` on the pool) and the stored-parts read handle.
+pub(super) fn shared_entry_files(runtime: ParallelRuntime) -> impl Iterator<Item = FrameworkSource> {
+    entry_submodule_files(runtime).map(|(path, text)| file(path, text)).chain([file("gendb_entry/stored.rs", STORED_PARTS_SOURCE)])
 }
 
 /// A crate root: `header`, the library's crate attributes and module declarations, then `modules` (in order).

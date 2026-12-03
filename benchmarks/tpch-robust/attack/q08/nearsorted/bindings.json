@@ -1,0 +1,4 @@
+{"queries": {"Q08": [
+ {"binding_id": "brazil", "arguments": ["BRAZIL", "AMERICA", "ECONOMY ANODIZED STEEL"]},
+ {"binding_id": "germany", "arguments": ["GERMANY", "EUROPE", "PROMO BRUSHED COPPER"]},
+ {"binding_id": "china", "arguments": ["CHINA", "ASIA", "SMALL PLATED TIN"]}]}}

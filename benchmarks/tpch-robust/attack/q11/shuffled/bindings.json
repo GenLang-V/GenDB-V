@@ -1,0 +1,5 @@
+{"queries": {"Q11": [
+  {"binding_id": "big", "arguments": ["GERMANY", "0.0000010000"]},
+  {"binding_id": "mid", "arguments": ["PERU", "0.0001000000"]},
+  {"binding_id": "tiny-all", "arguments": ["VIETNAM", "0.0000000000"]}
+]}}

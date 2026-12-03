@@ -116,7 +116,7 @@ class ExistsSelectList(unittest.TestCase):
 
 
 class CharComparisons(unittest.TestCase):
-    """VERUS_SQL review M1 (PostgreSQL 18 evidence
+    """char(n) against varchar and text comparisons (PostgreSQL 18 evidence
     ``target/pg-evidence/verus-sql-review/pg/evidence/verus_sql_review_probe.reference.json`` on s = {('a', 'a ')}: ``c = v`` 1,
     ``c IN ('z', 'a '::text)`` 1, control ``c = 'a '::text`` 0)."""
 

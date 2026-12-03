@@ -22,7 +22,7 @@
 //!   every kept workload's score beside the goal's, and `FINDINGS.md` every kept workload's measured effect; a run
 //!   without workloads writes both views as before. A run of several workloads (`engine.workloads`) keeps the same
 //!   records with the roles `counted`, `check` and `kept` (a check workload's record has no score: it is never timed);
-//!   `TREE.md` then shows the combined score (the sums over the counted workloads, `engine::score::CombinedScore`) and
+//!   `TREE.md` then shows the combined score (the sums over the counted workloads, `evaluation::score::CombinedScore`) and
 //!   every other workload's score or check, and `FINDINGS.md` each workload's effect, check and refusal and the combined
 //!   decision.
 //!
@@ -31,7 +31,7 @@
 //! newest main-line change names. A merge is due for a branch whose head is neither the main-line head nor one of its
 //! ancestors ([`VersionTree::merge_due`]).
 
-use super::score::Score;
+use crate::evaluation::score::Score;
 use crate::controller::records::{self, RecordError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -101,7 +101,7 @@ const COUNTED: &str = "counted";
 /// The role of a check workload there.
 const CHECK: &str = "check";
 
-/// A score as a node records it: at one scale, the score `(F, G)` (`engine::score`), out of how many
+/// A score as a node records it: at one scale, the score `(F, G)` (`evaluation::score`), out of how many
 /// cells, and the timing record it was read from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordedScore {
@@ -116,7 +116,7 @@ pub struct RecordedScore {
 
 impl RecordedScore {
     /// The recorded form of a score at `scale` read from `record`.
-    pub fn of(scale: &str, scored: &super::score::ScaleScore, record: &Path) -> Self {
+    pub fn of(scale: &str, scored: &crate::evaluation::score::ScaleScore, record: &Path) -> Self {
         Self { scale: scale.to_string(), score: scored.score, cells: scored.cells_total, beats_both: scored.beats_both, record: record.to_path_buf() }
     }
 }
@@ -476,16 +476,16 @@ impl VersionTree {
         self.workload_scores.values().any(|w| w.role == COUNTED || w.role == CHECK)
     }
 
-    /// The combined score of `version` in a run of several workloads (`engine::score::CombinedScore`): the sums over its
+    /// The combined score of `version` in a run of several workloads (`evaluation::score::CombinedScore`): the sums over its
     /// counted workloads' recorded scores, the primary first; `None` when it has no counted workload with a score.
-    pub fn combined_score(&self, version: &str) -> Option<super::score::CombinedScore> {
+    pub fn combined_score(&self, version: &str) -> Option<crate::evaluation::score::CombinedScore> {
         let mut counted: Vec<(&str, Score, usize, bool)> = self.workload_scores.iter().filter(|((v, _), w)| v == version && w.role == COUNTED)
             .filter_map(|((_, name), w)| w.score.as_ref().map(|s| (name.as_str(), s.score, s.cells, w.primary))).collect();
         if counted.is_empty() {
             return None;
         }
         counted.sort_by_key(|(_, _, _, primary)| !primary);
-        super::score::CombinedScore::of(&counted.iter().map(|(n, s, c, _)| (*n, *s, *c)).collect::<Vec<_>>()).ok()
+        crate::evaluation::score::CombinedScore::of(&counted.iter().map(|(n, s, c, _)| (*n, *s, *c)).collect::<Vec<_>>()).ok()
     }
 
     /// The score of `version` at `scale`: its own when it was judged there, else a later one.
@@ -638,7 +638,7 @@ mod tests {
     use super::*;
 
     pub(crate) fn score(scale: &str, finished: usize, g: u64) -> RecordedScore {
-        let score = Score { finished, normalized_time: super::super::score::NormalizedTime::from_billionths(g * 1_000_000_000) };
+        let score = Score { finished, normalized_time: crate::evaluation::score::NormalizedTime::from_billionths(g * 1_000_000_000) };
         RecordedScore { scale: scale.into(), score, cells: 6, beats_both: false, record: PathBuf::from("/r") }
     }
 

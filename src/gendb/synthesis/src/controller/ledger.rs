@@ -20,6 +20,7 @@
 
 use super::limits::{Limits, Money, MoneyError, count_guard, request_without_retired_turn_cap};
 use super::records::{self, RecordError};
+use super::run::StopReason;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -297,6 +298,15 @@ pub fn framework_failure(evaluation: &Value) -> bool {
     }
 }
 
+/// A qualification result that failed in the framework rather than on the candidate: not qualified, with a
+/// `tool_failure` error (an admission error's text begins with its class), other than a query child reaching the
+/// framework's time bound, the same rule as for an evaluation ([`framework_failure`]). It judged nothing about the
+/// candidate, so it is never the candidate's qualification and no other candidate is qualified in its place
+/// (`run::qualify_recorded`).
+pub fn qualification_framework_failure(result: &Value) -> bool {
+    result["qualified"] != true && result["error"].as_str().is_some_and(|error| error.starts_with("tool_failure:") && !error.contains(CHILD_TIMEOUT_TEXT))
+}
+
 /// Mark `second` (the re-evaluation of a frozen candidate whose first evaluation `first` failed in the framework) as the
 /// candidate's own failure when both are `rust_verify` failures of its crate check: the checker failed twice on the
 /// same code, so the evidence points at the code, not at a transient framework fault. Other repeated framework
@@ -464,6 +474,15 @@ pub struct LedgerState {
     /// is never a counted submission. Absent for every other session (whose ledger keeps its form).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incumbent: Option<Trial>,
+    /// The stop of a close that is due: recorded when a framework failure of qualification stopped the close, or when a
+    /// closure an earlier controller made by qualifying past one was reopened (`qualification_recoveries`). A resumed
+    /// controller closes with it and calls no author. Cleared when the session closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing: Option<StopReason>,
+    /// Closures reopened because an earlier controller qualified past a framework failure of qualification
+    /// (`run::qualified_past_framework_failure`): each with the prior closure and the qualification records set aside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub qualification_recoveries: Vec<Value>,
     /// The final summary once the run closed with complete accounting.
     pub closed: Option<Value>,
 }
@@ -679,6 +698,8 @@ impl Ledger {
                 preparation_context_revisions: vec![],
                 trials: vec![],
                 incumbent: None,
+                closing: None,
+                qualification_recoveries: vec![],
                 closed: None,
             };
             let ledger = Self { state, root: root.to_path_buf(), _lock: lock };

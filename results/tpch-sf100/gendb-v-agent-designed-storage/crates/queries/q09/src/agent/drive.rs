@@ -523,6 +523,7 @@ fn make_env(c: Cols, d: Divs, bits: Vec<u64>, ntab: Vec<u64>, n_small: bool, p_d
 }
 
 /// The whole query after reading the columns.
+#[verifier::rlimit(30)]
 pub fn run(c: Cols, params: &Params, workers: usize, dispatch: &mut Dispatch, Ghost(m): Ghost<M>) -> (r: Result<Answer, QueryError>)
     requires cols_ok(c, m), model_ok(m), ofacts_ok(m), pdir_ok(m), psig_ok(c.p_sig@, m), param_domain(params@), 1 <= workers <= MAX_WORKERS,
     ensures forall|db: Database| #[trigger] bound_ok(db, m, params@) ==> outcome_ok(db, query_spec_at(params@), r),

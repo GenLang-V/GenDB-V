@@ -8,17 +8,23 @@
 //! their submissions (`check_storage`, `resolve_storages`, `register`), so a tool run and an official evaluation of
 //! unchanged sources never build a storage twice.
 
+use super::builds::BuildCaches;
 use super::{AuthorRole, LocalJobArguments, LocalToolContext, ToolAction, ToolStatement, TrialVerification, CONTEXT_FORMAT};
 use crate::controller::author::{CandidateSubmission, resolve_candidate_manifest};
 use crate::controller::records::write_new_json;
-use crate::controller::session::LocalSessionEndpoint;
+use crate::controller::records::now_unix_ms;
+use crate::controller::session::{JobStart, JobTicket, LocalSessionEndpoint, PhaseEnd};
+use crate::generalization::case_set::CaseNames;
 use crate::prompts::brief;
 use crate::query::QuerySession;
+use crate::query::PreparedCase;
 use crate::query::candidate::{self, FrozenCandidate, QueryFreeze, StorageSource, crate_version};
 use crate::query::compile::{self, declared_items};
-use crate::query::evaluation::{ResolvedStorage, TrialKind};
-use crate::query::host_locks::HostLocks;
+use crate::query::evaluation::{AbVersion, ResolvedStorage, TrialKind};
+use crate::query::host_locks::{self, HostLocks};
+use crate::query::{job_status, time_ledger};
 use crate::query::assets::TrialAssets;
+use crate::storage::asset_home::AssetHome;
 use crate::storage::asset_release::AssetUpkeep;
 use crate::storage::build::{CheckedStorage, StorageBuildContext, build_library_asset, check_storage, ensure_source_assets, refresh_storage_asset};
 use crate::storage::capture::SharedCapture;
@@ -49,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Where a session works and what it may use.
 pub struct BenchConfig {
@@ -60,7 +66,8 @@ pub struct BenchConfig {
     /// The user's hard limit on the serving bytes of all usable admitted storages together (request
     /// `data_allowance.live_bytes`; `storage::budget`); `None`: no limit.
     pub live_bytes_allowance: Option<u64>,
-    /// The user's stored-data policy: required declarations, the kind recorded at registration, usable admitted storages.
+    /// The user's stored-data policy: required declarations, the kind recorded at registration, usable admitted
+    /// storages.
     pub storage_policy: StoredDataPolicy,
     /// The general engine line's upkeep of storage assets on the shared host (`storage::asset_release`): every asset
     /// build leaves the shared-host floor free (diagnostic builds reclaim the session's disposable trials first, as
@@ -77,15 +84,13 @@ pub struct Workbench {
     endpoint: Option<LocalSessionEndpoint>,
     workspace: Option<PathBuf>,
     storages: BTreeMap<Vec<u8>, CheckedStorage>,
-    /// Compiled query libraries by (build mode, source key).
-    query_builds: BTreeMap<(TrialVerification, Vec<u8>), (PathBuf, Value)>,
-    /// Whole-crate verifications that passed, by source key (a verify of identical content is not run again).
-    verified_queries: BTreeMap<Vec<u8>, Value>,
+    /// The session's Verus runs of query crates and their results, shared with its detached jobs (`super::builds`).
+    builds: BuildCaches,
     /// Tiny-case runs that passed, by (build mode, query source key, storage assets): identical code over identical
     /// assets is not tested again.
     /// Tiny cases passed per (verification, crate source key, storage assets, worker count of the trial: `None` = every
     /// configured count).
-    tiny_cases_passed: BTreeSet<(TrialVerification, Vec<u8>, Vec<ContentId>, Option<usize>)>,
+    tiny_cases_passed: Arc<std::sync::Mutex<BTreeSet<(TrialVerification, Vec<u8>, Vec<ContentId>, Option<usize>)>>>,
     /// The session's trial assets (opened with the workspace).
     trials: Option<TrialAssets>,
     /// The session's unverified diagnostic storage builds (opened with the workspace).
@@ -95,6 +100,34 @@ pub struct Workbench {
     role: Option<AuthorRole>,
     /// Stale admitted storages re-verified in this session: old package -> its current version.
     reverified: BTreeMap<ContentId, ContentId>,
+    /// The case tools the session offers (a run with cases, `generalization::StepRole`): its role answers them.
+    cases: Option<OfferedCases>,
+    /// Where the assets this bench builds are counted: the library's storage budget, or while it views a case's
+    /// capture the cases' disk ([`Workbench::at_case`]).
+    asset_home: AssetHome,
+}
+
+/// The case tools a session offers ([`Workbench::offer_cases`]).
+#[derive(Clone, Debug)]
+pub struct OfferedCases {
+    /// How the session names the run's cases (every result's case name).
+    pub names: CaseNames,
+    /// The session hands in a report (the step): `check` and `compile` read its form (`generalization::report::form`).
+    pub reports: bool,
+    /// The step's call limit in seconds (`cases.call_limit_seconds`) in a step session: every call of a local `trial` or
+    /// `profile` is stopped there by the child's watchdog, the warm call too, as the step's own timings stop it (else a
+    /// trial call could run up to the child bound, holding the host's timing slot).
+    pub call_limit_seconds: Option<u64>,
+}
+
+/// A local job's failure as the author reads it: a child ended by a signal from outside the job (an operator, the run's
+/// stop or the host: `generalization::measurements::outside_stop`) is named as that, before the record's own text, which
+/// otherwise reads as the code's own unwind or abort. Any other failure unchanged.
+pub fn name_outside_stop(error: AdmissionError) -> AdmissionError {
+    match crate::generalization::measurements::outside_stop(&error.to_string()) {
+        Some(signal) => AdmissionError::new(error.class, format!("stopped from outside the job by {signal} (an operator, the run's stop or the host), not by the code; the child's record: {error}")),
+        None => error,
+    }
 }
 
 /// What a refreshed budget and catalog mean (CURRENT FACTS, Storage and the `catalog` tool).
@@ -107,11 +140,141 @@ pub const UNVERIFIED_LABEL: &str = "verification_not_run";
 const UNVERIFIED_NOTE: &str = "diagnostic_unverified: this library was compiled with rust_verify --no-verify, so no proof obligation of the query crate was checked; the run and comparison are real, but the result is never a submission, proof, official measurement or early-stop input. A submission of the same code is verified whole and tested from scratch";
 
 
+/// The long part of a job that touches no state of the bench and may run on a thread of its own: the job's result, or
+/// its refusal (`controller::session::JobStart`).
+pub type LongPart = Box<dyn FnOnce() -> Result<Value, AdmissionError> + Send>;
+
+/// The long part of a job that then hands the job back to the owner thread (`controller::session::JobStart::Phased`):
+/// what its next part needs ([`Workbench::resume_job`]), or the job's refusal.
+pub type HandBackPart = Box<dyn FnOnce() -> Result<Box<dyn std::any::Any + Send>, AdmissionError> + Send>;
+
+/// A job's work split at its long part ([`Workbench::start_job`]).
+pub enum JobPart {
+    /// Done here: the job's result.
+    Done(Value),
+    /// Its long part, still to run.
+    Long(LongPart),
+    /// Its long part, still to run, after which the job goes on on the owner thread ([`Workbench::resume_job`]).
+    ThenOwner(HandBackPart),
+}
+
+/// A job handed back to the owner thread by its long part (`controller::session::PhaseEnd::Resume`): its record's
+/// recorder, its time line so far, and what the long part made for the next part.
+struct HandedBackJob {
+    recorder: JobRecorder,
+    ledger: time_ledger::TimeLedger,
+    made: Box<dyn std::any::Any + Send>,
+}
+
+/// One local job begun ([`Workbench::begin_job`]): its directory and request written, its clock started, and what its
+/// record needs as values, so that a job whose long part runs on a thread of its own ends there.
+pub struct JobRecorder {
+    action: ToolAction,
+    arguments: LocalJobArguments,
+    workspace: PathBuf,
+    job: PathBuf,
+    job_id: u64,
+    started: Instant,
+    /// From its call's arrival to its start (the session's jobs before it).
+    queued: Duration,
+    /// Its `case` argument as the session names it.
+    case: Option<String>,
+    /// How the session names its cases, when the job reads the author's report (`check`, `compile` in the step).
+    report_names: Option<CaseNames>,
+    unverified: bool,
+}
+
+impl JobRecorder {
+    /// The job's record (`result.json`) and answer from its `outcome` and where its time went (`ledger`, counted on the
+    /// threads that did its parts).
+    pub fn finish(self, outcome: Result<Value, AdmissionError>, ledger: &time_ledger::TimeLedger) -> Result<Value, AdmissionError> {
+        let JobRecorder { action, arguments, workspace, job, job_id, started, queued, case, report_names, unverified } = self;
+        let elapsed = started.elapsed();
+        let times = ledger.view(queued, elapsed);
+        let frozen_record = ["frozen/candidate.json", "frozen/storage.json"].iter().map(|r| job.join(r)).find(|p| p.is_file());
+        // The author's report's form, read by `check` and `compile` in the step (a fault is found before a submission).
+        let outcome = outcome.map(|mut result| {
+            if let Some(names) = &report_names {
+                let code = arguments.candidate.as_ref().or(arguments.storage.as_ref()).and_then(|m| crate::generalization::report::AuthorCode::of_manifest(&workspace, m));
+                result["report"] = crate::generalization::report::form(&workspace, names.known().ok().as_ref(), code.as_ref());
+            }
+            result
+        });
+        // The job's answer (`tools::summary`): the whole MCP answer of its tool call.
+        let text = super::summary::JobText { action, arguments: &arguments, case, job_dir: &job, result_file: &job.join("result.json") };
+        let summary = match &outcome {
+            Ok(result) => super::summary::completed(&text, result),
+            Err(error) => super::summary::refused(&text, error),
+        };
+        let summary = super::summary::with_times(summary, &times);
+        let mut record = match outcome {
+            Ok(result) => json!({"format_version":1,"job_id":job_id,"action":action.name(),"status":"completed","stage":action.name(),
+                "elapsed_ns":elapsed.as_nanos(),"result":result,"error":Value::Null,"result_record":job.join("result.json"),
+                "diagnostic_only":true,"official_measurement":false,
+                "paths":{"request":job.join("request.json"),"result":job.join("result.json"),"frozen":frozen_record}}),
+            Err(error) => {
+                let verus_record = job.join("verus/run.json");
+                json!({"format_version":1,"job_id":job_id,"action":action.name(),"status":"refused","failure_class":error.class,"stage":action.name(),
+                    "elapsed_ns":elapsed.as_nanos(),"result":Value::Null,"error":error.to_string(),"result_record":job.join("result.json"),
+                    "diagnostic_only":true,"official_measurement":false,
+                    "paths":{"request":job.join("request.json"),"result":job.join("result.json"),"frozen":frozen_record,
+                        "verus_record":verus_record.is_file().then_some(verus_record)}})
+            }
+        };
+        record["summary_text"] = json!(summary);
+        record["times"] = times;
+        if unverified {
+            // Labelled whatever the outcome, including a refusal before any timing.
+            record["verification"] = json!(UNVERIFIED_LABEL);
+            record["diagnostic_unverified"] = json!(true);
+        }
+        write_new_json(&job.join("result.json"), &record).map_err(AdmissionError::tool)?;
+        Ok(record)
+    }
+}
+
+/// How a job goes on after a part on the owner thread ([`Workbench::start_job`], [`Workbench::resume_job`]): its long part
+/// on a thread of its own that ends the job there (its record and answer), or hands it back to the owner thread; or the
+/// job ends here. `ledger`: its time line so far.
+fn started_part(recorder: JobRecorder, ledger: time_ledger::TimeLedger, part: Result<JobPart, AdmissionError>) -> JobStart {
+    let job_dir = recorder.job.clone();
+    match part {
+        Ok(JobPart::Long(part)) => JobStart::Detached(Box::new(move || {
+            let (outcome, more) = job_status::attach(&job_dir, || time_ledger::measure(part));
+            let mut ledger = ledger;
+            ledger.absorb(&more);
+            recorder.finish(outcome, &ledger).map_err(|e| e.to_string())
+        })),
+        Ok(JobPart::ThenOwner(part)) => JobStart::Phased(Box::new(move || {
+            let (outcome, more) = job_status::attach(&job_dir, || time_ledger::measure(part));
+            let mut ledger = ledger;
+            ledger.absorb(&more);
+            match outcome {
+                Ok(made) => PhaseEnd::Resume(Box::new(HandedBackJob { recorder, ledger, made })),
+                Err(error) => PhaseEnd::Answer(recorder.finish(Err(error), &ledger).map_err(|e| e.to_string())),
+            }
+        })),
+        Ok(JobPart::Done(result)) => JobStart::Done(recorder.finish(Ok(result), &ledger).map_err(|e| e.to_string())),
+        Err(error) => JobStart::Done(recorder.finish(Err(error), &ledger).map_err(|e| e.to_string())),
+    }
+}
+
+/// The `against` version of an A/B trial, frozen and with its storages resolved ([`Workbench::against_version`]).
+struct AgainstVersion {
+    frozen: FrozenQuery,
+    /// Its manifest, as a workspace path.
+    relative: PathBuf,
+    storages: Vec<ResolvedStorage>,
+}
+
 /// A frozen query candidate with its statement.
+#[derive(Clone)]
 pub struct FrozenQuery {
     pub statement: usize,
     pub candidate: FrozenCandidate,
     pub frozen_dir: PathBuf,
+    /// Its manifest as the author named it (a frozen version's: the default name), for refusals.
+    pub manifest: String,
 }
 
 /// The storage uses of a frozen crate, checked and not yet registered ([`Workbench::check_workspace_uses`]).
@@ -136,7 +299,14 @@ impl CheckedUses {
 
 impl Workbench {
     pub fn new(config: BenchConfig, capture: SharedCapture, statements: Vec<Arc<QuerySession>>) -> Self {
-        Self { config, capture, statements, endpoint: None, workspace: None, storages: BTreeMap::new(), query_builds: BTreeMap::new(), verified_queries: BTreeMap::new(), tiny_cases_passed: BTreeSet::new(), trials: None, diagnostics: None, role: None, reverified: BTreeMap::new() }
+        Self { config, capture, statements, endpoint: None, workspace: None, storages: BTreeMap::new(), builds: BuildCaches::default(), tiny_cases_passed: Default::default(), trials: None, diagnostics: None, role: None, reverified: BTreeMap::new(), cases: None, asset_home: AssetHome::Library }
+    }
+
+    /// The session offers the case tools: its tool context lists them and its role answers them (`generalization::StepRole`);
+    /// its results name the cases as `names` does, and with `reports` (the step) `check` and `compile` read the form of
+    /// the author's report; `call_limit_seconds` (the step's) bounds every call of a local trial or profile.
+    pub fn offer_cases(&mut self, names: CaseNames, reports: bool, call_limit_seconds: Option<u64>) {
+        self.cases = Some(OfferedCases { names, reports, call_limit_seconds });
     }
 
     pub fn attach(&mut self, endpoint: &LocalSessionEndpoint) {
@@ -165,6 +335,16 @@ impl Workbench {
         let outcome = work(self);
         self.capture = own_capture;
         self.statements = own_statements;
+        outcome
+    }
+
+    /// [`Workbench::at_capture`] at a case of robust code synthesis (`case`: its capture and this session's statements
+    /// over it): every asset built there is counted in the case's asset home (the cases' disk limit, not the storage
+    /// budget; `storage::asset_home`), then the bench's own home is restored.
+    pub fn at_case<T>(&mut self, case: &PreparedCase, work: impl FnOnce(&mut Self) -> T) -> T {
+        let own_home = std::mem::replace(&mut self.asset_home, case.home.clone());
+        let outcome = self.at_capture(case.capture.clone(), case.statements.clone(), work);
+        self.asset_home = own_home;
         outcome
     }
 
@@ -198,6 +378,12 @@ impl Workbench {
         &self.statements[0].statement().instance.doc.tables
     }
 
+    /// Serve `role` without an author session (the engine line's framework work), so the storages built here follow that
+    /// role's rules, as in its sessions.
+    pub fn serve_role(&mut self, role: AuthorRole) {
+        self.role = Some(role);
+    }
+
     /// `local-tool.json` of this session.
     pub fn tool_context(&mut self, role: AuthorRole, author_contract: PathBuf) -> Result<LocalToolContext, AdmissionError> {
         self.role = Some(role);
@@ -219,6 +405,7 @@ impl Workbench {
             fixed_flat: self.config.storage_policy.is_fixed_flat(),
             engine_bindings: vec![],
             workloads: vec![],
+            cases: self.cases.is_some(),
         })
     }
 
@@ -236,7 +423,7 @@ impl Workbench {
 
     /// [`Workbench::check_storage`]; `reverification`: the re-verification of an admitted storage (its sources are its
     /// own, so a query session may re-verify a storage built from source columns; it has the re-verified package's
-    /// policy standing, so the current declaration rules and the one-copy check do not apply to it).
+    /// policy standing, so the current declaration rules and the single-copy check do not apply to it).
     fn check_storage_as(&mut self, frozen: &FrozenStorage, frozen_dir: &Path, out: &Path, keep: &BTreeSet<ContentId>, reverification: bool) -> Result<(CheckedStorage, bool), AdmissionError> {
         if !reverification {
             self.check_policy_before_build(&[frozen])?;
@@ -250,11 +437,13 @@ impl Workbench {
             runner: &self.statements[0].runner,
             capture: &self.capture,
             statements: &self.statements,
+            tables: &self.statements[0].statement().instance.doc.tables,
             build_workers,
             trials: self.trials.as_mut().ok_or_else(|| AdmissionError::missing_input("the author workspace is not prepared"))?,
             keep,
             policy: &self.config.storage_policy,
-            allowance: self.config.live_bytes_allowance,
+            allowance: self.asset_home.allowance(self.config.live_bytes_allowance),
+            home: &self.asset_home,
             asset_upkeep: self.config.asset_upkeep,
         };
         if let Some(mut checked) = self.storages.get(&key).cloned() {
@@ -576,6 +765,7 @@ impl Workbench {
             build_workers,
             asset_upkeep: self.config.asset_upkeep,
             reclaim: &mut reclaim,
+            home: &self.asset_home,
         };
         self.diagnostics.as_mut().ok_or_else(|| AdmissionError::missing_input("the author workspace is not prepared"))?.build(&mut context, frozen, frozen_dir, out)
     }
@@ -589,11 +779,13 @@ impl Workbench {
             runner: &self.statements[0].runner,
             capture: &self.capture,
             statements: &self.statements,
+            tables: &self.statements[0].statement().instance.doc.tables,
             build_workers,
             trials: self.trials.as_mut().ok_or_else(|| AdmissionError::missing_input("the author workspace is not prepared"))?,
             keep,
             policy: &self.config.storage_policy,
-            allowance: self.config.live_bytes_allowance,
+            allowance: self.asset_home.allowance(self.config.live_bytes_allowance),
+            home: &self.asset_home,
             asset_upkeep: self.config.asset_upkeep,
         })
     }
@@ -804,7 +996,7 @@ impl Workbench {
         let store = self.store()?;
         let (record, _) = catalog::admitted_storage(&store, package)?;
         let fresh = content_matches(self.schema(), &record).map_err(AdmissionError::refusal)?;
-        let ClosureState::Stale(reason) = closure_state(self.schema(), &record, &fresh)? else { return Ok((package, None)) };
+        let ClosureState::Stale(reason) = closure_state(&store, self.schema(), &record, &fresh)? else { return Ok((package, None)) };
         if self.config.storage_policy.is_fixed_flat() {
             // A flat storage is prepared once, with its asset; re-verifying it here would rebuild that asset by its builder.
             return Err(AdmissionError::refusal(format!(
@@ -848,46 +1040,118 @@ impl Workbench {
         let session = self.statements.get(statement).ok_or_else(|| AdmissionError::missing_input(format!("statement {statement} is not a workload statement")))?;
         let context = QueryFreeze { workspace: self.workspace()?, session, library: &self.config.library, substitutes: &substitutes, policy: &self.config.storage_policy };
         let frozen = candidate::freeze(&context, frozen_dir, submission)?;
-        Ok((FrozenQuery { statement, candidate: frozen.candidate.clone(), frozen_dir: frozen_dir.to_path_buf() }, frozen))
+        Ok((FrozenQuery { statement, candidate: frozen.candidate.clone(), frozen_dir: frozen_dir.to_path_buf(), manifest: submission.candidate_manifest.display().to_string() }, frozen))
     }
 
     /// The whole-crate verify-and-compile run of a frozen query crate, reused for equal sources unless `fresh`:
-    /// `(library, build record, reused)`.
+    /// `(library, build record, reused)` (`super::builds`).
     pub fn compile_query(&mut self, frozen: &FrozenQuery, out: &Path, fresh: bool) -> Result<(PathBuf, Value, bool), AdmissionError> {
-        let krate = frozen.candidate.crate_in(&frozen.frozen_dir);
-        let key = (TrialVerification::WholeCrate, frozen.candidate.source_key(&krate)?);
-        if !fresh && let Some((library, record)) = self.query_builds.get(&key) {
-            return Ok((library.clone(), record.clone(), true));
-        }
-        let (run, library) = compile::compile(&self.config.locks, &krate, CrateKind::Query, &frozen.candidate.compiler, out)?;
-        let items = declared_items(&frozen.candidate.agent_modules(), &krate, CrateKind::Query, run["stdout"].as_str().unwrap_or_default())?;
-        let record = json!({"verification":run["verification"],"wall_ns":run["wall_ns"],"argv":run["argv"],"library":library,"items":items,"record":out.join("run.json"),
-            "outcome":run["outcome"],"detail":run["detail"]});
-        self.query_builds.insert(key, (library.clone(), record.clone()));
-        Ok((library, record, false))
+        self.builds.compile(&self.config.locks, frozen, out, fresh)
     }
 
-    /// The unverified diagnostic build (`rust_verify --no-verify`) of a frozen query crate, reused for equal sources
-    /// within this mode only: `(library, build record, reused)`. No declared-item check (items are what verification
-    /// reports); the record says `verification_not_run`.
-    fn compile_query_unverified(&mut self, frozen: &FrozenQuery, out: &Path) -> Result<(PathBuf, Value, bool), AdmissionError> {
-        let krate = frozen.candidate.crate_in(&frozen.frozen_dir);
-        let key = (TrialVerification::NotRun, frozen.candidate.source_key(&krate)?);
-        if let Some((library, record)) = self.query_builds.get(&key) {
-            return Ok((library.clone(), record.clone(), true));
-        }
-        let (run, library) = compile::compile_unverified(&self.config.locks, &krate, CrateKind::Query, &frozen.candidate.compiler, out)?;
-        let record = json!({"verification":UNVERIFIED_LABEL,"verus_summary":run["verification"],"wall_ns":run["wall_ns"],"argv":run["argv"],"library":library,
-            "record":out.join("run.json"),"outcome":run["outcome"],"detail":run["detail"]});
-        self.query_builds.insert(key, (library.clone(), record.clone()));
-        Ok((library, record, false))
+    /// The `against` version of an A/B trial (`QuerySession::ab_trial`): its manifest frozen into `<job>/frozen-against`
+    /// and its storages resolved where this version's are (the given data or the held case `at`); its build runs in the
+    /// trial's long part ([`Workbench::trial_part`]).
+    fn against_version(&mut self, workspace: &Path, job: &Path, statement: usize, against: &Path, at: Option<&PreparedCase>, verification: TrialVerification) -> Result<AgainstVersion, AdmissionError> {
+        let (_, relative) = resolve_candidate_manifest(workspace, against).map_err(AdmissionError::missing_input)?;
+        let submission = CandidateSubmission { candidate_manifest: relative.clone(), rationale: "local job (A/B)".into(), data_access_analysis: "diagnostic snapshot".into() };
+        let (frozen, _) = self.freeze_query(statement, &job.join("frozen-against"), &submission)?;
+        let storages = match at {
+            None => self.resolve_storages_as(&frozen, &job.join("against"), verification)?,
+            Some(case) => self.at_case(case, |bench| bench.resolve_storages_as(&frozen, &job.join("against"), verification))?,
+        };
+        Ok(AgainstVersion { frozen, relative, storages })
+    }
+
+    /// The long part of a trial or profile (`action`) of the frozen query `frozen` over `storages` with `session` (the
+    /// given data's or a held case's statement): it touches no state of the bench but the session's shared builds and
+    /// passed tiny cases, so it may run on a thread of its own. Its build in the job's mode (`super::builds`), then the
+    /// timing (`QuerySession::trial`: each cell in its own child, in one timing window, a cell lease per cell), or, with
+    /// `against`, that version's build and both raced cell by cell in one timing window (`QuerySession::ab_trial`, each
+    /// call bounded by the job's `timeout_seconds`, default the child bound). In a step session every call of both is
+    /// stopped at the step's call limit (`OfferedCases::call_limit_seconds`; the author's `timeout_seconds` may only lower
+    /// it): a stopped cell reads `unfinished` and the job goes on with its other cells. A child ended by a signal from
+    /// outside the job is named as such ([`name_outside_stop`]).
+    #[allow(clippy::too_many_arguments)]
+    fn trial_part(&self, frozen: FrozenQuery, artifacts: Value, storages: Vec<ResolvedStorage>, session: Arc<QuerySession>, against: Option<AgainstVersion>, action: ToolAction,
+        arguments: &LocalJobArguments, job: &Path) -> LongPart {
+        let (builds, locks, tiny_cases_passed, arguments, job) = (self.builds.clone(), self.config.locks.clone(), self.tiny_cases_passed.clone(), arguments.clone(), job.to_path_buf());
+        let call_limit = self.cases.as_ref().and_then(|c| c.call_limit_seconds);
+        Box::new(move || {
+            let verification = arguments.verification();
+            let source_key = frozen.candidate.source_key(&frozen.candidate.crate_in(&frozen.frozen_dir))?;
+            // The builds (both versions' of an A/B trial) pass the long-work gate once, before the timing window.
+            let (built, other_built) = host_locks::one_gate(|| -> Result<_, AdmissionError> {
+                let built = builds.build(&locks, &frozen, verification, &job.join("verus"), &job.join("verus-source-check"))?;
+                let other_built = match &against {
+                    Some(other) => Some(builds.build(&locks, &other.frozen, verification, &job.join("verus-against"), &job.join("verus-source-check-against"))?),
+                    None => None,
+                };
+                Ok((built, other_built))
+            })?;
+            let (library, build, reused) = built;
+            let mut result = match against {
+                Some(other) => {
+                    let other_key = other.frozen.candidate.source_key(&other.frozen.candidate.crate_in(&other.frozen.frozen_dir))?;
+                    let (other_library, other_build, _) = other_built.expect("built with its version above");
+                    // In a step session every call stops at the step's call limit (the author's timeout may only lower it).
+                    let bound = arguments.timeout_seconds.unwrap_or(gendb_verification::admission::execution::CHILD_TIMEOUT_SECONDS);
+                    let limit = call_limit.map_or(bound, |limit| bound.min(limit));
+                    let mut ab = session.ab_trial(&job, AbVersion { name: "this", library: &library, storages }, AbVersion { name: "against", library: &other_library, storages: other.storages },
+                        arguments.workers, arguments.hot_calls, arguments.arguments.as_deref(), limit, &locks)?;
+                    ab["against"] = json!({"candidate":other.relative,"crate_version":crate_version(&other_key),"build":other_build});
+                    json!({"status":"allowed","ab":ab})
+                }
+                None => {
+                    let kind = if action == ToolAction::Trial { TrialKind::Trial } else { TrialKind::Profile };
+                    let tiny_key = (verification, source_key.clone(), storages.iter().map(|s| s.asset).collect::<Vec<_>>(), arguments.workers);
+                    let passed = {
+                        let passed = tiny_cases_passed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        passed.contains(&tiny_key) || passed.contains(&(tiny_key.0, tiny_key.1.clone(), tiny_key.2.clone(), None))
+                    };
+                    let result = session
+                        .trial(&job, &library, &storages, kind, arguments.workers, arguments.hot_calls, arguments.timeout_seconds, call_limit, arguments.arguments.as_deref(), passed, &locks)
+                        .map_err(name_outside_stop)?;
+                    // Only tiny cases that actually ran and passed are remembered (never a `not_run` record of the validation policy).
+                    if result.pointer("/boundary/status") == Some(&json!("allowed")) {
+                        tiny_cases_passed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(tiny_key);
+                    }
+                    result
+                }
+            };
+            result["crate_version"] = json!(crate_version(&source_key));
+            if verification == TrialVerification::NotRun {
+                result["status"] = json!("diagnostic_unverified");
+                result["verification"] = json!(UNVERIFIED_LABEL);
+                result["note"] = json!(UNVERIFIED_NOTE);
+            }
+            result["build"] = json!({"reused":reused,"record":build});
+            result["artifacts"] = artifacts;
+            Ok(result)
+        })
     }
 
     // ------------------------------------------------------------------------------------------------ local jobs
 
     /// One local job of a session of `role`; `Err` refuses the request itself (the job directory may not exist). A
     /// query author's query tools run its one statement; the workload author's name one (`statement`).
-    pub fn local_job(&mut self, role: AuthorRole, evidence_root: &Path, action: &str, arguments: Value, job_id: u64) -> Result<Value, AdmissionError> {
+    pub fn local_job(&mut self, role: AuthorRole, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> Result<Value, AdmissionError> {
+        let statement = self.local_statement(role, action, &arguments)?;
+        self.job(role, evidence_root, action, arguments, ticket, |bench, workspace, job, action, arguments| bench.query_job(workspace, job, statement, action, arguments, None))
+    }
+
+    /// [`Workbench::local_job`] started (`controller::session::JobStart`): a verify or compile runs its Verus run on a
+    /// thread of its own ([`Workbench::query_job_part`]).
+    pub fn start_local_job(&mut self, role: AuthorRole, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> JobStart {
+        match self.local_statement(role, action, &arguments) {
+            Ok(statement) => self.start_job(role, evidence_root, action, arguments, ticket, |bench, workspace, job, action, arguments| bench.query_job_part(workspace, job, statement, action, arguments, None)),
+            Err(error) => JobStart::Done(Err(error.to_string())),
+        }
+    }
+
+    /// The statement a query or workload author's job runs (a query author's tools run the session's one statement; the
+    /// workload author's name one), or the refusal of the request.
+    fn local_statement(&self, role: AuthorRole, action: &str, arguments: &Value) -> Result<usize, AdmissionError> {
         let parsed: LocalJobArguments = serde_json::from_value(arguments.clone()).map_err(|e| AdmissionError::missing_input(format!("invalid tool arguments: {e}")))?;
         let statement = match (role, parsed.statement) {
             _ if action == ToolAction::Catalog.name() => 0,
@@ -903,7 +1167,7 @@ impl Workbench {
         if parsed.engine_arguments_given() {
             return Err(AdmissionError::missing_input("templates, binding and sql are engine-tool arguments"));
         }
-        self.job(role, evidence_root, action, arguments, job_id, |bench, workspace, job, action, arguments| bench.query_job(workspace, job, statement, action, arguments))
+        Ok(statement)
     }
 
     /// The record of one local job of a session of `role`: the job directory `<evidence_root>/<NNNN>-<job_name>` with
@@ -916,25 +1180,94 @@ impl Workbench {
         evidence_root: &Path,
         action: &str,
         arguments: Value,
-        job_id: u64,
+        ticket: JobTicket,
         query_tool: impl FnOnce(&mut Workbench, &Path, &Path, ToolAction, &LocalJobArguments) -> Result<Value, AdmissionError>,
     ) -> Result<Value, AdmissionError> {
+        let recorder = self.begin_job(evidence_root, action, arguments, ticket)?;
+        // Where the job's time goes, by kind (`query::time_ledger`): its answer and record state every part; what it does
+        // now is its live status (`query::job_status`).
+        let job_dir = recorder.job.clone();
+        let (outcome, ledger) = job_status::attach(&job_dir, || time_ledger::measure(|| match self.job_part(role, &recorder, |bench, workspace, job, action, arguments| query_tool(bench, workspace, job, action, arguments).map(JobPart::Done)) {
+            Ok(JobPart::Done(result)) => Ok(result),
+            Ok(JobPart::Long(part)) => part(),
+            Ok(JobPart::ThenOwner(_)) => Err(AdmissionError::tool("a job that goes on on the owner thread runs through Workbench::start_job (GenDB's fault)")),
+            Err(error) => Err(error),
+        }));
+        recorder.finish(outcome, &ledger)
+    }
+
+    /// [`Workbench::job`] split at the job's long part (`controller::session::JobStart`): `query_tool` returns the part of
+    /// a query tool that may run on a thread of its own ([`Workbench::query_job_part`]); such a part ends the job there
+    /// (its record and answer), the rest of the job ran here.
+    pub fn start_job(
+        &mut self,
+        role: AuthorRole,
+        evidence_root: &Path,
+        action: &str,
+        arguments: Value,
+        ticket: JobTicket,
+        query_tool: impl FnOnce(&mut Workbench, &Path, &Path, ToolAction, &LocalJobArguments) -> Result<JobPart, AdmissionError>,
+    ) -> JobStart {
+        let recorder = match self.begin_job(evidence_root, action, arguments, ticket) {
+            Ok(recorder) => recorder,
+            Err(error) => return JobStart::Done(Err(error.to_string())),
+        };
+        let job_dir = recorder.job.clone();
+        let (part, ledger) = job_status::attach(&job_dir, || time_ledger::measure(|| self.job_part(role, &recorder, query_tool)));
+        started_part(recorder, ledger, part)
+    }
+
+    /// The next part of a job that its long part handed back to the owner thread ([`JobPart::ThenOwner`],
+    /// `controller::session::LocalJobs::resume_local_job`): `next` runs here with this bench and what the long part made,
+    /// and its part runs as [`Workbench::start_job`] runs one (a further long part detached, or the job ended here). A
+    /// hand-back that is not this bench's job refuses nothing it can record: it is answered as GenDB's fault.
+    pub fn resume_job(
+        &mut self,
+        handed_back: Box<dyn std::any::Any + Send>,
+        next: impl FnOnce(&mut Workbench, Box<dyn std::any::Any + Send>) -> Result<JobPart, AdmissionError>,
+    ) -> JobStart {
+        let Ok(handed_back) = handed_back.downcast::<HandedBackJob>() else { return JobStart::Done(Err("a job handed back that is not a bench's job (GenDB's fault)".into())) };
+        let HandedBackJob { recorder, mut ledger, made } = *handed_back;
+        let job_dir = recorder.job.clone();
+        let (part, more) = job_status::attach(&job_dir, || time_ledger::measure(|| next(self, made)));
+        ledger.absorb(&more);
+        started_part(recorder, ledger, part)
+    }
+
+    /// Begin one job (its directory, its request, its clock) with what its record needs as values.
+    fn begin_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> Result<JobRecorder, AdmissionError> {
         let action = ToolAction::parse(action)?;
         let arguments: LocalJobArguments = serde_json::from_value(arguments).map_err(|e| AdmissionError::missing_input(format!("invalid tool arguments: {e}")))?;
         arguments.check(action)?;
         let workspace = self.workspace()?.to_path_buf();
-        let job = evidence_root.join(format!("{job_id:04}-{}", arguments.job_name));
+        let job = evidence_root.join(format!("{:04}-{}", ticket.id, arguments.job_name));
         fs::create_dir(&job).map_err(|e| AdmissionError::missing_input(format!("fresh local job required: {e}")))?;
-        write_new_json(&job.join("request.json"), &json!({"format_version":1,"job_id":job_id,"action":action.name(),"arguments":&arguments,
-            "author_workspace":workspace,"diagnostic_only":true,"official_measurement":false}))
+        write_new_json(&job.join("request.json"), &json!({"format_version":1,"job_id":ticket.id,"action":action.name(),"arguments":&arguments,
+            "author_workspace":workspace,"received_unix_ms":ticket.received_unix_ms,"diagnostic_only":true,"official_measurement":false}))
         .map_err(AdmissionError::tool)?;
-        let started = Instant::now();
+        // The job's time in the session counts from when its call reached GenDB (the jobs of the session before it).
+        let queued = ticket.received_unix_ms.map_or(Duration::ZERO, |received| Duration::from_millis(now_unix_ms().saturating_sub(received)));
+        let case = arguments.case.as_ref().map(|c| self.cases.as_ref().map_or_else(|| c.display().to_string(), |offered| offered.names.of_argument(&workspace, c)));
+        let report_names = self.cases.as_ref().filter(|c| c.reports && action.reads_report()).map(|c| c.names.clone());
         let unverified = action.takes_verification() && arguments.verification() == TrialVerification::NotRun;
-        let outcome = if action == ToolAction::Catalog {
+        Ok(JobRecorder { action, arguments, workspace, job, job_id: ticket.id, started: Instant::now(), queued, case, report_names, unverified })
+    }
+
+    /// The job's work but its record: catalog and the storage tools here, every other action by `query_tool`.
+    fn job_part(
+        &mut self,
+        role: AuthorRole,
+        recorder: &JobRecorder,
+        query_tool: impl FnOnce(&mut Workbench, &Path, &Path, ToolAction, &LocalJobArguments) -> Result<JobPart, AdmissionError>,
+    ) -> Result<JobPart, AdmissionError> {
+        let (action, arguments, workspace, job) = (recorder.action, &recorder.arguments, &recorder.workspace, &recorder.job);
+        if action == ToolAction::Catalog {
             self.refresh_shared_facts().map(|mut facts| {
                 facts["status"] = json!("refreshed");
-                facts
+                JobPart::Done(facts)
             })
+        } else if action.is_case() && self.cases.is_none() {
+            Err(AdmissionError::missing_input(format!("{} is a case tool, offered in a run with cases (the request's cases)", action.name())))
         } else if action.is_storage() && self.config.storage_policy.is_fixed_flat() {
             Err(AdmissionError::refusal(format!(
                 "fixed_flat_storage_tools_unavailable: {} is not available under storage_policy fixed_flat; queries read the prepared flat storages listed in storages.json",
@@ -942,35 +1275,13 @@ impl Workbench {
             )))
         } else if action.is_storage() {
             // Storage results carry the budget as it stands now, so sizes are judged against current facts while measuring.
-            self.storage_job(role, &workspace, &job, action, &arguments).map(|mut result| {
+            self.storage_job(role, workspace, job, action, arguments).map(|mut result| {
                 result["storage_budget_now"] = self.budget_now();
-                result
+                JobPart::Done(result)
             })
         } else {
-            query_tool(self, &workspace, &job, action, &arguments)
-        };
-        let frozen_record = ["frozen/candidate.json", "frozen/storage.json"].iter().map(|r| job.join(r)).find(|p| p.is_file());
-        let mut record = match outcome {
-            Ok(result) => json!({"format_version":1,"job_id":job_id,"action":action.name(),"status":"completed","stage":action.name(),
-                "elapsed_ns":started.elapsed().as_nanos(),"result":result,"error":Value::Null,"result_record":job.join("result.json"),
-                "diagnostic_only":true,"official_measurement":false,
-                "paths":{"request":job.join("request.json"),"result":job.join("result.json"),"frozen":frozen_record}}),
-            Err(error) => {
-                let verus_record = job.join("verus/run.json");
-                json!({"format_version":1,"job_id":job_id,"action":action.name(),"status":"refused","failure_class":error.class,"stage":action.name(),
-                    "elapsed_ns":started.elapsed().as_nanos(),"result":Value::Null,"error":error.to_string(),"result_record":job.join("result.json"),
-                    "diagnostic_only":true,"official_measurement":false,
-                    "paths":{"request":job.join("request.json"),"result":job.join("result.json"),"frozen":frozen_record,
-                        "verus_record":verus_record.is_file().then_some(verus_record)}})
-            }
-        };
-        if unverified {
-            // Labelled whatever the outcome, including a refusal before any timing.
-            record["verification"] = json!(UNVERIFIED_LABEL);
-            record["diagnostic_unverified"] = json!(true);
+            query_tool(self, workspace, job, action, arguments)
         }
-        write_new_json(&job.join("result.json"), &record).map_err(AdmissionError::tool)?;
-        Ok(record)
     }
 
     /// A storage tool: freeze the named storage candidate into the job, then the action.
@@ -1038,7 +1349,7 @@ impl Workbench {
             ToolAction::StorageCompile => {
                 let (run, library) = compile::compile(&self.config.locks, &krate, CrateKind::Storage, &frozen.compiler, &verus_dir)?;
                 let stdout = run["stdout"].as_str().unwrap_or_default();
-                let items = declared_items(&frozen.declared_modules(stdout)?, &krate, CrateKind::Storage, stdout)?;
+                let items = declared_items(&frozen.declared_modules(stdout)?, &krate, CrateKind::Storage, stdout, crate::storage::manifest::STORAGE_MANIFEST_FILE)?;
                 Ok(json!({"status":"compiled","verification":run["verification"],"wall_ns":run["wall_ns"],"argv":run["argv"],"library":library,"items":items,"record":verus_dir.join("run.json")}))
             }
             ToolAction::StorageBuild if arguments.verification() == TrialVerification::NotRun => {
@@ -1070,8 +1381,41 @@ impl Workbench {
         }
     }
 
-    /// A query tool: freeze the named query candidate for `statement` into the job, then the action.
-    fn query_job(&mut self, workspace: &Path, job: &Path, statement: usize, action: ToolAction, arguments: &LocalJobArguments) -> Result<Value, AdmissionError> {
+    /// A query tool split at its long part (`controller::session::JobStart`), on the given data or on the held case `at`:
+    /// the freeze here, and for a trial or profile its storages (and, with `against`, that version's freeze and storages);
+    /// verify and compile then run their Verus run in a part of their own ([`Workbench::verus_part`]), a trial or profile
+    /// its build and timing ([`Workbench::trial_part`]); `check` runs here whole. A long part touches no state of the bench
+    /// but the session's shared builds and passed tiny cases.
+    pub fn query_job_part(&mut self, workspace: &Path, job: &Path, statement: usize, action: ToolAction, arguments: &LocalJobArguments, at: Option<&PreparedCase>) -> Result<JobPart, AdmissionError> {
+        let (frozen, written, artifacts) = self.freeze_for_job(workspace, job, statement, arguments)?;
+        match action {
+            ToolAction::Check => {
+                let rewritten = write_workspace_framework(&written.workspace_crate, &written.framework)?;
+                return Ok(JobPart::Done(json!({"status":"accepted","artifacts":artifacts,"workspace_framework_rewritten":rewritten,"workspace_framework":written.workspace_crate.join("src"),
+                    "checks":"manifest, storage uses, coverage of the statement's demand, storage composition, central source rule, framework files; items are checked against Verus output by verify/compile"})));
+            }
+            ToolAction::Verify | ToolAction::Compile => return Ok(JobPart::Long(self.verus_part(&frozen, job, artifacts, action, arguments))),
+            ToolAction::Trial | ToolAction::Profile => {}
+            _ => unreachable!("query_job runs query actions only"),
+        }
+        let verification = arguments.verification();
+        let (storages, session) = match at {
+            None => (self.resolve_storages_as(&frozen, job, verification)?, self.statements[statement].clone()),
+            Some(case) => {
+                let session = case.statements.get(statement).cloned().ok_or_else(|| AdmissionError::tool(format!("the case has no statement {statement}")))?;
+                (self.at_case(case, |bench| bench.resolve_storages_as(&frozen, job, verification))?, session)
+            }
+        };
+        let against = match (action, arguments.against.as_ref()) {
+            (ToolAction::Trial, Some(against)) => Some(self.against_version(workspace, job, statement, against, at, verification)?),
+            _ => None,
+        };
+        Ok(JobPart::Long(self.trial_part(frozen, artifacts, storages, session, against, action, arguments, job)))
+    }
+
+    /// The named query candidate for `statement` frozen into the job: the frozen query, what freezing wrote into the
+    /// workspace, and the job's artifacts.
+    fn freeze_for_job(&mut self, workspace: &Path, job: &Path, statement: usize, arguments: &LocalJobArguments) -> Result<(FrozenQuery, candidate::Frozen, Value), AdmissionError> {
         let input = arguments.candidate.as_ref().expect("checked: query tools carry a candidate");
         let (_, relative) = resolve_candidate_manifest(workspace, input).map_err(AdmissionError::missing_input)?;
         let submission = CandidateSubmission { candidate_manifest: relative, rationale: "local job".into(), data_access_analysis: "diagnostic snapshot".into() };
@@ -1080,66 +1424,50 @@ impl Workbench {
         let krate = frozen.candidate.crate_in(&frozen_dir);
         let artifacts = json!({"frozen_candidate":frozen_dir.join("candidate.json"),"frozen_crate":krate.root,"author_files":krate.author_files,
             "storage_uses":frozen.candidate.storage_uses});
-        let verus_dir = job.join("verus");
-        let locks = &self.config.locks;
-        match action {
-            ToolAction::Check => {
-                let rewritten = write_workspace_framework(&written.workspace_crate, &written.framework)?;
-                return Ok(json!({"status":"accepted","artifacts":artifacts,"workspace_framework_rewritten":rewritten,"workspace_framework":written.workspace_crate.join("src"),
-                    "checks":"manifest, storage uses, coverage of the statement's demand, storage composition, central source rule, framework files; items are checked against Verus output by verify/compile"}));
-            }
-            ToolAction::Verify if !arguments.modules.is_empty() => {
-                let run = compile::verify_modules(locks, &krate, CrateKind::Query, &frozen.candidate.compiler, &arguments.modules, &verus_dir)?;
-                return Ok(json!({"status":"verified_modules","scope":arguments.modules,"verification":run["verification"],"detail":run["detail"],"wall_ns":run["wall_ns"],
-                    "argv":run["argv"],"record":verus_dir.join("run.json"),"artifacts":artifacts,
-                    "note":"module-scoped diagnostic run: NOT a whole-crate verification; submissions are always verified whole"}));
-            }
-            ToolAction::Verify => {
-                // Identical crate content verified before (a passing verify or whole-crate compile) is not checked again.
-                let key = frozen.candidate.source_key(&krate)?;
-                let cached = self.verified_queries.get(&key).cloned()
-                    .or_else(|| self.query_builds.get(&(TrialVerification::WholeCrate, key.clone())).map(|(_, record)| record.clone()));
-                if let Some(record) = cached {
-                    return Ok(json!({"status":"verified","reused":true,"verification":record["verification"],"record":record["record"],"artifacts":artifacts,"crate_version":crate_version(&key),
-                        "note":"identical crate content was verified whole before in this session; not run again"}));
+        Ok((frozen, written, artifacts))
+    }
+
+    /// The Verus run of `verify` or `compile` of the frozen query `frozen` (`action`), as a part that touches no state of
+    /// the bench but the session's shared builds (`super::builds`), so it may run on a thread of its own: a verify of
+    /// identical content verified whole before is not run again; a module-scoped verify is a diagnostic; a compile in
+    /// the job's build mode reuses the content's build of that mode.
+    fn verus_part(&self, frozen: &FrozenQuery, job: &Path, artifacts: Value, action: ToolAction, arguments: &LocalJobArguments) -> LongPart {
+        let (builds, locks, frozen, job) = (self.builds.clone(), self.config.locks.clone(), frozen.clone(), job.to_path_buf());
+        let (modules, verification) = (arguments.modules.clone(), arguments.verification());
+        // The source check and the Verus run pass the long-work gate once (`query::host_locks::one_gate`).
+        Box::new(move || host_locks::one_gate(|| {
+            let (verus_dir, source_check) = (job.join("verus"), job.join("verus-source-check"));
+            let key = frozen.candidate.source_key(&frozen.candidate.crate_in(&frozen.frozen_dir))?;
+            match action {
+                ToolAction::Verify if !modules.is_empty() => {
+                    let run = builds.verify_modules(&locks, &frozen, &modules, &verus_dir, &source_check)?;
+                    Ok(json!({"status":"verified_modules","scope":modules,"verification":run["verification"],"detail":run["detail"],"wall_ns":run["wall_ns"],
+                        "argv":run["argv"],"record":verus_dir.join("run.json"),"artifacts":artifacts,
+                        "note":"module-scoped diagnostic run: NOT a whole-crate verification; submissions are always verified whole"}))
                 }
-                let run = compile::verify(locks, &krate, CrateKind::Query, &frozen.candidate.compiler, &verus_dir)?;
-                let record = json!({"verification":run["verification"],"record":verus_dir.join("run.json")});
-                self.verified_queries.insert(key.clone(), record);
-                return Ok(json!({"status":"verified","reused":false,"verification":run["verification"],"wall_ns":run["wall_ns"],"argv":run["argv"],"record":verus_dir.join("run.json"),"artifacts":artifacts,"crate_version":crate_version(&key)}));
+                ToolAction::Verify => match builds.verify(&locks, &frozen, &verus_dir, &source_check)? {
+                    (record, true) => Ok(json!({"status":"verified","reused":true,"verification":record["verification"],"record":record["record"],"artifacts":artifacts,
+                        "crate_version":crate_version(&key),"note":"identical crate content was verified whole before in this session; not run again"})),
+                    (run, false) => Ok(json!({"status":"verified","reused":false,"verification":run["verification"],"wall_ns":run["wall_ns"],"argv":run["argv"],
+                        "record":verus_dir.join("run.json"),"artifacts":artifacts,"crate_version":crate_version(&key)})),
+                },
+                _ => {
+                    let (_, build, reused) = builds.build(&locks, &frozen, verification, &verus_dir, &source_check)?;
+                    Ok(json!({"status":"compiled","build":{"reused":reused,"record":build},"artifacts":artifacts,"crate_version":crate_version(&key)}))
+                }
             }
-            ToolAction::Compile | ToolAction::Trial | ToolAction::Profile => {}
-            _ => unreachable!("query_job runs query actions only"),
+        }))
+    }
+
+    /// A query tool: freeze the named query candidate for `statement` into the job, then the action. A trial or profile
+    /// runs on the given data, or on the held case `at` (its capture and the session's statements over it,
+    /// `generalization`): the storages resolved at the case's capture ([`Workbench::at_case`]), the case's bindings, saved
+    /// answers and targets.
+    pub fn query_job(&mut self, workspace: &Path, job: &Path, statement: usize, action: ToolAction, arguments: &LocalJobArguments, at: Option<&PreparedCase>) -> Result<Value, AdmissionError> {
+        match self.query_job_part(workspace, job, statement, action, arguments, at)? {
+            JobPart::Done(result) => Ok(result),
+            JobPart::Long(part) => part(),
+            JobPart::ThenOwner(_) => Err(AdmissionError::tool("a query tool has no part on the owner thread after its long part (GenDB's fault)")),
         }
-        let verification = arguments.verification();
-        let (library, build, reused) = match verification {
-            TrialVerification::WholeCrate => self.compile_query(&frozen, &verus_dir, false)?,
-            TrialVerification::NotRun => self.compile_query_unverified(&frozen, &verus_dir)?,
-        };
-        let build = json!({"reused":reused,"record":build});
-        if action == ToolAction::Compile {
-            return Ok(json!({"status":"compiled","build":build,"artifacts":artifacts}));
-        }
-        let storages = self.resolve_storages_as(&frozen, job, verification)?;
-        let kind = if action == ToolAction::Trial { TrialKind::Trial } else { TrialKind::Profile };
-        let source_key = frozen.candidate.source_key(&krate)?;
-        let tiny_key = (verification, source_key.clone(), storages.iter().map(|s| s.asset).collect::<Vec<_>>(), arguments.workers);
-        let session = self.statements[statement].clone();
-        let locks = self.config.locks.clone();
-        let mut result = session.trial(job, &library, &storages, kind, arguments.workers, arguments.hot_calls, arguments.timeout_seconds, arguments.arguments.as_deref(),
-            self.tiny_cases_passed.contains(&tiny_key) || self.tiny_cases_passed.contains(&(tiny_key.0, tiny_key.1.clone(), tiny_key.2.clone(), None)), || locks.timing())?;
-        // Only tiny cases that actually ran and passed are remembered (never a `not_run` record of the validation policy).
-        if result.pointer("/boundary/status") == Some(&json!("allowed")) {
-            self.tiny_cases_passed.insert(tiny_key);
-        }
-        result["crate_version"] = json!(crate_version(&source_key));
-        if verification == TrialVerification::NotRun {
-            result["status"] = json!("diagnostic_unverified");
-            result["verification"] = json!(UNVERIFIED_LABEL);
-            result["note"] = json!(UNVERIFIED_NOTE);
-        }
-        result["build"] = build;
-        result["artifacts"] = artifacts;
-        Ok(result)
     }
 }

@@ -1,0 +1,4 @@
+{"queries": {"Q08": [
+ {"binding_id": "heavy", "arguments": ["BRAZIL", "AMERICA", "LARGE POLISHED NICKEL"]},
+ {"binding_id": "mid", "arguments": ["JAPAN", "ASIA", "MEDIUM BURNISHED STEEL"]},
+ {"binding_id": "rare", "arguments": ["FRANCE", "EUROPE", "SMALL BRUSHED TIN"]}]}}

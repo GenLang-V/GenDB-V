@@ -1,8 +1,12 @@
-//! The one assembly of a query crate over stored data (fixed query entry v4, `gendb-verus-entry-v4`; entry v5,
-//! `gendb-verus-entry-v5`, when the dataset declares integrity constraints).
+//! The one assembly of a query crate over stored data (fixed query entry v6, `gendb-verus-entry-v6`; entry v7,
+//! `gendb-verus-entry-v7`, when the dataset declares integrity constraints). The entries v6 and v7 are the entries v4
+//! and v5 on the pool runtime ([`QueryEntry::runtime`]): the crate carries the pool's `gendb_entry/{runtime,parallel}.rs`
+//! (`verification/obligations/pool/`), imports the runtime crate `gendb_rt` (`verus::verus_args`) and has the pool's shim
+//! ([`QueryEntry::shim`]). The entries v4 and v5 ([`QUERY_ENTRY_V4`], [`QUERY_ENTRY_V5`]) stay for the records of the
+//! packages admitted with them; no crate is assembled with them any more.
 //!
 //! A query crate checks one statement instance and the author's `agent/` module against the storages it reads. The
-//! fixed entry is chosen by the instance alone ([`query_entry`]): v5 exactly when its schema declares constraints, which
+//! fixed entry is chosen by the instance alone ([`query_entry`]): v7 exactly when its schema declares constraints, which
 //! the request's `integrity_constraints` alone puts there. Its files, relative to `src/` (the author's `agent/**` is
 //! the only missing part):
 //!
@@ -17,9 +21,10 @@
 //! | `gendb_params.rs` | the parameter generator (arguments `QueryArg`) |
 //! | `gendb_abi.rs` | runtime ABI types (shared with storage crates) |
 //! | `gendb_arguments.rs` | the query-only argument type `QueryArg` (with `text`) |
-//! | `gendb_constraints.rs` | entry v5 only: `gendb_frontend::translator::emit_constraints_module` (the declared constraints over `schema_spec`) |
-//! | `gendb_entry.rs` | fixed query entry v4, `verification/obligations/query_entry.rs`; v5: `verification/obligations/query_entry_v5.rs` |
-//! | `gendb_entry/{runtime,parallel,layout,work,source_check}.rs`, `gendb_entry/stored.rs` | fixed, as in storage crates |
+//! | `gendb_constraints.rs` | entry v7 only: `gendb_frontend::translator::emit_constraints_module` (the declared constraints over `schema_spec`) |
+//! | `gendb_entry.rs` | fixed query entry v6, `verification/obligations/query_entry_v6.rs`; v7: `verification/obligations/query_entry_v7.rs` |
+//! | `gendb_entry/{layout,work,source_check}.rs`, `gendb_entry/stored.rs` | fixed, as in storage crates |
+//! | `gendb_entry/{runtime,parallel}.rs` | fixed, the pool runtime's (`verification/obligations/pool/`): outside every storage closure |
 //! | `gendb_entry/results.rs` | fixed, query crates only: the columnar answer `ResultColumns` and its view (`verification/obligations/gendb_entry/results.rs`) |
 //! | `gendb_entry/stores.rs` | generated: one `StoredParts` per storage use, `stored_ok` |
 //!
@@ -28,7 +33,11 @@
 //! depend on the storages form the statement check crate ([`query_statement_check_files`]), which the preflight
 //! verifies before any author runs.
 
-use super::claim::{AgentItem, TrustedAssumption, QUERY_AUTHOR_OBLIGATIONS, QUERY_TRUSTED_ASSUMPTIONS, QUERY_V5_AUTHOR_OBLIGATIONS, QUERY_V5_TRUSTED_ASSUMPTIONS};
+use super::claim::{
+    AgentItem, ProvedProperty, TrustedAssumption, PROVED_PROPERTIES, PROVED_PROPERTIES_POOL, QUERY_AUTHOR_OBLIGATIONS, QUERY_TRUSTED_ASSUMPTIONS,
+    QUERY_V5_AUTHOR_OBLIGATIONS, QUERY_V5_TRUSTED_ASSUMPTIONS, QUERY_V6_AUTHOR_OBLIGATIONS, QUERY_V6_TRUSTED_ASSUMPTIONS, QUERY_V7_AUTHOR_OBLIGATIONS,
+    QUERY_V7_TRUSTED_ASSUMPTIONS,
+};
 use super::crate_files::{
     constraints_file, crate_root, file, library_files, schema_file, schema_widths, shared_entry_files, storage_module_files, stores_list_file,
 };
@@ -36,11 +45,11 @@ use super::declared::DeclaredSource;
 use super::params_module::{check_free_params, params_module, ArgumentAbi};
 use super::storage_crate::StorageName;
 use super::AssemblyError;
-use crate::verus::FrameworkSource;
+use crate::verus::{FrameworkSource, ParallelRuntime};
 use gendb_frontend::columns::SourceDeclaration;
 use gendb_frontend::params::Instance;
 use gendb_frontend::translator::{emit_statement_module, EmitOptions};
-use gendb_runtime::abi::{GENDB_ABI_SOURCE, GENDB_ARGUMENTS_SOURCE};
+use gendb_runtime::abi::{GENDB_ABI_SOURCE, GENDB_ARGUMENTS_SOURCE, GENDB_QUERY_SHIM_POOL_SOURCE, GENDB_QUERY_SHIM_V4_SOURCE};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -56,7 +65,19 @@ pub const QUERY_ENTRY_V5_IDENTITY: &str = gendb_artifacts::verus::VERUS_ENTRY_V5
 /// `crate::gendb_entry` of a query crate whose schema declares integrity constraints (entry v5).
 pub const QUERY_ENTRY_V5_SOURCE: &str = include_str!("../../obligations/query_entry_v5.rs");
 
-/// `crate::gendb_entry::results` of every query crate (entry v4 and v5): the columnar answer and its fixed view.
+/// Identity of the fixed query entry v6 (entry v4 on the pool runtime).
+pub const QUERY_ENTRY_V6_IDENTITY: &str = gendb_artifacts::verus::VERUS_ENTRY_V6_IDENTITY;
+
+/// `crate::gendb_entry` of a query crate without declared constraints on the pool runtime (entry v6).
+pub const QUERY_ENTRY_V6_SOURCE: &str = include_str!("../../obligations/query_entry_v6.rs");
+
+/// Identity of the fixed query entry v7 (entry v5 on the pool runtime).
+pub const QUERY_ENTRY_V7_IDENTITY: &str = gendb_artifacts::verus::VERUS_ENTRY_V7_IDENTITY;
+
+/// `crate::gendb_entry` of a query crate whose schema declares integrity constraints, on the pool runtime (entry v7).
+pub const QUERY_ENTRY_V7_SOURCE: &str = include_str!("../../obligations/query_entry_v7.rs");
+
+/// `crate::gendb_entry::results` of every query crate (entries v4 to v7): the columnar answer and its fixed view.
 pub const QUERY_RESULTS_SOURCE: &str = include_str!("../../obligations/gendb_entry/results.rs");
 
 /// One fixed query entry: its identity, Verus text, the TCB's named assumptions and the name records use for it.
@@ -67,8 +88,16 @@ pub struct QueryEntry {
     pub trusted_assumptions: &'static [TrustedAssumption],
     /// What its query author provides (`crate::agent`).
     pub author_obligations: &'static [AgentItem],
+    /// The proved properties of its claim besides the final theorems.
+    pub proved_properties: &'static [ProvedProperty],
     /// Human-readable name (`query entry v4`).
     pub name: &'static str,
+    /// Whether it states the declared integrity constraints (`bound_db`; the crate carries `gendb_constraints.rs`).
+    pub constrained: bool,
+    /// Where `fork_join` runs tasks: its `gendb_entry/{runtime,parallel}.rs` and whether the crate imports `gendb_rt`.
+    pub runtime: ParallelRuntime,
+    /// The trusted C shim of its crates (`gendb_shim.rs`, added by `with_trusted_shim`).
+    pub shim: &'static str,
 }
 
 /// The fixed query entry v4.
@@ -77,7 +106,11 @@ pub const QUERY_ENTRY_V4: QueryEntry = QueryEntry {
     source: QUERY_ENTRY_SOURCE,
     trusted_assumptions: QUERY_TRUSTED_ASSUMPTIONS,
     author_obligations: QUERY_AUTHOR_OBLIGATIONS,
+    proved_properties: PROVED_PROPERTIES,
     name: "query entry v4",
+    constrained: false,
+    runtime: ParallelRuntime::ThreadsPerCall,
+    shim: GENDB_QUERY_SHIM_V4_SOURCE,
 };
 
 /// The fixed query entry v5.
@@ -86,14 +119,44 @@ pub const QUERY_ENTRY_V5: QueryEntry = QueryEntry {
     source: QUERY_ENTRY_V5_SOURCE,
     trusted_assumptions: QUERY_V5_TRUSTED_ASSUMPTIONS,
     author_obligations: QUERY_V5_AUTHOR_OBLIGATIONS,
+    proved_properties: PROVED_PROPERTIES,
     name: "query entry v5 (the declared integrity constraints as hypothesis)",
+    constrained: true,
+    runtime: ParallelRuntime::ThreadsPerCall,
+    shim: GENDB_QUERY_SHIM_V4_SOURCE,
 };
 
-/// The fixed entry of every query crate of `inst`: v5 exactly when a table of its schema declares a constraint (then
-/// the crate also carries `gendb_constraints.rs`), v4 otherwise. The one selector of crate assembly, preflight,
-/// admission and records.
+/// The fixed query entry v6: the entry v4 on the pool runtime.
+pub const QUERY_ENTRY_V6: QueryEntry = QueryEntry {
+    identity: QUERY_ENTRY_V6_IDENTITY,
+    source: QUERY_ENTRY_V6_SOURCE,
+    trusted_assumptions: QUERY_V6_TRUSTED_ASSUMPTIONS,
+    author_obligations: QUERY_V6_AUTHOR_OBLIGATIONS,
+    proved_properties: PROVED_PROPERTIES_POOL,
+    name: "query entry v6 (the query entry v4 on the pool runtime)",
+    constrained: false,
+    runtime: ParallelRuntime::Pool,
+    shim: GENDB_QUERY_SHIM_POOL_SOURCE,
+};
+
+/// The fixed query entry v7: the entry v5 on the pool runtime.
+pub const QUERY_ENTRY_V7: QueryEntry = QueryEntry {
+    identity: QUERY_ENTRY_V7_IDENTITY,
+    source: QUERY_ENTRY_V7_SOURCE,
+    trusted_assumptions: QUERY_V7_TRUSTED_ASSUMPTIONS,
+    author_obligations: QUERY_V7_AUTHOR_OBLIGATIONS,
+    proved_properties: PROVED_PROPERTIES_POOL,
+    name: "query entry v7 (the declared integrity constraints as hypothesis, on the pool runtime)",
+    constrained: true,
+    runtime: ParallelRuntime::Pool,
+    shim: GENDB_QUERY_SHIM_POOL_SOURCE,
+};
+
+/// The fixed entry of every query crate of `inst`: v7 exactly when a table of its schema declares a constraint (then
+/// the crate also carries `gendb_constraints.rs`), v6 otherwise; both on the pool runtime. The one selector of crate
+/// assembly, preflight, admission and records.
 pub fn query_entry(inst: &Instance) -> QueryEntry {
-    if inst.doc.tables.iter().any(|t| !t.constraints.is_empty()) { QUERY_ENTRY_V5 } else { QUERY_ENTRY_V4 }
+    if inst.doc.tables.iter().any(|t| !t.constraints.is_empty()) { QUERY_ENTRY_V7 } else { QUERY_ENTRY_V6 }
 }
 
 /// One storage a query reads: its name, its declaration and the interface files of its checked storage build
@@ -145,13 +208,13 @@ pub fn query_crate_files(
     files.push(file("gendb_abi.rs", GENDB_ABI_SOURCE));
     files.push(file("gendb_arguments.rs", GENDB_ARGUMENTS_SOURCE));
     files.push(file("gendb_entry.rs", entry.source));
-    files.extend(shared_entry_files());
+    files.extend(shared_entry_files(entry.runtime));
     files.push(file("gendb_entry/results.rs", QUERY_RESULTS_SOURCE));
     files.push(file("gendb_entry/stores.rs", stores_module(uses, identity, entry.identity)));
     Ok(files)
 }
 
-/// The fixed entry of `inst` and its `gendb_constraints.rs` (present exactly for entry v5).
+/// The fixed entry of `inst` and its `gendb_constraints.rs` (present exactly for a constrained entry).
 fn entry_and_constraints(inst: &Instance) -> Result<(QueryEntry, Option<FrameworkSource>), AssemblyError> {
     // Both follow from the same condition: the emitter writes the module exactly when a table declares a constraint.
     Ok((query_entry(inst), constraints_file(&inst.doc.tables)?))
@@ -165,8 +228,9 @@ fn root_modules<'a>(modules: &[&'a str], constrained: bool) -> Vec<&'a str> {
 /// The statement-level check crate of a query crate: every file of `query_crate_files(inst, ..)` that does not depend
 /// on the storages the author chooses, checked by Verus before any author runs. It holds the SQLSpec library,
 /// `schema.rs`, `gendb_constraints.rs` (entry v5: so `lemma_declared_schema` is proved here), `query.rs`,
-/// `gendb_params.rs`, `gendb_abi.rs`, `gendb_arguments.rs` and the fixed entry submodules shared with storage crates
-/// (`gendb_entry/{runtime,parallel,layout,work,source_check,stored}.rs`), with `gendb_entry.rs` reduced to their `pub
+/// `gendb_params.rs`, `gendb_abi.rs`, `gendb_arguments.rs` and the fixed entry submodules
+/// (`gendb_entry/{runtime,parallel,layout,work,source_check,stored}.rs`, on the entry's runtime: the check crate imports
+/// `gendb_rt` too), with `gendb_entry.rs` reduced to their `pub
 /// mod` declarations (the entry's items need the storages and the author's module) and a crate root without `stores`,
 /// `agent` or the shim. Every file except `lib.rs` and `gendb_entry.rs` is byte-equal to its copy in every query
 /// crate of the same statement. Deterministic, no I/O.
@@ -178,7 +242,7 @@ pub fn query_statement_check_files(inst: &Instance, identity: &str) -> Result<Ve
         "// FRAMEWORK CHECK ONLY: crate root of the statement-level check of a GenDB query crate ({}); no storage, author module or shim.",
         fixed_entry.identity
     );
-    let entry_submodules: Vec<FrameworkSource> = shared_entry_files().chain([file("gendb_entry/results.rs", QUERY_RESULTS_SOURCE)]).collect();
+    let entry_submodules: Vec<FrameworkSource> = shared_entry_files(fixed_entry.runtime).chain([file("gendb_entry/results.rs", QUERY_RESULTS_SOURCE)]).collect();
     let mut entry = String::from("// FRAMEWORK CHECK ONLY: the fixed submodules of the query entry (its items need the storages and the author's module).\n");
     for submodule in &entry_submodules {
         let name = submodule.path.strip_prefix("gendb_entry/").and_then(|p| p.strip_suffix(".rs")).expect("an entry submodule path");

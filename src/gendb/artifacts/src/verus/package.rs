@@ -31,6 +31,13 @@ pub const VERUS_ENTRY_V4_IDENTITY: &str = "gendb-verus-entry-v4";
 /// Identity of the fixed query entry v5: entry v4 with the declared integrity constraints as one more hypothesis, used
 /// exactly by statements whose key v2 carries `constraints`.
 pub const VERUS_ENTRY_V5_IDENTITY: &str = "gendb-verus-entry-v5";
+/// Identity of the fixed query entry v6: entry v4 on the pool runtime (tasks on the process's worker pool of the trusted
+/// runtime crate `gendb_rt`; a task may allocate). The query entry of statements whose key v2 has no `constraints`;
+/// packages of the entry v4 admitted before the pool runtime stay served.
+pub const VERUS_ENTRY_V6_IDENTITY: &str = "gendb-verus-entry-v6";
+/// Identity of the fixed query entry v7: entry v5 on the pool runtime, used exactly by statements whose key v2 carries
+/// `constraints`; packages of the entry v5 admitted before the pool runtime stay served.
+pub const VERUS_ENTRY_V7_IDENTITY: &str = "gendb-verus-entry-v7";
 /// Identity of the fixed storage entry (storage builds whose parts query entry v4 crates read).
 pub const VERUS_STORAGE_ENTRY_V1_IDENTITY: &str = "gendb-verus-storage-entry-v1";
 /// Identity of the fixed storage entry v2: storage entry v1 whose builder may also assume that its delivered source

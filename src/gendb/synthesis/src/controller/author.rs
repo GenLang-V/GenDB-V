@@ -65,7 +65,7 @@ pub trait AuthorTransport {
         Ok(false)
     }
 
-    /// Opt in only when every shell tool has its own activity lease; otherwise the caller keeps a conservative
+    /// Opt in only when every shell tool has its own shell lease; otherwise the caller keeps a conservative
     /// whole-invocation lease.
     fn tool_activity_lock(&mut self, _path: &Path) -> Result<bool, String> {
         Ok(false)

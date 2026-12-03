@@ -5,7 +5,11 @@
 //!   source library with their records and assets by hard links (`gendb_artifacts::verus::engine::seed`). Nothing is
 //!   built, no data is read or hashed; a dry run writes nothing. The same seed starts a new library for query sessions
 //!   that continue from another run's admitted packages (`queries[].continue_from`): it holds the storages they read. The record states each package's standing under
-//!   `physical_only` and the seeded assets' bytes counted by inode, the way the storage budget counts them.
+//!   `physical_only` and the seeded assets' bytes counted by inode, the way the storage budget counts them. An asset at
+//!   a case's capture (`generalization::case_assets::at_case_capture`) is never carried: a new run holds no case of the
+//!   source run, and a case it adds again is prepared anew, its assets built again. The first form of a case capture
+//!   (before labelled captures: lifecycle stamps of a case folder's files) has a key like any capture of those files,
+//!   so it is carried; `gendb case release-assets` releases it from a finished run's library.
 //! - [`check_engine_storage_uses`]: the storage policy of an engine version's storage uses as the serving storage will
 //!   stand once that version is selected (`storage::budget::engine_serving_storages`): every admitted use applicable,
 //!   eligible and built for the current capture, together with the candidate's new (not yet registered) storages;
@@ -27,9 +31,10 @@ use super::budget::{StorageBudget, engine_serving_storages};
 use super::library_lock::LibraryLock;
 use super::payload::{PayloadHolder, check_single_copy, payload_of_serving};
 use super::policy::{PHYSICAL_ONLY, StoredDataPolicy};
+use crate::generalization::case_assets::at_case_capture;
 use crate::query::source_items::requires_ensures;
 use gendb_artifacts::verus::engine::seed::{SeedPlan, apply_seed, plan_seed};
-use gendb_artifacts::verus::{self as records, VerusStorageUseV1};
+use gendb_artifacts::verus::{self as records, VerusStorageAssetKeyV1, VerusStorageUseV1};
 use gendb_artifacts::{ContentId, ObjectStore};
 use gendb_frontend::ast::TableDef;
 use gendb_runtime::worker::StorageUseInput;
@@ -47,11 +52,12 @@ use std::path::Path;
 pub const ENGINE_STORAGE_POLICY_KIND: &str = "gendb.verus.engine-storage-policy.v1";
 
 /// Seed the engine library `target` with the admitted storage packages `packages` of the library `source` (empty: every
-/// storage name's current version there), with their records and assets by hard links; with `apply == false` a dry run
-/// that only reads `source`. Refused: a package the user excluded in `source` under `physical_only`
-/// (`seed_package_excluded`), and every refusal of the plan and its application (`gendb_artifacts::verus::engine::seed`).
-/// The record lists each package with its assets and its standing under `physical_only`, and the seeded assets' part
-/// bytes counted once per inode in the source and, after applying, in the target.
+/// storage name's current version there), with their records and their assets except those at a case's capture (module
+/// documentation) by hard links; with `apply == false` a dry run that only reads `source`. Refused: a package the user
+/// excluded in `source` under `physical_only` (`seed_package_excluded`), and every refusal of the plan and its
+/// application (`gendb_artifacts::verus::engine::seed`). The record lists each package with its assets and its standing
+/// under `physical_only`, the case assets left in the source, and the seeded assets' part bytes counted once per inode
+/// in the source and, after applying, in the target.
 pub fn seed_engine_library(source: &Path, target: &Path, packages: &[ContentId], apply: bool) -> Result<Value, AdmissionError> {
     let source_store = ObjectStore::open_existing(source).map_err(|e| AdmissionError::missing_input(format!("source library {}: {e}", source.display())))?;
     let packages: Vec<ContentId> = if packages.is_empty() {
@@ -65,16 +71,17 @@ pub fn seed_engine_library(source: &Path, target: &Path, packages: &[ContentId],
             return Err(AdmissionError::refusal(format!("seed_package_excluded: {reason}")));
         }
     }
-    let plan = plan_seed(&source_store, &packages).map_err(AdmissionError::refusal)?;
+    let carried = |key: &VerusStorageAssetKeyV1| !at_case_capture(key);
+    let plan = plan_seed(&source_store, &packages, &carried).map_err(AdmissionError::refusal)?;
     let mut record = json!({"mode":if apply { "applied" } else { "dry_run" },"source":source,"target":target,
         "storages":storage_rows(&source_store, &plan, &physical)?,"objects":plan.objects.len(),"part_files":plan.part_files,
-        "part_bytes_by_inode":plan.part_bytes_by_inode,
+        "part_bytes_by_inode":plan.part_bytes_by_inode,"case_assets_left":plan.assets_left,
         "method":"objects and asset part files hard-linked under their own names; nothing built, read, copied or hashed beyond the typed records walked; no query package",
         "serving_set":"before the first engine version is selected, each seeded name's current version; afterwards exactly the storages the selected engine version reads"});
     if apply {
         let target_store = ObjectStore::open(target).map_err(|e| AdmissionError::tool(format!("target library {}: {e}", target.display())))?;
         let outcome = apply_seed(&source_store, &target_store, &plan).map_err(AdmissionError::refusal)?;
-        let seeded = plan_seed(&target_store, &packages).map_err(AdmissionError::tool)?;
+        let seeded = plan_seed(&target_store, &packages, &carried).map_err(AdmissionError::tool)?;
         record["applied"] = json!({"outcome":outcome,"target_storages":storage_rows(&target_store, &seeded, &physical)?,
             "target_part_bytes_by_inode":seeded.part_bytes_by_inode,"same_inodes":seeded.part_bytes_by_inode == plan.part_bytes_by_inode});
     }
@@ -383,7 +390,7 @@ pub(crate) mod tests {
         }
 
         /// Publish one complete fixture build of `files` (path, text, owner).
-        fn build(&mut self, files: &[(String, String, VerusSourceOwnerV1)]) -> ContentId {
+        pub(crate) fn build(&mut self, files: &[(String, String, VerusSourceOwnerV1)]) -> ContentId {
             self.next += 1;
             let dir = self.root.join(format!("builds/{}", self.next));
             for (path, text, _) in files {

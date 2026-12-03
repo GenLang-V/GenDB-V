@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 24, "trial_bytes": 20000000, "data_bytes": 400000000,
+ "note": {"weakness": "a nation table of 200000 rows in which 50000 nations share each name, with keys 5000 + 7919*i (beyond the 1024-key table): more than 16 nations carry the name $1, so the selection of suppliers scans every nation row for each of the 200000 suppliers (ncount: suppliers x nations)",
+  "where": ["verus/src/agent/plan.rs:264 (nation_keys list only up to 16)", "verus/src/agent/plan.rs:300 (ncount per supplier)"],
+  "why": "Only n_nationkey is declared unique: the nation table may have any number of rows, any keys and repeated names (a table of regions or districts loaded as nations, or a name reused). 200000 suppliers spread uniformly over the nations make the supplier pass the dominant cost; lineitem stays small (about 3M rows, in key order) because the weakness is in the supplier selection. 400 MB is enough: the cost is suppliers x nations, not lineitem."}}

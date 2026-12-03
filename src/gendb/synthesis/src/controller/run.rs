@@ -5,7 +5,8 @@
 //! controller that stops anywhere resumes from its records without replaying a paid author call):
 //!
 //! 1. open the ledger (same request, provider and active limits when resuming); a proven pre-dispatch transport
-//!    refusal may reopen its closure once;
+//!    refusal may reopen its closure once, and so does a closure that an earlier controller made by qualifying past a
+//!    framework failure of qualification ([`qualified_past_framework_failure`]);
 //! 2. return an existing closure, or refuse an unsupported capability before any preparation;
 //! 3. reconcile calls that were dispatched but never settled, from durable receipts or the transport's own records;
 //!    unresolved usage before any submission stops here with `accounting_unresolved`;
@@ -20,7 +21,10 @@
 //!    [`record_operator_stop`], read before every call) stops it; after a call the provider ended
 //!    (rate limit, other API error, exhausted context, refused account) `provider_wait` decides whether to wait for the
 //!    provider, start a fresh provider session, or stop with a named refusal;
-//! 7. qualify eligible trials, best score first, until one qualifies;
+//! 7. qualify eligible trials in the policy's selection order (best score first), until one qualifies; a framework
+//!    failure of qualification judged nothing about its candidate, so no other candidate is qualified in its place: the
+//!    decided stop is recorded (`LedgerState::closing`) and the session stops resumably, and the controller started
+//!    again after the framework is fixed qualifies that candidate and closes with that stop (no author call);
 //! 8. close: the role's resolution, accounting and the summary. A run whose usage is still unknown is summarized
 //!    but stays open (resumable) until usage is reconciled.
 //!
@@ -30,11 +34,14 @@
 use super::ControllerError;
 use super::author::{AuthorCall, AuthorTransport, CandidateSubmission, Capability};
 use super::layout::{INCUMBENT_ITERATION, RunLayout};
-use super::ledger::{Accounting, Call, Ledger, LedgerState, LedgerStop, Receipt, RepairRecord, Trial, TrialStatus, UsageScope, attribute_repeated_checker_failure, framework_failure};
+use super::ledger::{
+    Accounting, Call, Ledger, LedgerState, LedgerStop, Receipt, RepairRecord, Trial, TrialStatus, UsageScope, attribute_repeated_checker_failure, framework_failure,
+    qualification_framework_failure,
+};
 use super::limits::{Limits, Money, SpendPolicy, count_guard};
 use super::provider_wait::{self, ProviderWait};
 use super::records::{self, RecordError};
-use super::role::{PromptInput, QualificationAttempt, RolePolicy, SynthesisRole, call_event, local_jobs_event};
+use super::role::{PromptInput, QualificationAttempt, RolePolicy, SynthesisRole, UnchangedResubmission, call_event, local_jobs_event};
 use super::trajectory::{self, TrajectoryAccounting};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,8 +73,9 @@ impl RunRequest {
     }
 }
 
-/// Why the search stopped (the summary's `reason`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why the search stopped (the summary's `reason`; serialized as [`StopReason::as_str`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StopReason {
     /// The submission guard is reached.
     IterationLimit,
@@ -97,6 +105,11 @@ pub enum StopReason {
     /// The operator recorded a stop of this session (`operator-stop.json`, [`record_operator_stop`]): no further author
     /// call; the session qualifies its best candidate and closes as usual.
     OperatorStop,
+    /// The author ended the step of robust code synthesis: its first unchanged resubmission whose report keeps the form
+    /// ends the session, and that report is the final report (`generalization::step_role::StepPolicy`; one whose report
+    /// breaks the form does not end it). Why the session ended, not whether the step succeeded: that is the objective's
+    /// status (`generalization::score::status`).
+    StepEndedByAuthor,
 }
 
 impl StopReason {
@@ -114,6 +127,7 @@ impl StopReason {
             StopReason::UnchangedAfterContinueObjectiveUnmet => "unchanged_after_continue_objective_unmet",
             StopReason::FreshSession => "fresh_session",
             StopReason::OperatorStop => "operator_stop",
+            StopReason::StepEndedByAuthor => "step_ended_by_author",
         }
     }
 }
@@ -269,6 +283,30 @@ fn record_interruption(call_dir: &Path, call: &Call, recovered: Option<&Receipt>
     Ok(())
 }
 
+/// The feedback events of the session's records as a controller that never stopped holds them (`PromptInput::feedback`;
+/// without them a resumed session would start from its trials only, and its next prompt would say "No earlier
+/// author call in this session"): the incumbent, then per settled call its call event (with what an interruption of it
+/// lost, `role::interruption`), its local-jobs event, and the trials it submitted.
+fn recorded_feedback(layout: &RunLayout, state: &LedgerState) -> Result<Vec<Value>, ControllerError> {
+    let mut events: Vec<Value> = state.incumbent.iter().map(|trial| json!(trial)).collect();
+    let settled = |call_id: u64| state.calls.iter().any(|call| call.id == call_id && call.receipt.is_some());
+    for call in &state.calls {
+        let Some(receipt) = &call.receipt else { continue };
+        let mut event = call_event(call, receipt);
+        if let Some(interrupted) = super::role::interruption(layout, call) {
+            event["interrupted"] = interrupted;
+        }
+        events.push(event);
+        if let Some(jobs) = local_jobs_event(layout, call)? {
+            events.push(jobs);
+        }
+        events.extend(state.trials.iter().filter(|trial| trial.call_id == call.id).map(|trial| json!(trial)));
+    }
+    // A trial without a settled call of its own (none expected) keeps its place after them.
+    events.extend(state.trials.iter().filter(|trial| !settled(trial.call_id)).map(|trial| json!(trial)));
+    Ok(events)
+}
+
 /// Calls found unsettled when the controller (re)started.
 struct UnsettledCalls {
     /// Reserved calls the transport proves were never launched: dispatched again as the same call.
@@ -305,6 +343,9 @@ pub async fn run<A: AuthorTransport, R: SynthesisRole>(
         author.preflight().map_err(author_error("preflight"))?;
         record_predispatch_recovery(&layout, &mut ledger, &capability)?;
     }
+    if ledger.state.closed.as_ref().is_some_and(qualified_past_framework_failure) {
+        reopen_past_qualification_framework_failure(&layout, &mut ledger)?;
+    }
     if let Some(closed) = &ledger.state.closed {
         return Ok(closed.clone());
     }
@@ -329,7 +370,7 @@ pub async fn run<A: AuthorTransport, R: SynthesisRole>(
     session.apply_framework_repairs().await?;
     session.establish_incumbent().await?;
     let stop = session.search(&mut unsettled).await?;
-    let qualification = session.qualify_best().await?;
+    let qualification = session.qualify_best(stop).await?;
     session.close(stop, qualification).await
 }
 
@@ -381,24 +422,85 @@ pub(super) async fn prepare_context<R: SynthesisRole>(role: &mut R, request: &Ru
 
 /// Qualify the eligible candidate frozen at `iteration` with its `evaluation`, or reuse its recorded qualification
 /// (`qualification.json`), so a resumed controller never qualifies a candidate twice. A qualify stage error is the
-/// recorded result (`"qualified": false`).
+/// recorded result (`"qualified": false`). A framework failure ([`QualificationAttempt::framework_failure`]) judged
+/// nothing about the candidate: it is kept beside the iteration ([`framework_failure_record`]), never as its
+/// qualification, and stops the session resumably, so no other candidate is qualified in its place and the controller
+/// started again after the framework is fixed qualifies this candidate again.
 pub(super) async fn qualify_recorded<R: SynthesisRole>(role: &mut R, layout: &RunLayout, iteration: u32, evaluation: &Value) -> Result<QualificationAttempt, ControllerError> {
     let path = layout.qualification(iteration);
-    let result = if path.exists() {
-        records::read_json(&path)?
-    } else {
-        let started = Instant::now();
-        let mut result = match role.qualify(&layout.frozen(iteration), evaluation).await {
-            Ok(result) => result,
-            Err(error) => json!({"qualified":false,"error":error}),
-        };
-        if let Some(fields) = result.as_object_mut() {
-            fields.insert("framework_elapsed_ms".into(), json!(started.elapsed().as_millis() as u64));
-        }
-        records::write_json_atomic(&path, &result)?;
-        result
+    if path.exists() {
+        return Ok(QualificationAttempt { iteration, result: records::read_json(&path)? });
+    }
+    let started = Instant::now();
+    let mut result = match role.qualify(&layout.frozen(iteration), evaluation).await {
+        Ok(result) => result,
+        Err(error) => json!({"qualified":false,"error":error}),
     };
-    Ok(QualificationAttempt { iteration, result })
+    if let Some(fields) = result.as_object_mut() {
+        fields.insert("framework_elapsed_ms".into(), json!(started.elapsed().as_millis() as u64));
+    }
+    let attempt = QualificationAttempt { iteration, result };
+    if attempt.framework_failure() {
+        let record = framework_failure_record(layout, iteration);
+        records::write_json_atomic(&record, &attempt.result)?;
+        return Err(ControllerError::Role {
+            stage: "qualify",
+            detail: format!("the qualification of iteration {iteration} failed in the framework ({}; {}); no other candidate is qualified in its place; resume after the framework is fixed",
+                attempt.result["error"].as_str().unwrap_or_default(), record.display()),
+        });
+    }
+    records::write_json_atomic(&path, &attempt.result)?;
+    Ok(attempt)
+}
+
+/// Where a framework failure of qualification of `iteration` is kept (`qualification-framework-failure[-N].json`
+/// beside its qualification's place).
+fn framework_failure_record(layout: &RunLayout, iteration: u32) -> PathBuf {
+    records::next_free_record(&layout.iteration(iteration), "qualification-framework-failure.json", "qualification-framework-failure")
+}
+
+/// Whether the closing summary `closed` lists a framework failure of qualification: an earlier controller qualified
+/// past it (the next candidate in the selection order was admitted, or none). This controller stops there instead
+/// ([`qualify_recorded`]), and reopens such a closure ([`reopen_past_qualification_framework_failure`]).
+fn qualified_past_framework_failure(closed: &Value) -> bool {
+    closed["qualification"].as_array().is_some_and(|attempts| attempts.iter().any(|attempt| qualification_framework_failure(&attempt["result"])))
+}
+
+/// Reopen a closure made by qualifying past a framework failure of qualification ([`qualified_past_framework_failure`]):
+/// the closure archived in the ledger (`qualification_recoveries`), each such attempt's `qualification.json` set aside
+/// (its candidate is qualified again) and the closure's stop recorded as the closing stop (`LedgerState::closing`). The
+/// run then qualifies in the selection order with the recorded evaluations and closes with that stop: no author call,
+/// no new evaluation. A closure whose stop is not known stays closed.
+fn reopen_past_qualification_framework_failure(layout: &RunLayout, ledger: &mut Ledger) -> Result<(), ControllerError> {
+    let Some(closed) = ledger.state.closed.clone() else { return Ok(()) };
+    let Ok(stop) = serde_json::from_value::<StopReason>(closed["reason"].clone()) else { return Ok(()) };
+    let failed = closed["qualification"].as_array().into_iter().flatten().filter(|attempt| qualification_framework_failure(&attempt["result"]));
+    let mut set_aside = vec![];
+    for iteration in failed.filter_map(|attempt| u32::try_from(attempt["iteration"].as_u64()?).ok()) {
+        let record = layout.qualification(iteration);
+        if record.is_file() {
+            let aside = framework_failure_record(layout, iteration);
+            std::fs::rename(&record, &aside).map_err(|e| RecordError::new(&record, e))?;
+            set_aside.push(aside);
+        }
+    }
+    ledger.state.qualification_recoveries.push(json!({"format_version":1,"recovered_unix_ms":records::now_unix_ms(),"stop":stop,"prior_closed":closed,"set_aside":set_aside,
+        "reason":"an earlier controller qualified past a framework failure of qualification; the selection order is qualified again with the recorded evaluations and the session closes with its recorded stop"}));
+    ledger.state.closing = Some(stop);
+    ledger.state.closed = None;
+    Ok(ledger.save()?)
+}
+
+/// Metadata-only routing check for a workload controller (beside [`predispatch_recovery_available`]): the session's
+/// closure qualified past a framework failure of qualification, so `run` reopens it, or `published` (the summary the
+/// workload recorded for it) did and the recovered closure is not published yet.
+pub fn qualification_recovery_available(root: &Path, published: Option<&Value>) -> Result<bool, ControllerError> {
+    let layout = RunLayout::new(root);
+    if !layout.ledger().exists() {
+        return Ok(false);
+    }
+    let state: LedgerState = records::read_json(&layout.ledger())?;
+    Ok(state.closed.as_ref().is_some_and(qualified_past_framework_failure) || published.is_some_and(qualified_past_framework_failure))
 }
 
 /// The closing summary of a session (`summary.json`, and the ledger closure when accounting is complete).
@@ -687,6 +789,10 @@ impl<A: AuthorTransport, R: SynthesisRole> Session<'_, A, R> {
             records::write_new_json(&self.layout.evaluation(iteration), &evaluation)?;
             evaluation
         };
+        if !self.author.render_only() && self.layout.frozen_candidate(iteration).exists() {
+            let candidate: Value = records::read_json(&self.layout.frozen_candidate(iteration))?;
+            self.role.incumbent_evaluated(&self.layout.frozen(iteration), &candidate, &evaluation).await.map_err(role_error("incumbent evaluated"))?;
+        }
         let mut candidate = record["submission"].clone();
         candidate["incumbent"] = json!({"record":self.layout.incumbent(),"source_session":record["source_session"],"provenance":record["provenance"]});
         self.ledger.state.incumbent = Some(Trial {
@@ -732,8 +838,14 @@ impl<A: AuthorTransport, R: SynthesisRole> Session<'_, A, R> {
 
     /// The search loop: one author call or one submission per step, until something stops it.
     async fn search(&mut self, unsettled: &mut UnsettledCalls) -> Result<StopReason, ControllerError> {
-        self.feedback = self.ledger.state.competing_trials().iter().map(|trial| json!(trial)).collect();
+        // A close that is due (`LedgerState::closing`) ends with its recorded stop: no further author call.
+        if let Some(stop) = self.ledger.state.closing {
+            return Ok(stop);
+        }
+        self.feedback = recorded_feedback(&self.layout, &self.ledger.state)?;
         loop {
+            // The stop decides on facts as they stand now (a role's facts may change during a call or an evaluation).
+            self.refresh_shared_facts().await;
             if let Some(stop) = self.policy.search_stop(&self.context, &self.ledger.state.competing_trials()) {
                 return Ok(stop);
             }
@@ -770,9 +882,18 @@ impl<A: AuthorTransport, R: SynthesisRole> Session<'_, A, R> {
             };
             let trial = self.submit_and_evaluate(call).await?;
             if trial.is_unchanged_resubmission() {
-                let objective = self.policy.objective_status(&self.context, &self.ledger.state.competing_trials());
-                if let Some(stop) = unchanged_resubmission_stop(&objective, &self.ledger.state.trials) {
-                    return Ok(stop);
+                // The role decides on its facts after this submission (the step: the form of its final report).
+                self.refresh_shared_facts().await;
+                match self.policy.unchanged_resubmission(&self.context, &trial) {
+                    UnchangedResubmission::Ends(stop) => return Ok(stop),
+                    // The session goes on; the next call's feedback says why, from the role's facts.
+                    UnchangedResubmission::EndRefused(_) => {}
+                    UnchangedResubmission::ByObjective => {
+                        let objective = self.policy.objective_status(&self.context, &self.ledger.state.competing_trials());
+                        if let Some(stop) = unchanged_resubmission_stop(&objective, &self.ledger.state.trials) {
+                            return Ok(stop);
+                        }
+                    }
                 }
             }
         }
@@ -968,18 +1089,30 @@ impl<A: AuthorTransport, R: SynthesisRole> Session<'_, A, R> {
         Ok(self.role.evaluate(&frozen, &candidate).await.unwrap_or_else(evaluation_error))
     }
 
-    /// Qualify eligible trials (the incumbent included) in ascending score order until one qualifies. A recorded
-    /// evaluation shown for a render-only author ([`RENDER_ONLY_FIELD`]) is never qualified.
-    async fn qualify_best(&mut self) -> Result<Vec<QualificationAttempt>, ControllerError> {
+    /// Qualify eligible trials (the incumbent included) in the policy's selection order until one qualifies. A recorded
+    /// evaluation shown for a render-only author ([`RENDER_ONLY_FIELD`]) is never qualified. When a qualification stops
+    /// the session ([`qualify_recorded`]: a framework failure), the search's `stop` is recorded first as the closing
+    /// stop, so the controller started again closes with it and calls no author (unknown usage is not recorded: it is
+    /// derived again, and the session continues once its calls are reconciled).
+    async fn qualify_best(&mut self, stop: StopReason) -> Result<Vec<QualificationAttempt>, ControllerError> {
         let competing = self.ledger.state.competing_trials();
-        let candidates: Vec<(u32, Value)> = qualification_order(&competing)
+        let candidates: Vec<(u32, Value)> = self.policy.selection_order(&self.context, &competing)
             .into_iter()
             .filter(|trial| trial.evaluation.get(RENDER_ONLY_FIELD).is_none())
             .map(|trial| (trial.iteration, trial.evaluation.clone()))
             .collect();
         let mut attempts = vec![];
         for (iteration, evaluation) in candidates {
-            let attempt = qualify_recorded(self.role, &self.layout, iteration, &evaluation).await?;
+            let attempt = match qualify_recorded(self.role, &self.layout, iteration, &evaluation).await {
+                Ok(attempt) => attempt,
+                Err(error) => {
+                    if stop != StopReason::UsageUnknown {
+                        self.ledger.state.closing = Some(stop);
+                        self.ledger.save()?;
+                    }
+                    return Err(error);
+                }
+            };
             let qualified = attempt.qualified();
             attempts.push(attempt);
             if qualified {
@@ -1049,11 +1182,18 @@ impl<A: AuthorTransport, R: SynthesisRole> Session<'_, A, R> {
             resolution_record: self.layout.resolution(),
             ledger: self.layout.ledger(),
         };
-        let summary = serde_json::to_value(&summary).map_err(|e| RecordError::new(&self.layout.summary(), e))?;
+        let mut summary = serde_json::to_value(&summary).map_err(|e| RecordError::new(&self.layout.summary(), e))?;
         // A session with unknown usage stays open: its calls can be reconciled and the run resumed.
         if complete {
+            self.ledger.state.closing = None;
             self.ledger.state.closed = Some(summary.clone());
             self.ledger.save()?;
+        }
+        // The role's records derived from the closed session; a failure is recorded with the summary, never fails it.
+        match self.role.session_closed(&summary).await {
+            Ok(Value::Null) => {}
+            Ok(written) => summary["role_records"] = written,
+            Err(error) => summary["role_records"] = json!({"error":error}),
         }
         records::write_json_atomic(&self.layout.summary(), &summary)?;
         Ok(summary)

@@ -1,5 +1,5 @@
 //! The registry of the storage-aware verified path: one structured index of the reusable definitions and interfaces
-//! that storage crates, query crates (fixed entry v4/v5) and engine crates (fixed engine entry v1) are assembled from,
+//! that storage crates, query crates (fixed entry v6/v7; v4/v5 before the pool runtime) and engine crates (fixed engine entry v1) are assembled from,
 //! and the one physical definition of the stored-parts read interface ([`STORED_PARTS_SOURCE`],
 //! `registry/verus/stored.rs`).
 //!
@@ -30,7 +30,7 @@
 //!
 //! A crate is assembled in one [`ConstraintMode`]: without declared integrity constraints (a query crate of a request
 //! that declares none, and every storage crate that does not opt in), or under the request's declared constraints (a
-//! query crate of the fixed entry v5, a storage crate of the storage entry v2), which carries the generated
+//! query crate of the fixed entry v7, a storage crate of the storage entry v2), which carries the generated
 //! `gendb_constraints.rs` and its kind's constrained entry instead of the unconstrained one. Each definition names the
 //! modes whose crates carry it.
 //! Engine crates exist only under declared constraints (their entry's claim is stated under them).
@@ -50,7 +50,7 @@ pub const STORAGE_PLACEHOLDER: &str = "<storage>";
 pub enum CrateKind {
     /// A storage crate: one storage's declaration, interface and builder, and the fixed storage entry.
     Storage,
-    /// A query crate of the fixed entry v4: one statement, its query code and the interfaces of the storages it reads.
+    /// A query crate of the fixed entry v6 or v7: one statement, its query code and the interfaces of the storages it reads.
     Query,
     /// An engine crate of the fixed engine entry v1: one engine for the whole schema (statements arrive as AST bytes at
     /// call time), its code and the interfaces of the storages it reads.
@@ -61,9 +61,9 @@ pub enum CrateKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConstraintMode {
-    /// No declared constraint assumed: query entry v4, storage entry v1.
+    /// No declared constraint assumed: query entry v6 (v4 before the pool runtime), storage entry v1.
     Unconstrained,
-    /// Under the declared constraints: query entry v5 or storage entry v2, with `gendb_constraints.rs`.
+    /// Under the declared constraints: query entry v7 (v5 before the pool runtime) or storage entry v2, with `gendb_constraints.rs`.
     Declared,
 }
 
@@ -78,8 +78,9 @@ const DECLARED: &[ConstraintMode] = &[ConstraintMode::Declared];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Presence {
-    /// Byte for byte the same text in a storage crate and in every query crate that reads that storage: the
-    /// dependency closure of the storage's interface (compared at admission). Equal text is not enough on its own for
+    /// The same text in a storage crate and in every query crate that reads that storage, by identity form (byte for
+    /// byte, without the bodies of generated proofs: `gendb_artifacts::verus::identity_form`): the dependency closure
+    /// of the storage's interface (compared at admission). Equal text is not enough on its own for
     /// equal meaning (Rust resolves methods through every `impl` of the crate, and some macros expand differently per
     /// crate): the claim also rests on the central author-source rules (`gendb_verification::verus::scan_source`:
     /// implementation ownership, the supported macros) holding for every author file of both builds, and on the same
@@ -408,16 +409,16 @@ pub const DEFINITIONS: &[Definition] = &[
         ],
         summary: "The fixed storage entry v2 (opt-in `uses_declared_constraints`): the storage entry's claim, with the \
                   builder's input also from a full database satisfying the run's declared constraints (`source_witnessed`, \
-                  the user's declaration, never checked against the data). Facts reach the delivered columns only through \
+                  the user's declaration, tested on the source data with DuckDB at load, not proved). Facts reach the delivered columns only through \
                   that witness, by row position. The storage applies only to runs with exactly that declaration set.",
     },
     Definition {
-        name: "query_entry",
+        name: "query_entry_v6",
         crate_path: Some("gendb_entry.rs"),
         presence: Presence::QueryOnly,
         modes: UNCONSTRAINED,
         role: Role::FixedClaim,
-        origin: Origin::Source { path: "verification/obligations/query_entry.rs" },
+        origin: Origin::Source { path: "verification/obligations/query_entry_v6.rs" },
         items: &[
             "Answer",
             "capacity_domain",
@@ -431,16 +432,17 @@ pub const DEFINITIONS: &[Definition] = &[
             "theorem_end_to_end",
             "corollary_inside_capacity",
         ],
-        summary: "The fixed query entry v4: the v3 SQL claim (result, exact error, capacity, parameter domain, template) for \
-                  every database whose stored relations the stored parts represent.",
+        summary: "The fixed query entry v6 (the query entry v4 on the pool runtime: fork_join's tasks run on the process's \
+                  worker pool, a task may allocate): the v3 SQL claim (result, exact error, capacity, parameter domain, \
+                  template) for every database whose stored relations the stored parts represent.",
     },
     Definition {
-        name: "query_entry_v5",
+        name: "query_entry_v7",
         crate_path: Some("gendb_entry.rs"),
         presence: Presence::QueryOnly,
         modes: DECLARED,
         role: Role::FixedClaim,
-        origin: Origin::Source { path: "verification/obligations/query_entry_v5.rs" },
+        origin: Origin::Source { path: "verification/obligations/query_entry_v7.rs" },
         items: &[
             "Answer",
             "capacity_domain",
@@ -454,9 +456,10 @@ pub const DEFINITIONS: &[Definition] = &[
             "theorem_end_to_end",
             "corollary_inside_capacity",
         ],
-        summary: "The fixed query entry v5: the entry v4 claim for every database whose stored relations the stored parts \
-                  represent and that satisfies the declared integrity constraints (`bound_db` adds \
-                  `constraints_hold(declared_db(db))`, the user's declaration, never checked against the data).",
+        summary: "The fixed query entry v7 (the query entry v5 on the pool runtime): the entry v6 claim for every database \
+                  whose stored relations the stored parts represent and that satisfies the declared integrity constraints \
+                  (`bound_db` adds `constraints_hold(declared_db(db))`, the user's declaration, tested on the source data \
+                  with DuckDB at load, not proved).",
     },
     Definition {
         name: "stores",
@@ -597,22 +600,28 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition {
         name: "parallel",
         crate_path: Some("gendb_entry/parallel.rs"),
-        presence: Presence::Shared,
+        presence: Presence::PerKind,
         modes: EVERY_MODE,
         role: Role::Library,
-        origin: Origin::Source { path: "verification/obligations/gendb_entry/parallel.rs" },
+        origin: Origin::Source { path: "verification/obligations/pool/parallel.rs" },
         items: &["WorkerTask", "fork_join", "Dispatch", "MAX_WORKERS"],
-        summary: "The verified fork/join: the only way to run work on other threads.",
+        summary: "The verified fork/join: the only way to run work on other threads. Its text follows the crate's parallel \
+                  runtime: the process's worker pool of the runtime crate gendb_rt in query crates (entries v6 and v7, this \
+                  source), one new thread per task in every other crate (verification/obligations/gendb_entry/parallel.rs). \
+                  So it is in no storage closure: no closure file names it, and a storage interface may not (refusal rule \
+                  interface_names_parallel_runtime).",
     },
     Definition {
         name: "runtime_outcomes",
         crate_path: Some("gendb_entry/runtime.rs"),
-        presence: Presence::Shared,
+        presence: Presence::PerKind,
         modes: EVERY_MODE,
         role: Role::Library,
-        origin: Origin::Source { path: "verification/obligations/gendb_entry/runtime.rs" },
+        origin: Origin::Source { path: "verification/obligations/pool/runtime.rs" },
         items: &["QueryError", "WorkerFailure"],
-        summary: "Build and query errors; `WorkerFailed` needs the runtime's private token.",
+        summary: "Build and query errors; `WorkerFailed` needs the runtime's private token (on the pool runtime none \
+                  exists). Follows the crate's parallel runtime, like `parallel` (this source in query crates, \
+                  verification/obligations/gendb_entry/runtime.rs in every other crate): in no storage closure.",
     },
     Definition {
         name: "work_helpers",

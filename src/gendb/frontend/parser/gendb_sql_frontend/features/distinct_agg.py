@@ -1,6 +1,6 @@
 """``agg(DISTINCT x)``: ``COUNT``, ``SUM`` and ``AVG`` over the non-NULL values, one per SQL not-distinct class
 (Verus ``spec::equality::distinct_vals``: ``1.0`` and ``1.00`` are one value, the first occurrence represents it,
-reference choice R1).  The node is ``DistinctAgg(inner)`` with the inner aggregate's type.  ``MIN``/``MAX(DISTINCT
+a choice of the reference semantics).  The node is ``DistinctAgg(inner)`` with the inner aggregate's type.  ``MIN``/``MAX(DISTINCT
 x)`` equal ``MIN``/``MAX(x)`` and are normalized to them.
 """
 

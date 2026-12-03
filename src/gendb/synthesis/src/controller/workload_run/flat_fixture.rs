@@ -90,6 +90,8 @@ fn flat_request(root: &Path) -> WorkloadRequest {
             preflight_from: None,
             reselect_from: None,
             continue_from: None,
+            cases_from: None,
+            findings: None,
         }],
         hardware: Hardware { threads: vec![1, 2] },
         max_concurrent_queries: 1,
@@ -108,6 +110,7 @@ fn flat_request(root: &Path) -> WorkloadRequest {
         // No worker runs: the preflight is the statement check, and the render-only author's submission is refused.
         validation: serde_json::from_value(json!({"kind":"formal_proofs","numeric_relative_tolerance":"1e-9","required_engines":[],"saved_answers":[]})).unwrap(),
         engine: None,
+        cases: None,
     }
 }
 

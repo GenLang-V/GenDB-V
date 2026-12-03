@@ -23,7 +23,7 @@
 //!   engine folder; null without a seed), `out_of_the_box` (the primary seed's code frozen for this workload when the
 //!   run was prepared: `status` `refused` | `not_assembled` | `not_verified` | `verified`, `step`, `first_errors`,
 //!   `record`; null when not tried) and `record` (the side's record);
-//! - `cells`, `score`: the head's recorded cells (`engine::score::CellResult`) and score (`engine::tree::RecordedScore`)
+//! - `cells`, `score`: the head's recorded cells (`evaluation::cell::CellResult`) and score (`engine::tree::RecordedScore`)
 //!   at `scale`; null for a check workload (never timed);
 //! - `totals_ms`, `targets_ms`: the head's total and the faster baseline's total in ms per worker count (keys: the
 //!   worker counts as text), as the score counts them (an unfinished cell counts the call limit); null for a check

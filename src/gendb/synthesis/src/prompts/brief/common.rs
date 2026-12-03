@@ -27,12 +27,12 @@ use gendb_verification::admission::execution::CHILD_TIMEOUT_SECONDS;
 use gendb_frontend::ast::ConstraintDef;
 use gendb_verification::admission::{AdmissionError, FailureClass, Statement};
 use gendb_verification::obligations::{
-    PROVED_PROPERTIES, QUERY_ENTRY_V5, QUERY_THEOREMS, QueryEntry, STORAGE_ENTRY_DERIVED, STORAGE_ENTRY_DERIVED_V2, STORAGE_ENTRY_V1, STORAGE_ENTRY_V2, STORAGE_THEOREMS, StorageEntry,
+    PROVED_PROPERTIES, QUERY_THEOREMS, QueryEntry, STORAGE_ENTRY_DERIVED, STORAGE_ENTRY_DERIVED_V2, STORAGE_ENTRY_V1, STORAGE_ENTRY_V2, STORAGE_THEOREMS, StorageEntry,
     query_entry,
 };
 use gendb_verification::verus::{
-    ALLOWED_ATTRIBUTES, ALLOWED_EXTERNAL_TRAITS, ALLOWED_VERIFIER_ATTRIBUTES, FrameworkSource, FrozenCrate, SUPPORTED_DERIVES, SUPPORTED_MACROS, VERUS_REFUSAL_RULES, VerusMode, VerusToolchain,
-    verus_args, verus_pin,
+    ALLOWED_ATTRIBUTES, ALLOWED_EXTERNAL_TRAITS, ALLOWED_VERIFIER_ATTRIBUTES, FrameworkSource, FrozenCrate, ParallelRuntime, SUPPORTED_DERIVES, SUPPORTED_MACROS, VERUS_REFUSAL_RULES, VerusMode,
+    VerusToolchain, verus_args, verus_pin,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,9 +79,9 @@ pub struct FixedFiles {
 }
 
 impl FixedFiles {
-    /// The run declares integrity constraints (query entry v5).
+    /// The run declares integrity constraints (query entry v7, v5 before the pool runtime).
     pub fn constrained(&self) -> bool {
-        self.query == QUERY_ENTRY_V5
+        self.query.constrained
     }
 }
 
@@ -95,7 +95,7 @@ pub fn write_fixed_files(contract: &Path, statement: &Statement) -> Result<Fixed
         query,
         query_entry: fixed.join("query_entry.rs"),
         storage_entry: fixed.join("storage_entry.rs"),
-        storage_entry_v2: (query == QUERY_ENTRY_V5).then(|| fixed.join("storage_entry_v2.rs")),
+        storage_entry_v2: query.constrained.then(|| fixed.join("storage_entry_v2.rs")),
         storage_entry_derived: fixed.join("storage_entry_derived.rs"),
         stored: fixed.join("stored.rs"),
         nullable: has_nullable_column(&statement.instance.doc.tables),
@@ -156,14 +156,14 @@ fn storage_entry_obligations(storage_entry: &Path) -> Value {
             {"attempt":"read stored bytes other than through extents","prevented_by":"StoredParts is private; only extent calls return data, each counted"}]})
 }
 
-/// The query obligations of the run's query entry (v4, or v5 under declared integrity constraints): what a query
+/// The query obligations of the run's query entry (v6, or v7 under declared integrity constraints): what a query
 /// author provides and the fixed final claim.
 pub fn query_obligations(fixed: &FixedFiles) -> Value {
     let entry = fixed.query;
     let mut obligations = json!({"format_version":1,"fixed_entry":fixed.query_entry,
         "author_items":entry.author_obligations,
         "claim_items":QUERY_CLAIM_ITEMS.iter().map(|n| quoted_item(entry.source, n)).collect::<Vec<_>>(),
-        "theorems":QUERY_THEOREMS,"trusted_assumptions":entry.trusted_assumptions,"proved_properties":PROVED_PROPERTIES});
+        "theorems":QUERY_THEOREMS,"trusted_assumptions":entry.trusted_assumptions,"proved_properties":entry.proved_properties});
     if fixed.constrained() {
         obligations["identity"] = json!(entry.identity);
     }
@@ -225,7 +225,7 @@ pub fn integrity_constraints(statement: &Statement, fixed: &FixedFiles, framewor
             .collect();
     json!({"format_version":1,
         "trust":{"mode":statement.integrity_constraints.as_ref().map(|c| c.trust.clone()),"constraints_digest":statement.key_v4.constraints_digest(),
-            "basis":"the request's declarations are the user's assumption about the full source tables at the recorded source versions, in SQLSpec's meaning (constraints_hold(declared_db(db))). GenDB checks only their form (the frontend binder's PostgreSQL rules, one constraint per declaration, the CHECK subset, constraints_wf by compute in lemma_declared_schema); it never reads the data to check them and PostgreSQL never validated them. If they are false on the data, the claims say nothing about that data",
+            "basis":"the request's declarations are the user's assumption about the full source tables at the recorded source versions, in SQLSpec's meaning (constraints_hold(declared_db(db))). For the proofs GenDB checks only their form (the frontend binder's PostgreSQL rules, one constraint per declaration, the CHECK subset, constraints_wf by compute in lemma_declared_schema); no proof reads the data. When the data is loaded through a workload folder (validate_constraints, on by default), GenDB tests them once on the source files with DuckDB at default settings and stops on a violation: a test of those files, not a proof; PostgreSQL never validated them. If they are false on the data, the claims say nothing about that data",
             "trusted_assumption":"declared_integrity_constraints (final-claim.json trusted_assumptions; obligations.json storage_entry_v2)",
             "authors_cannot_change_them":"the declarations come only from the request; gendb_constraints.rs and the entries are framework files generated from them and byte-compared at admission"},
         "declarations":declarations,
@@ -264,7 +264,7 @@ pub fn integrity_constraints(statement: &Statement, fixed: &FixedFiles, framewor
 pub fn constraints_fact(statement: &Statement, file: &Path) -> Value {
     let mut fact = statement.integrity_constraints_json();
     fact["details"] = json!(file);
-    fact["in_words"] = json!("every query crate of this run uses the fixed entry v5: bound_db assumes these declarations on the whole database; a storage may opt in (uses_declared_constraints, storage entry v2) and then applies only to runs with exactly these declarations; the declarations are never checked against the data");
+    fact["in_words"] = json!("every query crate of this run uses the fixed entry v5: bound_db assumes these declarations on the whole database; a storage may opt in (uses_declared_constraints, storage entry v2) and then applies only to runs with exactly these declarations; the proofs assume the declarations; GenDB tests them once on the source data with DuckDB when the data is loaded through a workload folder (validate_constraints, on by default), a test and not a proof");
     fact
 }
 
@@ -404,10 +404,9 @@ pub fn data_facts(capture: &PreparedSource, schema: &[TableDef]) -> Value {
 /// How a nullable column is delivered and stored (author inputs of a schema with a nullable column).
 pub const NULLABLE_COLUMN_MEANING: &str = "a nullable column is delivered and stored with its validity, one byte per row (0: the row is SQL NULL, and its value bytes mean nothing): in gendb_source.rs field t{j}_f{k} has the validity t{j}_v{k} and row i is or_null(t{j}_v{k}[i], value); a flat storage has one more U8 part per nullable column (<COLUMN>_VALIDITY, read_<column>_validity), and its value readers state the value of every row that is not NULL";
 
-/// The data facts a query author receives (`data.json`): the schema, storability and row counts of
-/// [`data_facts`], without the source files and without any statistics of the source data. Query authors learn about
-/// the data only from the storages' contracts and descriptions, and new storages are built from admitted
-/// storages, never from the source.
+/// The data facts a query author receives (`data.json`): the schema, storability and row counts of [`data_facts`],
+/// without the source files and without any statistics of the source data. Query authors learn about the data only from
+/// the storages' contracts and descriptions, and new storages are built from admitted storages, never from the source.
 pub fn query_data_facts(capture: &PreparedSource, schema: &[TableDef]) -> Value {
     let mut facts = data_facts(capture, schema);
     for table in facts["tables"].as_array_mut().into_iter().flatten() {
@@ -431,12 +430,16 @@ pub fn query_data_facts(capture: &PreparedSource, schema: &[TableDef]) -> Value 
     facts
 }
 
+/// What a query author of the step reads about the source data's statistics (`data.json` `unavailable`): the given data's
+/// profile is the step's, the storages' contracts stay what the code may rely on.
+pub const STEP_SOURCE_STATISTICS: &str = "in this step GenDB also gives you the given database's data profile (CURRENT FACTS, Data profile): facts of that one database, promised by nothing; what your code may rely on still comes from the storages' contracts (represents, the readers' specifications) and descriptions (layout, data_policy, sizes) in storages.json";
+
 /// What a query author reads about a nullable column (`data.json`, a schema with a nullable column).
 pub const QUERY_NULLABLE_MEANING: &str = "a nullable column's NULL rows are Val::Null in the database and in every storage's stored_relations; how a storage holds them is stated by its interface (represents and readers)";
 
 /// The source data facts computed at import (min/max, estimated distinct counts, sortedness, key density per column),
-/// given only to the workload storage author: the prepared root's `data-facts.json`, written once at
-/// preparation (`gendb_storage::import::facts`); a root prepared before facts existed says they are unavailable.
+/// given only to the workload storage author: the prepared root's `data-facts.json`, written once at preparation
+/// (`gendb_storage::import::facts`); a root prepared before facts existed says they are unavailable.
 pub fn source_data_facts(capture: &PreparedSource) -> Value {
     let path = capture.data_facts_path();
     match fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) {
@@ -471,8 +474,8 @@ pub fn storage_budget(
 }
 
 /// The proof-library catalog of `files` (framework library files as they appear under `src_dir`) in
-/// `<contract>/proof-library/`.
-pub fn write_proof_library(contract: &Path, src_dir: &Path, files: &[FrameworkSource]) -> Result<(), AdmissionError> {
+/// `<contract>/proof-library/`, with the proof patterns for crates on `runtime`.
+pub fn write_proof_library(contract: &Path, src_dir: &Path, files: &[FrameworkSource], runtime: ParallelRuntime) -> Result<(), AdmissionError> {
     let library = contract.join("proof-library");
     fs::create_dir_all(library.join("files")).map_err(AdmissionError::tool)?;
     let mut index = vec![];
@@ -486,7 +489,7 @@ pub fn write_proof_library(contract: &Path, src_dir: &Path, files: &[FrameworkSo
     }
     write(&library.join("index.json"), &json!({"format_version":1,"files":index,
         "use":"every file is framework text of your crates and the authority; look items up in the per-file catalogs (extracted lexically: signature, requires, ensures, decreases, first doc line) and read the regions you need"}))?;
-    write(&library.join("patterns.json"), &super::patterns::patterns())
+    write(&library.join("patterns.json"), &super::patterns::patterns(runtime))
 }
 
 /// The role of a framework file in the author's proof library.
@@ -505,9 +508,25 @@ pub fn library_role(path: &str) -> &'static str {
     }
 }
 
-/// Parallelism: fork_join, worker restrictions and the stored-parts rule inside workers.
-pub fn parallel(worker_counts: &[usize]) -> Value {
+/// Parallelism: fork_join, what a task may do and the stored-parts rule inside tasks, for a crate on `runtime` (query
+/// authors: the pool of their query entry; storage and engine authors: one thread per task).
+pub fn parallel(worker_counts: &[usize], runtime: ParallelRuntime) -> Value {
     let max_workers = gendb_runtime::abi::MAX_WORKERS;
+    if runtime == ParallelRuntime::Pool {
+        return json!({"format_version":2,
+            "mechanism":"gendb_entry::parallel::fork_join(&mut Dispatch, Vec<T: WorkerTask>) gives every task to the process's worker pool and joins each before it returns; it always returns Ok, with each output satisfying its task's post, in task order. A pool thread starts when a task waits and no idle pool thread can take it (at most workers threads take tasks), and stays for the later calls of the process; between calls the threads hold no task. Several calls per query are allowed",
+            "max_workers":max_workers,"configured_worker_counts":worker_counts,
+            "theorem_scope":format!("query receives workers in [1, {max_workers}]; the proof covers every such count; runs at the configured counts are tests only"),
+            "author_obligations":"you choose the partition and the merge and prove coverage (every row exactly once) and the merge; fork_join guarantees each task's own post",
+            "worker_count":"workers is the MOST tasks that run at one time, not a requirement. Give fork_join as many tasks as the balance of the work needs: there is no bound on the tasks of one call; at most workers of them run at one time, and a waiting task goes to the next free pool thread, so many small tasks balance uneven work. Fewer tasks, or a serial path without fork_join, is fine where it is faster",
+            "task":"WorkerTask::run is a plain verified function: a task may allocate (Vec::new, Vec::with_capacity, push, vec![x; n]), free and call any verified function. Allocate a task's buffers inside the task, at the size the task needs; do not allocate them on the calling thread and do not round sizes up for the allocator. declared_rows is no_unwind",
+            "failure":"an allocation that fails, or any other unwind, ends the process, on any thread (call_progress): no status and no rows, never a wrong answer. WorkerFailure and QueryError::WorkerFailed remain as types; no code creates a WorkerFailure",
+            "shared_data":"a task is Send + 'static and owns what it captures; share read-only data between tasks with Arc; a task cannot call fork_join itself (it has no Dispatch)",
+            "stored_parts":"extent calls need &mut StoredParts: request the extents on the calling thread and move the returned &'static slices into the tasks",
+            "work_helpers":"gendb_entry::work (text_bytes, text_eq; filled, put, TaskBuffer: written for the earlier runtime, where a task could not allocate) stays usable; its text is shared with storage crates",
+            "result_format":"a query may answer Answer::Columns(gendb_entry::results::ResultColumns) instead of Answer::Rows: one vector per output column (Int, Num at one scale, Date, Text as offsets + bytes, or Values of EVal), no allocation per row; its rows are the fixed results::columns_view and the claim also needs results::columns_wf (every column holds rows values); results::push_text and lemma_columns_view_eq help",
+            "progress_assumption":"call_progress (trusted assumption: sufficient memory, stack and threads): a call returns a status only if, on the calling thread and in every task, its may-unwind calls and allocations succeed, no stack is exhausted and the pool can start its threads; otherwise the process aborts and the call has no outcome (not Capacity)"});
+    }
     json!({"format_version":1,
         "mechanism":"gendb_entry::parallel::fork_join(&mut Dispatch, Vec<T: WorkerTask>) runs one thread per task (at most MAX_WORKERS) and joins every handle before it returns; on Ok each output satisfies its task's post; several calls per query or build are allowed",
         "max_workers":max_workers,"configured_worker_counts":worker_counts,
@@ -522,14 +541,18 @@ pub fn parallel(worker_counts: &[usize]) -> Value {
 }
 
 /// How queries are timed and assets built in local trials/profiles and official evaluations, the profiling the tools
-/// give and the compiler controls of both manifests: both roles' `performance.json`.
-pub fn measurement_protocol(worker_counts: &[usize]) -> Value {
+/// give and the compiler controls of both manifests: both roles' `performance.json`, for queries on `runtime`.
+pub fn measurement_protocol(worker_counts: &[usize], runtime: ParallelRuntime) -> Value {
+    let threads = match runtime {
+        ParallelRuntime::Pool => "fork_join gives all its tasks to the process's worker pool at once, in task order, and the calling thread is one of the call's workers: it and up to workers - 1 pool threads take the tasks one at a time (at 1 worker the calling thread runs every task itself); a pool thread starts when a fork_join has more tasks than the pool has threads for it, normally in the warm call of each worker count, and stays for the hot calls, so thread creation is normally outside the timed hot calls; within a call, idle pool threads spin up to 200 us before they sleep, so a fork_join that follows a shorter serial part finds them awake; memory a task frees stays with the process's allocator for the next call (glibc keeps freed memory: trim threshold off, mmap threshold 32 MiB; a buffer of 32 MiB or more is mapped and unmapped by each call); each pool thread binds itself to one physical core when it starts (the first threads on distinct cores, alternating the NUMA nodes from node 0); the code outside fork_join runs on the calling thread, which GenDB binds in a 1-worker call to the NUMA node that holds most of the stored pages (a wider call leaves it unbound); workers is the most tasks running at one time and the task count of each fork_join call is your choice (no bound), so a serial path is allowed where it is faster (parallel.json)",
+        ParallelRuntime::ThreadsPerCall => "fork_join spawns fresh OS threads on every call (no pool) and joins them before returning, so thread creation is inside the timed call; the framework does no CPU pinning or NUMA placement; workers is the count the call may use and the task count of each fork_join call (1..=MAX_WORKERS) is your choice, so a serial path is allowed where it is faster (parallel.json)",
+    };
     json!({"execution_environment":{"timed_call":"wall time of one library query call over the mapped storage parts; storage builds, compile, process start and result decoding are excluded",
             "process":"one child process per evaluation or trial runs every binding, then every worker count, then every repetition, in sequence over the same mappings",
             "stored_parts":"read-only file mappings made lazily once per child with the kernel's normal readahead and kept for the whole child; cached pages are never dropped, so the warm call may fault pages in from the device while hot calls read pages already in the page cache and already touched by earlier calls of the same child; no cold-cache time is measured",
-            "threads":"fork_join spawns fresh OS threads on every call (no pool) and joins them before returning, so thread creation is inside the timed call; the framework does no CPU pinning or NUMA placement; workers is the count the call may use and the task count of each fork_join call (1..=MAX_WORKERS) is your choice, so a serial path is allowed where it is faster (parallel.json)",
+            "threads":threads,
             "asset_build":format!("each storage asset (and each tiny input) is built by the storage's compiled library with workers = the largest configured worker count ({}); build_wall_ns is that build's wall time, recorded with the storage and never charged to query time", worker_counts.iter().max().map_or("none".into(), usize::to_string))},
-        "profiling":{"tools":"profile: 1 warm + 1 measured call with per-call wall, dispatch ranges, process user/system CPU and calling_thread_share_permille; trial: 1 warm + hot_calls hot calls per cell (default 1; one sample has no spread estimate) with per-use storage requests (requests, elements, bytes) and process device reads",
+        "profiling":{"tools":"profile: 1 warm + 1 measured call with per-call wall, dispatch ranges, process user/system CPU and calling_thread_share_permille, and the measured call's fork_join calls in order (each one's tasks, wall, sum and longest task time, delay to its first task and threads that ran its tasks, and the calling thread's serial time before it); trial: 1 warm + hot_calls hot calls per cell (default 1; one sample has no spread estimate) with per-use storage requests (requests, elements, bytes) and process device reads",
             "local_jobs":"trial and profile run at any configured worker count and admission binding as often as useful; they never count as submissions and are never the official measurement (tools.json)",
             "external":"the compiled query library runs only inside the framework's worker child (trial, profile, evaluation); the framework supplies no hardware-counter profiler"},
         "compiler_controls":{"manifest_field":"compiler (query and storage manifests)","supported":{"opt_level":"rustc -C opt-level 0..=3 (default 3)","target_cpu":"rustc -C target-cpu (e.g. native; default rustc's)"},
@@ -547,6 +570,13 @@ pub fn rules() -> Value {
             "meaning":"the scanner's own allowlists: every other macro, derive, attribute or external trait implementation is refused (refusal_list says why)"},
         "consequence_for_impls":"implement methods and traits only for types defined at the top level of the same file's verus! block (or your own trait for any type); the traits you may implement are the ones defined at the top level of that same file and supported.external_traits (no Drop, PartialEq, Ord, Hash, Iterator, fmt or operator impls: write a named function, or derive PartialEq/Eq); your own traits may declare associated types without bounds (no `type A: Bound;`, no where clause on the trait); write a generic parameter instead of an `impl Trait` type; for a type you do not define there (framework, std/vstd, another storage root's interface types) write a free function",
         "scope":"a lexical scan of every author file (query agent/**, storage stores/<name>/interface/** and builder/**, and every interface copy in a query crate) with comments and literals removed; framework files are generated and not scanned; the scan is enforced at freeze and again at admission"})
+}
+
+/// The pinned toolchain's folder and its vstd source directory (when installed on this host), for CURRENT FACTS, Paths.
+pub fn toolchain_paths() -> Option<(std::path::PathBuf, Option<std::path::PathBuf>)> {
+    let toolchain = VerusToolchain::from_env().ok()?;
+    let vstd = toolchain.home.join("verus/src").join(format!("verus-{}", toolchain.pin.verus.commit)).join("source/vstd");
+    Some((toolchain.home.clone(), vstd.is_dir().then_some(vstd)))
 }
 
 /// The pinned vstd source directory, or why there is none on this host.
@@ -569,14 +599,25 @@ const DIRECT_VERUS_TEMPLATE: &str = include_str!("direct_verus.sh");
 /// The argv options `verus_args` would pass for a crate of `kind` in verify mode, after its crate root and without
 /// the two JSON output options, so that rust_verify prints its human-readable diagnostics.
 fn direct_verus_options(kind: CrateKind, out: &Path) -> Result<String, AdmissionError> {
-    let krate = FrozenCrate::from_recorded_author_files(PathBuf::from("crate"), vec![], vec!["lib.rs".into()]);
+    let mut krate = FrozenCrate::from_recorded_author_files(PathBuf::from("crate"), vec![], vec!["lib.rs".into()]);
+    krate.runtime = crate_runtime(kind);
     let argv = verus_args(&krate, &crate_options(kind, &CompilerChoice::default()), VerusMode::Verify, out).map_err(AdmissionError::tool)?;
     Ok(argv[1..].iter().filter(|a| !matches!(a.as_str(), "--output-json" | "--error-format=json")).map(|a| shell_word(a)).collect::<Vec<_>>().join(" "))
 }
 
+/// The parallel runtime of the crates of `kind` an author writes: query crates are on the pool (query entries v6 and
+/// v7: their argv imports the runtime crate), storage and engine crates on one thread per task.
+fn crate_runtime(kind: CrateKind) -> ParallelRuntime {
+    match kind {
+        CrateKind::Query => gendb_verification::obligations::QUERY_ENTRY_V6.runtime,
+        CrateKind::Storage | CrateKind::Engine => ParallelRuntime::ThreadsPerCall,
+    }
+}
+
 /// Write the executable direct-verification helper into `run_dir` (the directory direct runs start from) and return
-/// its path.
+/// its path. The runtime crate that query crates import is built first, so its files exist for direct runs.
 fn write_direct_verus(run_dir: &Path, toolchain: &VerusToolchain, environment: &str) -> Result<PathBuf, AdmissionError> {
+    gendb_verification::verus::ensure_runtime_crate(toolchain).map_err(AdmissionError::tool)?;
     let script = DIRECT_VERUS_TEMPLATE
         .replace("@RUN_DIR@", &shell_word(&run_dir.display().to_string()))
         .replace("@QUERY_OPTIONS@", &direct_verus_options(CrateKind::Query, run_dir)?)
@@ -597,7 +638,8 @@ pub fn toolchain_file(workspace: &Path, query_crate: &Path) -> Result<Value, Adm
     fs::create_dir_all(&tmp).map_err(AdmissionError::tool)?;
     let environment = toolchain.environment(&tmp).iter().map(|(k, v)| shell_word(&format!("{k}={v}"))).collect::<Vec<_>>().join(" ");
     let command = |kind: CrateKind, crate_dir: &Path, mode: VerusMode, out: &Path| -> Result<String, AdmissionError> {
-        let krate = FrozenCrate::from_recorded_author_files(crate_dir.to_path_buf(), vec![], vec!["lib.rs".into()]);
+        let mut krate = FrozenCrate::from_recorded_author_files(crate_dir.to_path_buf(), vec![], vec!["lib.rs".into()]);
+        krate.runtime = crate_runtime(kind);
         let argv = verus_args(&krate, &crate_options(kind, &CompilerChoice::default()), mode, out).map_err(AdmissionError::tool)?;
         Ok(format!("env -i {environment} {} {}", shell_word(&toolchain.rust_verify.display().to_string()), argv.iter().map(|a| shell_word(a)).collect::<Vec<_>>().join(" ")))
     };
@@ -621,7 +663,8 @@ pub fn toolchain_file(workspace: &Path, query_crate: &Path) -> Result<Value, Adm
             "usage":"direct-verus.sh query|storage CRATE_DIR [rust_verify options]: the pinned rust_verify on CRATE_DIR/src/lib.rs with the environment and options of query_crate.verify or storage_crate.verify, human-readable diagnostics instead of JSON, run from this directory",
             "completion":"it stays in the foreground until rust_verify exits, passes through all of rust_verify's output, then prints `direct-verus: rust_verify exit status N` and exits with N (0 only when rust_verify reported no error in what it checked). Every failure returns as soon as rust_verify exits, including refused options, which exit 255 after one `Error:` line and no verification summary",
             "run":"call it as an ordinary foreground Bash command and read its output and exit status when the call returns; to shorten long output, redirect it (`> <log> 2>&1`) and read the log after the call returns, never while it runs. The Bash call's timeout does not stop it (a call reaching its timeout is moved to the background and keeps running); bound it yourself below the call's timeout with `timeout -k 10 <seconds>` before the script: the TERM reaches the script, which stops rust_verify's group. Do not start it in the background and poll a log for completion text: text that never appears (for example after a refused option) makes the poll wait for its whole timeout",
-            "process_group":"rust_verify runs in its own process group, recorded in direct-verus-<group>.pgid next to the script while it runs; `kill -TERM -- -<group>` stops it, and a TERM, INT or HUP to the script stops it too"},
+            "process_group":"rust_verify runs in its own process group, recorded in direct-verus-<group>.pgid next to the script while it runs; `kill -TERM -- -<group>` stops it, and a TERM, INT or HUP to the script stops it too",
+            "assembly":format!("to read the machine code: `{} query CRATE_DIR --no-verify --compile --emit=asm -o asm/<name>.s` after `mkdir -p {}/asm`. rust_verify writes code only with --compile: without it --emit writes nothing and the exit status is still 0. -o names the output file; a relative path is relative to {} (the script runs from there) and its directory must exist. Add the -C options of your manifest's compiler choice (for example -C target-cpu=native) to see the code that is timed", direct.display(), tmp.display(), tmp.display())},
         "scoped_verify":{"status":"DIAGNOSTIC ONLY while iterating: a scoped run checks part of the crate, so it is never a submission and never the official check (the framework verifies the whole frozen crate); the verify tool and submissions stay the primary checks",
             "query_module":format!("{direct_query} --verify-only-module agent::<module>"),
             "query_function":format!("{direct_query} --verify-only-module agent::<module> --verify-function <function>"),
@@ -683,36 +726,37 @@ pub fn validation(role: AuthorRole, statements: &[&QuerySession]) -> Value {
 
 /// The tools of a role: what each does, its arguments and its output.
 /// `tools.json`: the tools offered to `role` (every tool, or under `fixed_flat` (`flat`) all but the storage tools).
-pub fn tools_file(role: AuthorRole, statements: &[&QuerySession], worker_counts: &[usize], flat: bool) -> Value {
+pub fn tools_file(role: AuthorRole, statements: &[&QuerySession], worker_counts: &[usize], flat: bool, cases: bool) -> Value {
     let bindings: Vec<Value> = statements
         .iter()
         .map(|s| json!(s.statement().bindings.iter().map(|b| json!({"name":b.name,"origin":b.origin,"arguments":b.texts})).collect::<Vec<_>>()))
         .collect();
     let mut file = json!({"format_version":1,"server":format!("{} (typed MCP)", tools::SERVER_NAME),"role":role,
-        "tools":tools::offered_actions(flat).iter().map(|a| (a.name().to_string(), json!(tool_summary(*a, flat))))
-            .chain([(tools::WAIT_TOOL.to_string(), json!(tools::WAIT_SUMMARY))]).collect::<serde_json::Map<_, _>>(),
+        "tools":tools::offered_actions(flat, cases).iter().map(|a| (a.name().to_string(), json!(crate::prompts::assembly::tool_description(a.name()).map_or_else(|| tool_summary(*a, flat), str::to_string))))
+            .chain([(tools::WAIT_TOOL.to_string(), json!(crate::prompts::assembly::tool_description(tools::WAIT_TOOL).unwrap_or(tools::WAIT_SUMMARY)))]).collect::<serde_json::Map<_, _>>(),
         "arguments":{"storage":"storage tools: a verus-storage.json inside the workspace","candidate":"query tools: a verus-query.json inside the workspace",
-            "job_name":"1..64 portable identifier","wait_seconds":format!("wait only, optional, 0..={}: the most the call waits (default the maximum)", tools::MAX_WAIT_SECONDS),
+            "job_name":"1..64 portable identifier","job_names":"wait only, instead of job_name: several jobs; the call returns when the first of them ends","wait_seconds":format!("wait only, optional, 0..={}: the most the call waits (default the maximum)", tools::MAX_WAIT_SECONDS),
             "statement":if role == AuthorRole::WorkloadStorage { json!("query tools: the workload statement index (workload.json) of the diagnostic query crate") } else { json!("not used: the query tools run this session's statement") },
             "workers":format!("profile: required, one of {worker_counts:?}; trial: optional (absent: every configured worker count)"),"modules":"verify/storage_verify only; crate module paths",
             "arguments":json!({"meaning":"trial/profile only, optional: the free parameters' argument texts in slot order, equal to the arguments of one admission binding (benchmark bindings, origin benchmark, are admission bindings too); default the first binding","admission_bindings":bindings}),
             "timeout_seconds":format!("trial/profile only, optional, 1..={CHILD_TIMEOUT_SECONDS}: bound of each query child of the job. {}", tools::CHILD_TIMEOUT_MEANING),
             "hot_calls":format!("trial only, optional, at least 1: hot calls per cell after the warm call; default {DEFAULT_TRIAL_HOT_CALLS} (fast feedback; one sample gives no spread estimate); official evaluations and final measurements always run 1 warm + 3 hot"),
-            "verification":"trial/profile only, optional: whole_crate (default: the verify-and-compile run submissions use) or not_run (the query crate compiled with rust_verify --no-verify; see query_tool_verification)"},
-        "output_schema":{"status":"completed | refused","failure_class":"one of failure-classes.json on refusal","error":"text (Verus diagnostics verbatim; for mismatches the expected and returned rows)",
-            "result_record":"path of the full record","summary":"status, verification counts, per (binding, workers) real-data cells with storage requests, tiny-case count, storage sizes and build time, registration"},
+            "verification":"trial/profile only, optional: whole_crate (default: the verify-and-compile run submissions use) or not_run (the query crate compiled with rust_verify --no-verify; see query_tool_verification)",
+            "against":"trial only, optional: a second manifest in the workspace (another version of the crate); the two versions are raced cell by cell, interleaved in one timing window with a lease per child's calls, as the evaluation of a submission races two versions, and each cell reports both times and their quotient (result field ab)"},
+        "output_schema":{"answer":"plain text: a first line naming the job and its outcome (refused: its failure class from failure-classes.json, then its message, Verus diagnostics verbatim), the job's facts in short lines and tables, and on the last line the path of its full record; the answer of a job that held the host's timing slot has a line `Timing slot: held <s> s ...; of it, its timed calls <s> s`; a job that has not ended answers that it runs, with a line `Now: <what it does now and where it waits>`: at once when it waits behind another timing for the host's timing slot, else 15 s after its call; `wait` returns its answer",
+            "result_record":"the job's result.json: every field below"},
         "result_fields":{
             "storage_build":"status built; package; asset {storage_bytes (stored parts), canonical_column_bytes (the stored columns at ABI widths, text offsets only), build_wall_ns, parts, built_now}; part_labels; layout; items (the declared functions as Verus reported them); tiny_builds; capture_extension (null when no column was imported); build.reused",
             "storage_register":"storage_build's fields + registration.use_as {name, admitted: package id} for a query manifest",
             "storage_budget_now":"every storage tool result: {budget_bytes, used_bytes, left_bytes, read_unix_ms, meaning}: the storage budget as it stood when the job finished (other sessions share it; a snapshot, not a reservation)",
-            "trial":"matrix {cells: one line per cell, all_cells_meet_bar}; crate_version (short identity of the exact crate content); real_data.cells[] per (binding, workers): status (exact: equals the prepared reference; saved_answers_agree / saved_answers_agree_partly: agrees with every / some saved answer of other engines (per-engine verdicts in comparison); not_compared: neither exists at that binding; otherwise the recorded outcome), warm_wall_ns, hot_wall_ns, median_hot_wall_ns, min_hot_ns, max_hot_ns, target_ns, bar_ns, met_bar, speedup_over_target, storage_requests per use {requests, elements, bytes}, process_io {read_bytes}; storage[] per use {name, package, storage_bytes, build_wall_ns, asset_built_now}; boundary (tiny cases, or not_run under the validation policy formal_proofs). With verification not_run: status diagnostic_unverified, verification verification_not_run and a note; the job record (also when refused) carries verification verification_not_run and diagnostic_unverified true",
+            "trial":"crate_version (short identity of the exact crate content); real_data.cells[] per (binding, workers): status (exact: equals the prepared reference; saved_answers_agree / saved_answers_agree_partly: agrees with every / some saved answer of other engines (per-engine verdicts in comparison); not_compared: neither exists at that binding; otherwise the recorded outcome), warm_wall_ns, hot_wall_ns, median_hot_wall_ns, min_hot_ns, max_hot_ns, target_ns, ratio (the median over the target), bar_ns and met_bar where the objective has an early stop, storage_requests per use {requests, elements, bytes}, process_io {read_bytes}; storage[] per use {name, package, storage_bytes, build_wall_ns, asset_built_now}; boundary (tiny cases, or not_run under the validation policy formal_proofs). With verification not_run: status diagnostic_unverified, verification verification_not_run and a note; the job record (also when refused) carries verification verification_not_run and diagnostic_unverified true",
             "profile":"trial's fields with 1 measured call, plus dispatch {spawned, joined, ranges}, process user/system CPU and calling_thread_share_permille",
             "catalog":"storage_budget {budget_bytes, used_bytes, left_bytes, used_by, file}; catalog {storages: [{name, package, current, applicable, storage_bytes}], file}; refreshed_unix_ms; meaning",
             "authority":"each job's result.json (result_record) holds the full record"},
         "query_tool_verification":{"default":"trial and profile first run compile (the whole-crate verify-and-compile, cached for unchanged sources): the query crate, including a diagnostic one, must verify whole with 0 errors before it runs on data",
             "not_run":"verification \"not_run\" compiles the same frozen query crate with rust_verify --no-verify instead: no proof obligation is checked; the freeze (manifest, storage uses, coverage, composition, source rules, framework files), storages and assets, binding, worker count, result comparisons and tiny cases (as the validation policy runs them) are unchanged, and --no-cheating stays in the command. Compiler errors and refusals are returned as usual; a wrong answer is a named mismatch. Every result, including a failure, is labelled diagnostic_unverified / verification_not_run: never a submission, proof, official measurement or early-stop input, and admission refuses a build made with --no-verify. An unverified build is cached separately and never answers a verified run. A later submission of the same code is verified whole and tested from scratch",
             "limits":"an unverified storage build (storage_build with verification not_run) is a diagnostic only, never registrable, admissible or submittable; instrumentation inside the crate (clock reads, logging) needs external_body or assumptions, which the source rules and --no-cheating refuse in every job, so it stays in your own scratch builds; a module-scoped verify is for iterating only"},
-        "diagnostics":"every job is a diagnostic: it never counts as a submission and is never the official measurement; jobs run one at a time in the session's framework service. storage_register admits a storage version into the library (immutable; reusable by every later query)",
+        "diagnostics":"every job is a diagnostic: it never counts as a submission and is never the official measurement; the session's framework service runs some jobs beside each other (`host.md` item 3). storage_register admits a storage version into the library (immutable; reusable by every later query)",
         "records":"each call is a numbered job with request.json, a frozen snapshot and result.json under the call's local-jobs directory",
         "child_timeout_seconds":CHILD_TIMEOUT_SECONDS,"direct_use":"you may also run rust_verify yourself (toolchain.json)"});
     if flat {
@@ -724,9 +768,21 @@ pub fn tools_file(role: AuthorRole, statements: &[&QuerySession], worker_counts:
         for storage_field in ["storage_build", "storage_register", "storage_budget_now"] {
             fields.remove(storage_field);
         }
-        file["output_schema"]["summary"] = json!("status, verification counts, per (binding, workers) real-data cells with storage requests, tiny-case count, storage sizes");
         file["query_tool_verification"]["limits"] = json!("instrumentation inside the crate (clock reads, logging) needs external_body or assumptions, which the source rules and --no-cheating refuse in every job, so it stays in your own scratch builds; a module-scoped verify is for iterating only");
-        file["diagnostics"] = json!("every job is a diagnostic: it never counts as a submission and is never the official measurement; jobs run one at a time in the session's framework service");
+        file["diagnostics"] = json!("every job is a diagnostic: it never counts as a submission and is never the official measurement; the session's framework service runs some jobs beside each other (`host.md` item 3)");
+    }
+    if cases {
+        // The case tools (`generalization::case_tools`): their arguments and results.
+        let arguments = file["arguments"].as_object_mut().expect("arguments object");
+        arguments.insert("case".into(), json!("case tools: the case folder in your workspace (cases/<name>/: case.json, generator/, bindings.json), or a case of the run that another session made by its GenDB folder; trial/profile, optional: a case that counts in the session (checked by case_check, or added with case_add), whose data, bindings, DuckDB answers and baselines the job uses"));
+        arguments.insert("size".into(), json!("case_build and case_check, optional: trial or case (default case)"));
+        arguments.insert("reason".into(), json!("case_release and case_retire, required: why, recorded"));
+        let fields = file["result_fields"].as_object_mut().expect("result_fields object");
+        fields.insert("case_build".into(), json!("status built; case {name, folder, note, data_bytes, generator {wall_seconds, peak_group_rss_bytes, max_process_rss_bytes, output_file_bytes}, disk {used_bytes, limit_bytes}, limits}; record (trial: the two runs, their differences and identical_bytes; case size: the run with its rows, data_bytes and statistics)"));
+        fields.insert("case_check".into(), json!("status admitted; case; check {status, refusals, cells [{binding, workers, duckdb_ns, umbra_ns, umbra_status, target_ns}], answers [{binding, rows}], constraints, size, umbra, generator, record}; a refused check is a refused job naming its first refusal (all are in the record)"));
+        fields.insert("case_add".into(), json!("status added; case; check; request; timings [{iteration, version (incumbent or submission), timing {status timed with cells [{binding, workers, status, median_ns}] and score_ns, or failed with the error}}]"));
+        fields.insert("case_release".into(), json!("status released; release {freed_bytes}"));
+        fields.insert("case_retire".into(), json!("status retired; retirement {freed_bytes}; held_release (a held case: its released flat assets and prepared data)"));
     }
     file
 }
@@ -745,9 +801,10 @@ fn tool_summary(action: ToolAction, flat: bool) -> String {
         ToolAction::Verify => "check + one Verus verification of the whole query crate (or of the named modules, diagnostic only)",
         ToolAction::Compile => "check + the single whole-crate verify-and-compile run used for submissions",
         ToolAction::Trial => return format!("compile (cached for identical crate content) + {trial_assets} + the query over the whole matrix by default (every benchmark binding x configured worker count; workers/arguments narrow it) under the host timing lease, 1 warm + hot_calls hot per cell (default 1, no spread estimate), compared with the prepared reference or the saved answers of other engines (validation.json) and reported against the user's target and early-stop bar (matrix: median, min, max, met per cell), plus the tiny cases when the validation policy runs them (skipped when identical crate content over the same assets passed them); per-use requested bytes versus stored bytes and child device reads; verification not_run builds the query crate unverified (diagnostic_unverified)"),
-        ToolAction::Profile => "trial with 1 warm + 1 measured call, dispatch ranges and per-call wall, process and calling-thread CPU; verification not_run as for trial",
+        ToolAction::Profile => "trial with 1 warm + 1 measured call, dispatch ranges and per-call wall, process and calling-thread CPU, and the measured call's fork_join calls in order with the calling thread's serial time between them; verification not_run as for trial",
         ToolAction::Catalog if flat => "re-read the library now: rewrites storages.json (the flat storages with their prepared assets) and storage-budget.json (their bytes, for information; no budget applies) and returns the storage list",
         ToolAction::Catalog => "re-read the library now: rewrites storages.json (every admitted storage version, including those admitted by other sessions since this session was prepared) and storage-budget.json, returns the budget (used, left) and the storage list; a snapshot, not a reservation (registration enforces the budget)",
+        case => tools::case_tool_description(case),
     };
     summary.to_string()
 }

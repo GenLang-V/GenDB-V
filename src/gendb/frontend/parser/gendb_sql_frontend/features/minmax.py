@@ -2,7 +2,7 @@
 char(n) (Verus ``spec::aggs::minmax``).
 
 NULLs are ignored and no non-NULL input gives NULL, so the result is always nullable.  The value is one of the
-argument values (the first of equal extreme values, reference choice R1), so a numeric result keeps its own display
+argument values (the first of equal extreme values, a choice of the reference semantics), so a numeric result keeps its own display
 scale: the static bound and ``dscale_exact`` are the argument's.  Result types are PostgreSQL's: the aggregate's
 declared type drops the typmod (``numeric``, ``bpchar``), and varchar resolves to ``min(text)`` (binary-coercible,
 one Verus ``Text`` family).  An untyped literal resolves to text, as in PostgreSQL.  There is no ``min(boolean)`` in

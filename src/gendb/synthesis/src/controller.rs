@@ -2,8 +2,9 @@
 //! summary), the generic author-session state machine, its ledger of calls, receipts and submissions, the user's
 //! iteration/money controls, and the retained role service.
 //!
-//! Migrated from the earlier version's `program-synthesis/src/{integrated_run,integrated_session,integrated_budget,
-//! integrated_evaluator}.rs` (verified path only; the native path and prior-run context stayed in that version).
+//! Migrated from the earlier GenDB version's
+//! `program-synthesis/src/{integrated_run,integrated_session,integrated_budget,integrated_evaluator}.rs` (verified path
+//! only; the native path and prior-run context stayed in that version).
 //!
 //! Module map:
 //! - [`benchmark_inputs`]: the user's visible benchmark bindings and runtime targets written into a request;
@@ -49,7 +50,7 @@ pub(crate) mod test_support;
 pub use author::{AuthorCall, AuthorTransport, CandidateSubmission, Capability, ProviderCondition};
 pub use ledger::{Call, Ledger, LedgerState, Receipt, Tokens, Trial, UsageScope};
 pub use limits::{Limits, Money, SpendPolicy};
-pub use role::{PromptInput, QualificationAttempt, RolePolicy, SeededIncumbent, SynthesisRole};
+pub use role::{PromptInput, QualificationAttempt, RolePolicy, SeededIncumbent, SynthesisRole, UnchangedResubmission};
 pub use run::{RunRequest, StopReason, qualification_order, run};
 
 use ledger::LedgerError;

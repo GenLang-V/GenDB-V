@@ -1,0 +1,4 @@
+{"queries": {"Q13": [
+  {"binding_id": "special_requests", "arguments": ["%special%requests%"]},
+  {"binding_id": "express_accounts", "arguments": ["%express%accounts%"]}
+]}}

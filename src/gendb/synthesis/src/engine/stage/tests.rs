@@ -13,7 +13,8 @@ use super::view::{ViewMember, ViewWorkload, stage_view, workloads_view};
 use super::*;
 use crate::controller::request::{MemberRole, Seed, WorkloadForm};
 use crate::engine::acceptance::{AdmissionIntent, NOT_BETTER_REASON, select_version};
-use crate::engine::score::{CellStatus, NormalizedTime, Score};
+use crate::evaluation::cell::CellStatus;
+use crate::evaluation::score::{NormalizedTime, Score};
 use crate::engine::submission::members::{MemberModule, MemberRecord, write_source_root};
 use crate::engine::submission::{EngineManifest, FrozenWorkload};
 use crate::engine::tree::{MainLineChange, NodeKind, TreeNode, append_main_line, findings_markdown, write_node};
@@ -43,8 +44,8 @@ fn recorded(scale: &str, finished: usize, cells: usize, billionths: u64, record:
     RecordedScore { scale: scale.into(), score: Score { finished, normalized_time: NormalizedTime::from_billionths(billionths) }, cells, beats_both: false, record: record.to_path_buf() }
 }
 
-fn finished(template: &str, workers: usize, median_ns: u64) -> super::super::score::CellResult {
-    super::super::score::CellResult { template: template.into(), workers, status: CellStatus::Finished { median_ns } }
+fn finished(template: &str, workers: usize, median_ns: u64) -> crate::evaluation::cell::CellResult {
+    crate::evaluation::cell::CellResult { template: template.into(), workers, status: CellStatus::Finished { median_ns } }
 }
 
 fn write(path: &Path, text: &str) {
@@ -559,7 +560,7 @@ fn tools_take_the_workload_in_a_run_of_several_workloads_only() {
     }
     let mut context = LocalToolContext { format_version: crate::tools::CONTEXT_FORMAT, role: AuthorRole::Engine, author_workspace: PathBuf::from("/w"),
         session_service: crate::controller::session::LocalSessionEndpoint { format_version: 1, socket: "/s.sock".into(), token: "t".into(), query_root: "/q".into(), service_record: "/s.json".into() },
-        worker_counts: vec![1, 32, 64], statements: vec![], author_contract: PathBuf::from("/w/contract/engine/index.json"), fixed_flat: false, engine_bindings: vec!["v0".into()], workloads: vec![] };
+        worker_counts: vec![1, 32, 64], statements: vec![], author_contract: PathBuf::from("/w/contract/engine/index.json"), fixed_flat: false, engine_bindings: vec!["v0".into()], workloads: vec![], cases: false };
     let one = tool_list(&context);
     assert!(one.as_array().unwrap().iter().all(|t| t["inputSchema"]["properties"].get("workload").is_none()), "a run with one workload: no workload argument");
     context.workloads = vec![ToolWorkload { name: "sec".into(), templates: vec!["Q1".into(), "Q24".into()], bindings: vec!["v0".into(), "v1".into()], role: None },
@@ -788,7 +789,7 @@ fn a_kept_workload_never_decides_but_its_wrong_answer_refuses() {
     fs::remove_dir_all(&root).unwrap();
 }
 
-// ------------------------------------------------------------------------------------------------ the one-engine rule
+// ------------------------------------------------------------------------------------------------------------ the one-engine rule
 
 /// The one-engine rule of the order's tests: the submission one engine or not (own modules and inherited storages of
 /// `tpch` and `sec`), the parent one engine or not.
@@ -1075,7 +1076,7 @@ fn fixture_member(general: &Value, digest: &str) -> MemberRecord {
 }
 
 /// The baselines of a workload of the fixture (its training facts' saved cells), as `targets.json` reads them.
-fn fixture_baselines(training: &Value) -> super::super::totals::Baselines {
+fn fixture_baselines(training: &Value) -> crate::evaluation::baselines::Baselines {
     let mut targets = serde_json::Map::new();
     for t in training["templates"].as_array().unwrap() {
         let mut bindings = serde_json::Map::new();
@@ -1086,7 +1087,7 @@ fn fixture_baselines(training: &Value) -> super::super::totals::Baselines {
         }
         targets.insert(t["name"].as_str().unwrap().to_string(), Value::Object(bindings));
     }
-    super::super::totals::Baselines::from_targets_json(&Value::Object(targets).to_string()).unwrap()
+    crate::evaluation::baselines::Baselines::from_targets_json(&Value::Object(targets).to_string()).unwrap()
 }
 
 /// An accepted version of a run of several workloads records every workload's entry (the primary's
@@ -1109,7 +1110,7 @@ fn a_version_of_several_workloads_and_the_workloads_view_match_the_interface() {
     // v001: its evaluation's records and its folder.
     let evaluation = root.join("session/iterations/0001/frozen/evaluation-0");
     let fx = &fixture["context"]["workloads"];
-    let cells = |w: &Value| serde_json::from_value::<Vec<super::super::score::CellResult>>(w["cells"].clone()).unwrap();
+    let cells = |w: &Value| serde_json::from_value::<Vec<crate::evaluation::cell::CellResult>>(w["cells"].clone()).unwrap();
     let score = |w: &Value| serde_json::from_value::<RecordedScore>(w["score"].clone()).unwrap();
     let (tpch, sec, anyschema) = (&fx[0], &fx[1], &fx[2]);
     write_value(&evaluation.join("race.json"), &json!({"parent":"v000"}));
@@ -1243,7 +1244,7 @@ fn an_exported_version_round_trips_into_a_source_root() {
     write_value(&v1.join("node.json"), &json!(node));
     let out = root.join("exported");
     let record = crate::engine::export::export_version(&run, "v001", &out).unwrap();
-    for file in ["agent/mod.rs", "agent/plan.rs", "workloads/default/mod.rs", "storages/colpack/verus-family.json", "storages/colpack/crate/src/builder/mod.rs", "plans/tpch/colpack.rs",
+    for file in ["engine/mod.rs", "engine/plan.rs", "workloads/default/mod.rs", "storages/colpack/verus-family.json", "storages/colpack/crate/src/builder/mod.rs", "plans/tpch/colpack.rs",
         "manifest.json", "README.md", "export.json"] {
         assert!(out.join(file).is_file(), "{file}");
     }

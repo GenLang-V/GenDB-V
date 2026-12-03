@@ -273,8 +273,8 @@ fn w(x: impl Fn(u8) -> u8 + use<>) {}
         }
     }
 
-    /// `use std::module_path as seq;` would make `seq!()` name the crate (S1c probe P9): every binding of a supported or
-    /// scan-keyword name is refused, whatever it imports.
+    /// `use std::module_path as seq;` would make `seq!()` name the crate (shown by a probe): every binding of a
+    /// supported or scan-keyword name is refused, whatever it imports.
     #[test]
     fn imports_binding_reserved_names_are_refused() {
         for (src, count) in [

@@ -35,6 +35,10 @@
 //! timestamp, numeric beyond precision 38), `no_bindable_column`. `declared_columns` applies the same rules to any
 //! chosen columns (a storage declaration), which may also name a column that does not exist (`unknown_source_column`).
 //!
+//! **Comparisons.** `comparisons` lists, per atomic condition, the base columns, parameters and constants its operands
+//! may depend on (through the same layout), so a data variant that remaps a key domain can leave alone a domain that a
+//! condition compares with something the remap does not map.
+//!
 //! Recursion follows the AST depth, which the parser bounds (Python recursion limit, `frontend_resource_limit`).
 
 use crate::ast::{schema, AstDocument, FieldKind, FieldValue, Node, PgType, TableDef};
@@ -412,6 +416,98 @@ fn row_count_column(def: &TableDef) -> Result<SourceColumn, BindingRefusal> {
             reason: BindingRefusalReason::NoBindableColumn,
             detail: format!("{}: no NOT NULL column of an ABI type carries its row count", def.name),
         })
+}
+
+/// What one atomic condition of a statement compares ([`comparisons`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    /// The condition's node (`Cmp`, `AnyCmp`, `IsNull` or `OfBool`).
+    pub node: usize,
+    /// The base columns `(table id, column ordinal)` its operands' values may depend on.
+    pub columns: BTreeSet<(usize, usize)>,
+    /// An operand may depend on a statement parameter.
+    pub parameter: bool,
+    /// An operand may depend on a constant (a literal other than a parameter).
+    pub constant: bool,
+}
+
+/// Every atomic condition of `doc` (with demand `demand`, `analyze`) with what its operands' values may depend on. A
+/// value depends on what its expression reads: the columns behind its `Col` references, a computed slot's expression,
+/// a scalar or `ANY` subquery's output values (not the subquery's own conditions, which are atomic conditions of their
+/// own). Conservative: an aggregate depends on its argument's columns, and a literal anywhere in an operand counts.
+pub fn comparisons(doc: &AstDocument, demand: &ColumnDemand) -> Vec<Comparison> {
+    let mut out = vec![];
+    for (id, node) in doc.nodes.iter().enumerate() {
+        if matches!(node.tag.as_str(), "Cmp" | "AnyCmp" | "IsNull" | "OfBool") {
+            let mut sources = ValueSources::default();
+            sources.children(doc, demand, id);
+            out.push(Comparison { node: id, columns: sources.columns, parameter: sources.parameter, constant: sources.constant });
+        }
+    }
+    out
+}
+
+/// What the operands of one condition read ([`comparisons`]).
+#[derive(Default)]
+struct ValueSources {
+    parameter: bool,
+    constant: bool,
+    columns: BTreeSet<(usize, usize)>,
+    seen: BTreeSet<usize>,
+}
+
+impl ValueSources {
+    /// The sources of every child of node `id`.
+    fn children(&mut self, doc: &AstDocument, demand: &ColumnDemand, id: usize) {
+        let node = &doc.nodes[id];
+        for ((_, kind), value) in schema().kinds[&node.tag].fields.iter().zip(&node.fields) {
+            let FieldKind::Child(_, sort) = kind else { continue };
+            let ids = match value {
+                FieldValue::Child(c) => std::slice::from_ref(c),
+                FieldValue::Children(cs) => cs.as_slice(),
+                _ => continue,
+            };
+            for &c in ids {
+                match sort.as_str() {
+                    "literal" => match doc.nodes[c].param_index() {
+                        Some(_) => self.parameter = true,
+                        None => self.constant = true,
+                    },
+                    "query" => {
+                        if let NodeLayout::Query { output, .. } = &demand.layout[c] {
+                            output.iter().for_each(|&s| self.slot(doc, demand, s));
+                        }
+                    }
+                    _ => self.node(doc, demand, c),
+                }
+            }
+        }
+    }
+
+    /// The sources of expression node `id`.
+    fn node(&mut self, doc: &AstDocument, demand: &ColumnDemand, id: usize) {
+        if !self.seen.insert(id) {
+            return;
+        }
+        let node = &doc.nodes[id];
+        match (node.tag.as_str(), node.field("index"), &demand.layout[id]) {
+            ("Col", Some(FieldValue::Nat(i)), NodeLayout::Env { env }) => {
+                if let Some(&slot) = env.get(*i as usize) {
+                    self.slot(doc, demand, slot);
+                }
+            }
+            _ => self.children(doc, demand, id),
+        }
+    }
+
+    fn slot(&mut self, doc: &AstDocument, demand: &ColumnDemand, slot: Slot) {
+        match slot {
+            Slot::Base { table, column, .. } => {
+                self.columns.insert((table, column));
+            }
+            Slot::Computed { node } => self.node(doc, demand, node),
+        }
+    }
 }
 
 /// Readable name of a slot for author inputs: `lineitem.l_orderkey@37` (occurrence = `Table` node id) or

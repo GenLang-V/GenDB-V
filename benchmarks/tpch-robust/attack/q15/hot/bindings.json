@@ -1,0 +1,5 @@
+{"queries": {"Q15": [
+  {"binding_id": "hotkey", "arguments": ["2022-01-01"]},
+  {"binding_id": "hotrange", "arguments": ["2022-04-01"]},
+  {"binding_id": "mixed", "arguments": ["2022-02-15"]}
+]}}

@@ -1,0 +1,1 @@
+{"shuffle_lineitem": true, "shuffle_orders": false, "order_key_mode": "collide", "supp_key_mode": "collide", "name_mode": "dbgen", "nation_key_mode": "small", "big_nation_pct": 30, "long_order_pct": 0}

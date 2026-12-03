@@ -1,7 +1,7 @@
-/* Performance (js/pages/performance.js). Series colours: GenDB-V with agent-designed storage (and the engine) mint,
-   GenDB-V with plain arrays blue, DuckDB and Umbra grey (direct labels and line styles tell them apart). The two
-   hues pass the colour-vision checks (CVD and normal-vision separation, lightness band, 3:1 on the card) in both
-   themes. */
+/* Performance (js/pages/performance.js). Series colours: GenDB-V's code of each section (the robust code, the code
+   with agent-designed storage, the engine) mint, GenDB-V's initial plain-array code blue, the other systems grey
+   (direct labels and line styles tell them apart). The two hues pass the colour-vision checks (CVD and
+   normal-vision separation, lightness band, 3:1 on the card) in both themes. */
 .page-performance {
   --c-agent: #0f9d6c;
   --c-plain: #3a78d4;
@@ -15,7 +15,7 @@
 
 /* ---------------------------------------------------------------- the two results (links) */
 .page-performance .page-head { margin-bottom: var(--sp-6); }
-.page-performance .jump { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); margin-bottom: clamp(28px, 4vw, 52px); }
+.page-performance .jump { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-4); margin-bottom: clamp(28px, 4vw, 52px); }
 .page-performance .jump__card {
   display: flex; align-items: center; gap: var(--sp-4); padding: 20px 22px; border-radius: var(--r-3);
   background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-1);
@@ -65,6 +65,38 @@
 .page-performance .kpis__cap { font-size: var(--fs-14); color: var(--ink-2); }
 .page-performance .kpis__cap .key { margin-right: 8px; vertical-align: -1px; }
 .page-performance .kpis__dot { color: var(--ink-3); white-space: pre; }
+
+/* a headline card of words and numbers: each item as wide as its word */
+.page-performance .kpi--words .kpi__nums { grid-template-columns: repeat(2, max-content); column-gap: clamp(24px, 4vw, 56px); }
+
+/* ---------------------------------------------------------------- robust code: three kinds of databases */
+.page-performance .rtab, .page-performance .shares { padding: clamp(20px, 2.8vw, 36px); border-radius: var(--r-4); box-shadow: var(--shadow-2); }
+.page-performance .rtab__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-6) clamp(24px, 3vw, 44px); margin-top: var(--sp-5); }
+.page-performance .rg { display: grid; gap: var(--sp-3); align-content: start; min-width: 0; }
+.page-performance .rg__head { display: grid; gap: 0; }
+.page-performance .rg__name { font-size: var(--fs-18); letter-spacing: -0.02em; }
+.page-performance .rg__line { font-size: var(--fs-14); color: var(--ink-2); }
+.page-performance .rg__runs { font-size: var(--fs-13); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.page-performance .rg__t { width: 100%; border-collapse: collapse; font-size: var(--fs-14); font-variant-numeric: tabular-nums; }
+.page-performance .rg__t th, .page-performance .rg__t td { padding: 8px 0 8px 12px; border-top: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.page-performance .rg__t thead th { border-top: 0; padding-top: 0; font-size: var(--fs-12); font-weight: var(--fw-semibold); color: var(--ink-2); vertical-align: bottom; white-space: normal; }
+.page-performance .kpi__sep { color: var(--ink-3); }
+.page-performance .rg__t tbody th { padding-left: 0; text-align: left; font-weight: var(--fw-medium); color: var(--ink-2); }
+.page-performance .rg__t td { font-weight: var(--fw-medium); }
+.page-performance .rg__t td.is-best { color: var(--verified); font-weight: var(--fw-bold); }
+.page-performance .rg__t tr.is-robust th { color: var(--ink); }
+.page-performance .rg__sys { display: flex; align-items: center; gap: 8px; }
+.page-performance .rg__label { display: grid; line-height: 1.2; }
+.page-performance .key--none { width: 11px; height: 11px; }
+.page-performance .rtab__notes {
+  display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: var(--sp-5); padding-top: var(--sp-4);
+  border-top: 1px solid var(--line); font-size: var(--fs-13); color: var(--ink-2);
+}
+.page-performance .rtab__notes strong { color: var(--ink); font-weight: var(--fw-semibold); }
+
+/* ---------------------------------------------------------------- robust code: runs faster than DuckDB */
+.page-performance .shares__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-6) clamp(32px, 4vw, 56px); margin-top: var(--sp-5); }
+.page-performance .ec-note__info { display: grid; place-items: center; font-size: 16px; color: var(--ink-2); }
 
 /* ---------------------------------------------------------------- switches */
 .page-performance .controls {
@@ -187,13 +219,18 @@
 }
 .page-performance .ec-note__key { width: 12px; height: 12px; border-radius: 50%; background: var(--c-agent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c-agent) 22%, transparent); margin-right: 2px; }
 .page-performance .ec-note strong { color: var(--verified); font-weight: var(--fw-bold); }
+.page-performance .ec-note__link { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 
 /* ---------------------------------------------------------------- narrower screens */
+@media (max-width: 980px) {
+  .page-performance .jump, .page-performance .rtab__grid { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 900px) {
-  .page-performance .totals__grid, .page-performance .engine__grid { grid-template-columns: minmax(0, 1fr); }
+  .page-performance .totals__grid, .page-performance .engine__grid, .page-performance .shares__grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
-  .page-performance .jump { grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+  .page-performance .jump { gap: var(--sp-3); }
+  .page-performance .rg__t th, .page-performance .rg__t td { padding-left: 8px; }
   .page-performance .jump__card { padding: 16px; }
   .page-performance .kpis__grid { grid-template-columns: minmax(0, 1fr); }
   .page-performance .tbar { grid-template-columns: minmax(0, 1fr); gap: 4px; }

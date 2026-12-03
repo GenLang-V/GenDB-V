@@ -22,11 +22,14 @@
 //!
 //! The controller calls [`write_query`] after a query session closes (admission and selection done) and
 //! [`write_workload`] after the workload storage session; both replace that query's (workload's) folders and the
-//! top-level README, and never touch other queries. Reading only: nothing here proves, builds or measures.
+//! top-level README, and never touch other queries. The step of robust code synthesis writes its two readable records
+//! beside its JSON records at each session's close ([`generalization`]: `REPORT.md`, `GENERALIZATION.md`). Reading
+//! only: nothing here proves, builds or measures.
 
 mod code_view;
 pub mod engine;
 pub mod evaluation;
+pub mod generalization;
 mod query;
 mod rebuild;
 mod workload;

@@ -478,6 +478,7 @@ fn find_key(keys: &[i64], x: i64) -> (r: Option<usize>)
 }
 
 /// The selected bitmaps state the rows' discount / quantity / shipdate conditions (from `li_bits::bits_ok`).
+#[verifier::spinoff_prover]
 proof fn lemma_bits_rows(lb: Seq<PartView>, bt: Bits, b: Bnd, ka: int, kb: int, kc: int, tq: int)
     requires
         LB::bits_ok(lb),

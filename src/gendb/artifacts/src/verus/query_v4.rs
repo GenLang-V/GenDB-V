@@ -4,20 +4,23 @@
 //! A package is found by its [`VerusStatementKeyV2`] (the generated schema and statement texts as separate fields,
 //! free parameters, output columns, and the generated `gendb_constraints.rs` when the request declares integrity
 //! constraints); keys v1 and v2 are different kinds, so they never share an identity or a stream. A key with
-//! `constraints` is proved with the fixed query entry v5 (entry v4 plus the declared constraints as hypothesis) and its
-//! build carries that module byte for byte; a key without is proved with entry v4 and its build carries no such module
-//! ([`query_entry_identity`]). The declarations are part of the key, so a constrained package is only on its own
+//! `constraints` is proved with the fixed query entry v7 (entry v6 plus the declared constraints as hypothesis; before
+//! the pool runtime, entry v5 = v4 plus them) and its build carries that module byte for byte; a key
+//! without is proved with entry v6 (v4 before) and its build carries no such module ([`query_entry_identity`]: new
+//! admissions use v6 and v7; admitted v4 and v5 packages are served unchanged). The declarations are part of the key, so a constrained package is only on its own
 //! statement stream and is never found by a request with another (or no) declaration list.
 //! It pins the exact admitted storage packages it reads (`storage_uses`, in the order of the entry's `uses`). Admission
 //! requires, for every use, that the query build carries the storage build's dependency closure with the same check
-//! configuration: [`admit_package_v4`] compares configurations and closure blobs on the records and runs the caller's
+//! configuration: [`admit_package_v4`] compares configurations and closure files on the records, by their identity
+//! forms (`identity_form`: byte for byte, without generated proof bodies), and runs the caller's
 //! full composition rule (`gendb_verification::obligations::check_storage_composition`) over both builds' stored
 //! sources. Admitted packages are appended to `verus-statement.<key v2 id>`; the head is the served version.
 
 use super::build::{VERUS_BUILD_KIND, VERUS_IMPLEMENTATION_KIND, VERUS_TCB_KIND};
-use super::build::{VerusBuildV1, VerusImplementationV1, VerusSourceOwnerV1, VerusTcbV1, check_build_evidence};
+use super::build::{VerusBuildV1, VerusImplementationV1, VerusTcbV1, check_build_evidence};
+use super::identity_form::carries_closure_file;
 use super::package::{
-    VERUS_ENTRY_V4_IDENTITY, VERUS_ENTRY_V5_IDENTITY, VERUS_STATEMENT_KEY_V2_KIND, VerusParamDeclV1, VerusStatementKeyV2, check_free_parameters,
+    VERUS_ENTRY_V4_IDENTITY, VERUS_ENTRY_V5_IDENTITY, VERUS_ENTRY_V6_IDENTITY, VERUS_ENTRY_V7_IDENTITY, VERUS_STATEMENT_KEY_V2_KIND, VerusParamDeclV1, VerusStatementKeyV2, check_free_parameters,
     statement_meaning, statement_stream,
 };
 use super::storage::{
@@ -39,10 +42,19 @@ pub const ADMITTED_ABI_V4_VERSION: u64 = 4;
 /// The theorem every v4 claim must name.
 const END_TO_END_THEOREM: &str = "gendb_entry::theorem_end_to_end";
 
-/// The fixed query entry a statement key v2 is proved with: entry v5 exactly when the key carries declared integrity
-/// constraints, entry v4 otherwise.
+/// The fixed query entry a new package of a statement key v2 is proved with: entry v7 exactly when the key carries
+/// declared integrity constraints, entry v6 otherwise (both on the pool runtime). Packages of the entries v4 and v5,
+/// admitted before the pool, stay on their streams and are served unchanged; [`admit_package_v4`] admits new ones only.
 pub fn query_entry_identity(key: &VerusStatementKeyV2) -> &'static str {
-    if key.constraints.is_some() { VERUS_ENTRY_V5_IDENTITY } else { VERUS_ENTRY_V4_IDENTITY }
+    if key.constraints.is_some() { VERUS_ENTRY_V7_IDENTITY } else { VERUS_ENTRY_V6_IDENTITY }
+}
+
+/// Whether an admitted package of the statement key `key` proved with the fixed entry `identity` serves: the key's
+/// current entry ([`query_entry_identity`]) or the entry of the same constraints form before the pool runtime (v5
+/// when the key declares constraints, v4 otherwise; their packages keep their entry, build and library).
+pub fn serves_query_entry(key: &VerusStatementKeyV2, identity: &str) -> bool {
+    let before_pool = if key.constraints.is_some() { VERUS_ENTRY_V5_IDENTITY } else { VERUS_ENTRY_V4_IDENTITY };
+    identity == query_entry_identity(key) || identity == before_pool
 }
 
 /// One storage a query package reads: the storage's name (its module and `Stores` field) and the exact admitted
@@ -54,14 +66,11 @@ pub struct VerusStorageUseV1 {
     pub package: ContentId,
 }
 
-/// The checked SQL claim of a query build over stored data: the final theorems of the fixed entry v4 (v5 under declared
-/// integrity constraints), proved by the build's one whole-crate `--no-cheating` verification over the generated schema
-/// and statement (the key's texts), the parameter module, the copied storage interfaces and the author's code. The
-/// theorems hold for every database of the schema whose stored relations the stored parts of every use represent (under
-/// v5 also satisfying the declared constraints); each use's storage package proves that for the database its source
-/// columns come from. The theorems state what each outcome means (partial correctness); termination, the other part of
-/// the claim, is checked by Verus on the same crate and is no theorem, so this record does not name it
-/// (`gendb_verification::obligations::PROVED_PROPERTIES`).
+/// The checked SQL claim of a query build over stored data: the final theorems of the fixed entry v4, proved by the
+/// build's one whole-crate `--no-cheating` verification over the generated schema and statement (the key's texts), the
+/// parameter module, the copied storage interfaces and the author's code. The claim holds for every database of the
+/// schema whose stored relations the stored parts of every use represent; each use's storage package proves that for
+/// the database its source columns come from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerusSqlClaimV2 {
@@ -169,8 +178,8 @@ pub struct StorageComposition<'a> {
 pub type CompositionRule<'a> = &'a dyn Fn(&StorageComposition<'_>) -> Result<(), String>;
 
 /// Admit a query package over stored data and append it to its statement's stream. Rules:
-/// - ABI 4 and the key's fixed entry ([`query_entry_identity`]: v5 exactly when the key declares constraints, else
-///   v4), whose text the build's `gendb_entry.rs` is and which defines the claim's theorems; the claim is a claim of
+/// - ABI 4 and the key's fixed entry ([`query_entry_identity`]: v7 exactly when the key declares constraints, else
+///   v6), whose text the build's `gendb_entry.rs` is and which defines the claim's theorems; the claim is a claim of
 ///   the same build, statement and storage uses;
 /// - the fresh generation `expected_framework` (from a fresh translation, with the storages' interface texts taken from
 ///   their stored closures) has `schema.rs`/`query.rs` of the key's texts and `gendb_constraints.rs` exactly when the
@@ -180,7 +189,7 @@ pub type CompositionRule<'a> = &'a dyn Fn(&StorageComposition<'_>) -> Result<(),
 /// - every use: an admitted storage package of that name whose assumed declared constraints, if any, are exactly the
 ///   key's (`storage_assumes_declared_constraints`: a key without declarations never reads a storage of the storage
 ///   entry v2), with the query build's check configuration, every closure file present in the query build as a
-///   framework file with the same stored blob, and `composition` accepting it;
+///   framework file of the same identity form (`identity_form::carries_closure_file`), and `composition` accepting it;
 /// - every named asset is a published asset of one of the used packages.
 pub fn admit_package_v4(
     store: &ObjectStore,
@@ -294,8 +303,16 @@ fn resolve_storage_uses(store: &ObjectStore, uses: &[VerusStorageUseV1]) -> Resu
         .collect()
 }
 
+/// The framework files that a storage package admitted before the pool runtime recorded in its closure and that are no longer
+/// part of any storage closure: they vary with a crate's parallel runtime (one thread per task in storage crates, the
+/// pool in query crates of the entries v6 and v7), and no closure file names them, nor may a storage interface (refusal
+/// rule `interface_names_parallel_runtime`), so a storage's `represents` cannot depend on them. A query build need not
+/// carry them with the storage build's text.
+pub const RUNTIME_FRAMEWORK_FILES: [&str; 2] = ["gendb_entry/parallel.rs", "gendb_entry/runtime.rs"];
+
 /// One use's composition: equal check configurations, every closure file carried by the query build as a framework
-/// file with the storage build's stored blob, then the full rule.
+/// file of the storage build's identity form (the runtime's files aside, [`RUNTIME_FRAMEWORK_FILES`]), then the full
+/// rule.
 fn check_storage_use(
     store: &ObjectStore,
     storage_use: &VerusStorageUseV1,
@@ -310,9 +327,8 @@ fn check_storage_use(
             storage_use.name
         )));
     }
-    for file in &storage.closure {
-        let carried = query_build.sources.iter().find(|s| s.path == file.path);
-        if !carried.is_some_and(|s| s.owner == VerusSourceOwnerV1::Framework && s.blob == file.blob && s.bytes == file.bytes) {
+    for file in storage.closure.iter().filter(|file| !RUNTIME_FRAMEWORK_FILES.contains(&file.path.as_str())) {
+        if !carries_closure_file(store, query_build, file)? {
             return Err(rejected(format!(
                 "storage_spec_identity: {} of storage {} is missing from the query build or differs",
                 file.path, storage_use.name
@@ -352,4 +368,36 @@ pub fn resolve_package_v4(store: &ObjectStore, statement: ContentId) -> Result<O
     let build: VerusBuildV1 = read_record(store, package.build, VERUS_BUILD_KIND)?;
     let storages = resolve_storage_uses(store, &package.storage_uses)?;
     Ok(Some(ResolvedVerusPackageV4 { admission_id, admission, package, claim, key, build, storages }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(constraints: Option<&str>) -> VerusStatementKeyV2 {
+        VerusStatementKeyV2 {
+            frontend_identity: "unit".into(),
+            schema: "SCHEMA".into(),
+            statement: "STATEMENT".into(),
+            free: vec![],
+            output: vec![],
+            constraints: constraints.map(String::from),
+        }
+    }
+
+    /// New packages take the pool's entries (v6, v7); packages admitted before keep serving with theirs (v4, v5), each
+    /// only under its own constraints form.
+    #[test]
+    fn packages_before_the_pool_keep_serving_with_their_entry() {
+        let (plain, declared) = (key(None), key(Some("CONSTRAINTS")));
+        assert_eq!((query_entry_identity(&plain), query_entry_identity(&declared)), (VERUS_ENTRY_V6_IDENTITY, VERUS_ENTRY_V7_IDENTITY));
+        let served = |k: &VerusStatementKeyV2| {
+            [VERUS_ENTRY_V4_IDENTITY, VERUS_ENTRY_V5_IDENTITY, VERUS_ENTRY_V6_IDENTITY, VERUS_ENTRY_V7_IDENTITY, "gendb-verus-entry-v3"]
+                .into_iter()
+                .filter(|e| serves_query_entry(k, e))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(served(&plain), [VERUS_ENTRY_V4_IDENTITY, VERUS_ENTRY_V6_IDENTITY]);
+        assert_eq!(served(&declared), [VERUS_ENTRY_V5_IDENTITY, VERUS_ENTRY_V7_IDENTITY]);
+    }
 }

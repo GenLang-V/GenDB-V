@@ -16,9 +16,9 @@ from .toolchain import TOOLCHAIN, check_dialect, check_toolchain
 # The identity of the translation, recorded in every document; documents of different identities may differ.  The
 # human-facing refusal meanings (`refusal.REASONS` values) are descriptions, not translation behavior: rewording them
 # does not move the identity (reason codes, AST and schema content do).
-# v2 (VERUS_SQL review M1): bpchar/varchar comparisons and IN lists coercing text to bpchar are refused, IN lists use
+# v2: bpchar/varchar comparisons and IN lists coercing text to bpchar are refused, IN lists use
 # PostgreSQL's common type, and a negated interval is range-checked.
-# v3 (VERUS_SQL_COVERAGE C): the schema records PRIMARY KEY / UNIQUE / FOREIGN KEY / CHECK constraints
+# v3: the schema records PRIMARY KEY / UNIQUE / FOREIGN KEY / CHECK constraints
 # (`schema.tables[].constraints`) instead of ignoring them.
 # v4: typed placeholders `$n` from a parameter declaration (`features/params.py`): `Param`
 # literal nodes and a `params` section.  Documents of statements without a declaration differ from v3 only here.

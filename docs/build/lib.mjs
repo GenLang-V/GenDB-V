@@ -64,9 +64,9 @@ export function context({ repo, paper, page }) {
   return ctx;
 }
 
-/** CSV text with a header row → array of objects (no quoted fields). */
+/** CSV text with a header row → array of objects (no quoted fields; LF or CRLF line ends). */
 export function csv(text) {
-  const [head, ...rows] = text.trim().split("\n").map((l) => l.split(","));
+  const [head, ...rows] = text.trim().split(/\r?\n/).map((l) => l.split(","));
   return rows.map((r) => Object.fromEntries(head.map((k, i) => [k, r[i]])));
 }
 

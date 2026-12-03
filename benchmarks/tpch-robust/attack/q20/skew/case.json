@@ -1,0 +1,16 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 21,
+ "trial_bytes": 60000000,
+ "data_bytes": 3500000000,
+ "note": {
+  "weakness": "fixed bucket capacities (partsupp rows/8 per task-bucket, lineitem rows/(2 nb)) and range buckets overflow when part keys or lineitem pairs are skewed or the window holds every row; a part with many suppliers makes each record's slot lookup scan all its slots (quadratic)",
+  "where": [
+   "verus/src/agent/scan.rs:71",
+   "verus/src/agent/common/buckets.rs:23",
+   "verus/src/agent/slots.rs:68",
+   "verus/src/agent/supp.rs:236"
+  ],
+  "why": "the number of suppliers per part, the spread of lineitem over pairs and the spread of shipdates are free: a popular part sold by 50k suppliers and a table holding one year of data are ordinary; 3.5 GB (about 32M lineitem rows) suffices since the failures are capacity and quadratic effects. Bindings: the hot word, the match-all pattern over a window holding every row, and a half window"
+ }
+}

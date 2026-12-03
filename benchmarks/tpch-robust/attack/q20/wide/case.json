@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 23,
+ "trial_bytes": 60000000,
+ "data_bytes": 1200000000,
+ "note": {
+  "weakness": "a large answer whose supplier names are not in row order: the output is built serially and sorted by a serial recursive merge sort that allocates a vector per element and per merge (sort_output/msort), O(n log n) with allocations, on the calling thread at every worker count",
+  "where": [
+   "verus/src/agent/out.rs:1092",
+   "verus/src/agent/out.rs:1124",
+   "verus/src/agent/mod.rs:153"
+  ],
+  "why": "the answer size is free: a nation holding most suppliers, a match-all or broad pattern and a window over the data make nearly every supplier qualify; supplier rows in any order (bulk loads, rewrites) and names unrelated to keys make ORDER BY s_name a real sort. 1.2 GB (about 9M lineitem rows, 2.3M suppliers, an answer of about 2M rows) is enough: the sort's cost grows with the answer, and a smaller case keeps the disk share."
+ }
+}

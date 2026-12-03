@@ -1,0 +1,5 @@
+{"queries": {"Q19": [
+ {"binding_id": "hot", "arguments": ["Brand#11", "1", "Brand#11", "10", "Brand#11", "20"]},
+ {"binding_id": "warm", "arguments": ["Brand#22", "5", "Brand#22", "15", "Brand#22", "30"]},
+ {"binding_id": "mix", "arguments": ["Brand#11", "3", "Brand#22", "18", "Brand#33", "40"]}
+]}}

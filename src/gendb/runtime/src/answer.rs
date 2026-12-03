@@ -145,6 +145,7 @@ mod tests {
             dispatch: DispatchEvidence::default(),
             usage: CallUsage::default(),
             storage_requests: vec![],
+            pool_profile: None,
         }
     }
 

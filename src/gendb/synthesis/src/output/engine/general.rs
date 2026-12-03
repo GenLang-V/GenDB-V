@@ -36,7 +36,7 @@
 use super::{OutputError, copy_tree, io_error, write_text};
 use crate::engine::branches::LadderState;
 use crate::engine::profile::PROFILE_FILE;
-use crate::engine::score::{CellResult, CellStatus};
+use crate::evaluation::cell::{CellResult, CellStatus};
 use crate::engine::sessions::RunSpend;
 use crate::engine::tree::{self, VersionTree, node_directory};
 use crate::controller::limits::Money;
@@ -57,7 +57,7 @@ pub struct ScaleColumns {
     /// The faster baseline's median per `(template, workers)`, ns.
     pub faster_ns: BTreeMap<(String, u64), u64>,
     /// Both baselines' totals per worker count: `(umbra, duckdb)`, ns (Umbra `None` when it did not time every template:
-    /// a statement measured on DuckDB only, `engine::totals::BaselineCell`).
+    /// a statement measured on DuckDB only, `evaluation::baselines::BaselineCell`).
     pub totals_ns: BTreeMap<u64, (Option<u64>, u64)>,
     pub call_limit_ns: u64,
 }
@@ -85,7 +85,7 @@ impl ScaleColumns {
         columns
     }
 
-    /// From one score record (`engine::score::ScaleScore`, alone as `score.json` or as a side of a race report): its
+    /// From one score record (`evaluation::score::ScaleScore`, alone as `score.json` or as a side of a race report): its
     /// cells' faster baselines and its worker totals. `None` when the record has no cells.
     pub fn from_score_record(record: &Value, version: &str) -> Option<Self> {
         let score = score_side(record, version);
@@ -131,6 +131,7 @@ fn cell_text(status: &CellStatus) -> String {
     match status {
         CellStatus::Finished { median_ns } => ms(*median_ns),
         CellStatus::Unchecked { median_ns } => format!("{} unchecked", ms(*median_ns)),
+        CellStatus::AboveBound { bound_ns } => crate::evaluation::cell::above_cliff_text(*bound_ns),
         CellStatus::Unfinished { reason } => match reason {
             gendb_runtime::worker::UnfinishedReason::OverTimeLimit => "time limit".into(),
             gendb_runtime::worker::UnfinishedReason::OverMemoryLimit => "memory limit".into(),

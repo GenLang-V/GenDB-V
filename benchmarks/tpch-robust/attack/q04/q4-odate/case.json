@@ -1,0 +1,14 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 4202,
+ "trial_bytes": 60000000,
+ "data_bytes": 1900000000,
+ "note": {
+  "weakness": "orders not in o_orderkey order (stored by order date, keys a random permutation) while lineitem is in key order: the incumbent's forward run search from the previous run end walks up to its whole lineitem chunk for each window order (quadratic), and its orders split assumes sorted keys",
+  "where": [
+   "verus/src/agent/task.rs:run_start",
+   "verus/src/agent/plan.rs:make_tasks"
+  ],
+  "why": "Orders appended in time order with keys from a non-monotone generator; lineitem clustered by key (e.g. rewritten by key). b0 holds 25% of the orders in its window, b1 about 2%, b2 one day (small window: binary search beats a scan). 20M lines: the window keys (2M) no longer fit a core's caches."
+ }
+}

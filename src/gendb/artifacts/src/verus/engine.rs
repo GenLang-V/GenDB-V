@@ -22,13 +22,15 @@
 //! dataset DDL and the declared integrity constraints its claim assumes, and the inputs of its framework generation
 //! (the generation identity and the toolkit files). Publication ([`publish_engine_package`]) compares the build's
 //! framework files byte for byte with the caller's fresh generation; admission ([`admit_engine_version`]) checks, for
-//! every storage use, the same check configuration, the storage's dependency closure carried byte for byte and the
-//! caller's full composition rule, as for query packages over stored data (`query_v4`).
+//! every storage use, the same check configuration, the storage's dependency closure carried by identity form (byte for
+//! byte, without generated proof bodies: `identity_form`) and the caller's full composition rule, as for query packages
+//! over stored data (`query_v4`).
 
 pub mod seed;
 
 use super::build::{VERUS_BUILD_KIND, VERUS_IMPLEMENTATION_KIND, VERUS_TCB_KIND};
 use super::build::{VerusBuildV1, VerusCheckConfigurationV1, VerusImplementationV1, VerusSourceOwnerV1, VerusTcbV1, check_build_evidence};
+use super::identity_form::carries_closure_file;
 use super::package::{VERUS_PACKAGE_ADMISSION_KIND, VERUS_QUERY_PACKAGE_V2_KIND};
 use super::query_v4::{CompositionRule, StorageComposition, VERUS_PACKAGE_ADMISSION_V2_KIND, VerusStorageUseV1};
 use super::storage::{
@@ -316,7 +318,7 @@ fn refuse_query_packages(store: &ObjectStore) -> Result<(), RecordError> {
 }
 
 /// One use's composition: equal check configurations, every closure file carried by the engine build as a framework
-/// file with the storage build's stored blob, then the full rule.
+/// file of the storage build's identity form, then the full rule.
 fn check_storage_use(
     store: &ObjectStore,
     storage_use: &VerusStorageUseV1,
@@ -329,9 +331,8 @@ fn check_storage_use(
     if &storage.configuration != engine_configuration {
         return Err(rejected(format!("storage_spec_identity: storage {name} was checked with another toolchain or configuration than the engine build")));
     }
-    for file in &storage.closure {
-        let carried = engine_build.sources.iter().find(|s| s.path == file.path);
-        if !carried.is_some_and(|s| s.owner == VerusSourceOwnerV1::Framework && s.blob == file.blob && s.bytes == file.bytes) {
+    for file in storage.closure.iter().filter(|file| !super::query_v4::RUNTIME_FRAMEWORK_FILES.contains(&file.path.as_str())) {
+        if !carries_closure_file(store, engine_build, file)? {
             return Err(rejected(format!("storage_spec_identity: {} of storage {name} is missing from the engine build or differs", file.path)));
         }
     }

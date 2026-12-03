@@ -9,7 +9,7 @@
 //!   general line's rules, verifies and compiles the whole crate, times it alone at the first scale under the call and
 //!   memory limits (1 warm + `engine.timed_calls` hot calls per cell, the median, like every development timing;
 //!   unfinished cells are recorded, not refused), checks the finished templates and profiles it
-//!   (`engine::protocol::version_zero`), admits it as `v000` on branch `main` (lineage `framework_generated`, no author,
+//!   (`evaluation::protocol::version_zero`), admits it as `v000` on branch `main` (lineage `framework_generated`, no author,
 //!   $0) and selects it as the main-line head. A continued run
 //!   (`engine.seed_version`) seeds its root the same way from an accepted version of another run
 //!   (its code and storage uses, [`RootSource::seeded`]) at the last scale of its ladder ([`LadderState::start`]).
@@ -28,7 +28,7 @@
 //!   run. Once none runs or is open, the inputs of the next scale are prepared, the main-line head and every other
 //!   branch head are timed interleaved there under the development plan (the winner is the main-line head), and
 //!   `scale.json` records the move. Sessions then continue at the new scale; the first scale's inputs stay prepared
-//!   (`engine::role::FirstScale`) for the variants of their submissions (`engine::protocol`). A flat storage without an asset for the new capture stops the run with
+//!   (`engine::role::FirstScale`) for the variants of their submissions (`evaluation::protocol`). A flat storage without an asset for the new capture stops the run with
 //!   the command that prepares it (`gendb prepare-flat-storage`).
 //! - **Storage assets** (`engine::asset_upkeep`): the run library's superseded derived storage assets are released
 //!   after a scale move and at a launch with no open session (and after an admission on one line), every head's kept.
@@ -54,8 +54,8 @@
 //! `scales/<scale>/` (statements, preparation) and `scale-moves/<scale>/` (the timings of a move).
 
 use super::acceptance::{ADMITTING_FILE, AdmissionIntent, CheckedEngine, Runnable, main_line_lock, record_cells, select_version};
-use super::protocol::{development, version_zero};
-use super::score::CellResult;
+use crate::evaluation::cell::CellResult;
+use crate::evaluation::protocol::{development, version_zero};
 use super::role::{EngineAuthorRole, EngineRoleConfig, EngineRoleMode, FirstScale, GeneralInputs, SessionConfig, storage_inputs};
 use super::rounds::{PAUSED, PAUSED_FOR_REVIEW, PreparedEngine, engine_directory, prepare_engine_scale};
 use super::stage::StageRun;
@@ -82,6 +82,7 @@ use crate::tools::bench::{BenchConfig, Workbench};
 use crate::tools::TrialVerification;
 use gendb_artifacts::verus::{VERUS_ENGINE_LINEAGE_KIND, VerusEngineLineageV1, engine_versions};
 use gendb_artifacts::ObjectStore;
+use gendb_artifacts::canonical_json::float_free;
 use gendb_frontend::parser::SqlParser;
 use gendb_verification::admission::AdmissionError;
 use serde::{Deserialize, Serialize};
@@ -237,9 +238,11 @@ pub(super) fn framework_error(error: AdmissionError) -> WorkloadError {
 }
 
 /// A role without an author for framework work at one scale (version 0, a scale move, a final evaluation): its bench is
-/// opened on `directory/author`.
+/// opened on `directory/author` and serves the engine role (a storage it builds, such as a seed's family instance, is
+/// checked by the engine library's serving rule, not against the library's plain storages).
 pub(super) fn framework_role(request: &WorkloadRequest, prepared: &PreparedEngine, engine_dir: &Path, directory: &Path) -> Result<EngineAuthorRole, AdmissionError> {
-    let bench = session_bench(request, prepared)?;
+    let mut bench = session_bench(request, prepared)?;
+    bench.serve_role(crate::tools::AuthorRole::Engine);
     let mut role = EngineAuthorRole::new(bench, EngineRoleConfig { engine_dir: engine_dir.to_path_buf(), inputs: prepared.inputs.clone(), mode: EngineRoleMode::Framework });
     role.view().bench.open_workspace(&directory.join("author"))?;
     Ok(role)
@@ -534,8 +537,8 @@ fn evaluate_root(role: &mut EngineAuthorRole, request: &WorkloadRequest, prepare
     let checks = bench.finished_checks(&plan, &subject, &scored, &evaluation).map_err(|reason| AdmissionError::tool(format!("the root's finished checks ({}): {reason}", source.heading)))?;
     let lineage = VerusEngineLineageV1 { branch: tree::MAIN.into(), kind: "framework_generated".into(), parents: vec![] };
     let timing = json!({"score":scored.score,"cells_total":scored.cells_total,"beats_both":scored.beats_both,"file":timing_file,"generator":source.generator});
-    let evidence = vec![(VERUS_ENGINE_LINEAGE_KIND.to_string(), json!(lineage)), (super::acceptance::ENGINE_FINISHED_CHECKS_KIND.to_string(), super::role::float_free(&checks)),
-        (VERSION_ZERO_TIMING_KIND.to_string(), super::role::float_free(&timing))];
+    let evidence = vec![(VERUS_ENGINE_LINEAGE_KIND.to_string(), json!(lineage)), (super::acceptance::ENGINE_FINISHED_CHECKS_KIND.to_string(), float_free(&checks)),
+        (VERSION_ZERO_TIMING_KIND.to_string(), float_free(&timing))];
     let cells: Vec<CellResult> = scored.cells.iter().map(|c| CellResult { template: c.template.clone(), workers: c.workers, status: c.status }).collect();
     let keep = RootKeep { frozen: frozen_dir, score, cells, checks };
     Ok(AdmissionIntent { evaluation, build: build.record, evidence, keep: json!(keep), written_unix_ms: now_unix_ms() })
@@ -549,7 +552,7 @@ fn profile_root(request: &WorkloadRequest, prepared: &PreparedEngine, engine_dir
     let evaluation = PathBuf::from(admitted.admission["evaluation"].as_str().unwrap_or_default());
     let outcome = framework_role(request, prepared, engine_dir, dir).and_then(|mut role| {
         let mut bench = role.view();
-        let scored = super::score::score(&inputs.baselines, &inputs.training.timing_binding, &inputs.workers, limit, &admitted.cells).map_err(|e| AdmissionError::tool(e.to_string()))?;
+        let scored = crate::evaluation::score::score(&inputs.baselines, &inputs.training.timing_binding, &inputs.workers, limit, &admitted.cells).map_err(|e| AdmissionError::tool(e.to_string()))?;
         let run = bench.admitted_runnable(ROOT_VERSION, &evaluation.join("profile-storages"))?;
         Ok(bench.profile_runnable(ROOT_VERSION, &run.library, &run.inputs, &scored, &evaluation))
     });
@@ -708,7 +711,7 @@ where
             prepared
         }
     };
-    // The first scale, where sessions at a later scale check their submissions' variants (`engine::protocol`): prepared
+    // The first scale, where sessions at a later scale check their submissions' variants (`evaluation::protocol`): prepared
     // once per controller process, from the run's records under `engine/scales/<first>/` (a render evaluates nothing).
     // A stage run's goal brings its own.
     let mut first_scale = match (&stage, ladder.current) {
@@ -825,10 +828,10 @@ where
                     if !starts_now(&plan, moving) {
                         continue;
                     }
-                    let session = build_session(request, engine, &prepared, stage.as_ref(), first_scale.as_ref(), &engine_dir, branch, plan, &spend, options, &mut authors, &sockets)?;
-                    let (branch_name, directory, sender) = (branch.clone(), session.directory.clone(), sender.clone());
+                    let (directory, session) = build_session(request, engine, &prepared, stage.as_ref(), first_scale.as_ref(), &engine_dir, branch, plan, &spend, options, &mut authors, &sockets)?;
+                    let (branch_name, sender) = (branch.clone(), sender.clone());
                     threads.push(std::thread::spawn(move || {
-                        let result = run_sessions(vec![session], &directory, 1).map(|mut r| r.pop().unwrap_or(Value::Null)).map_err(|e| e.to_string());
+                        let result = session();
                         let _ = sender.send((branch_name, directory, result));
                     }));
                     running.insert(branch.clone());
@@ -858,6 +861,10 @@ where
             // A session that closed before any author call (for example a readiness refusal) would only be started
             // again the same way: stop for review instead of looping.
             stop.get_or_insert(("resumable", format!("session_without_call in {}: {}", directory.display(), summary["reason"])));
+        } else if summary["reason"] == crate::controller::StopReason::StepEndedByAuthor.as_str() {
+            // The step of robust code synthesis ends when its author ends it (no fresh session follows); whether it
+            // succeeded is the session's objective.
+            stop.get_or_insert(("stopped", format!("{} in {}", summary["reason"].as_str().unwrap_or_default(), directory.display())));
         }
         let after = (|| -> Result<bool, WorkloadError> {
             let record: SessionRecord = read_json(&directory.join(SESSION_FILE))?;
@@ -881,6 +888,30 @@ where
     }
     publish_summary(&root, &summary)?;
     Ok(summary)
+}
+
+/// The role of the operator's framework work on the run in `run_dir` without an author (`gendb case add|retire` of the step of
+/// robust code synthesis): the run's inputs at its current scale (a run of several workloads: every workload at its
+/// scale) prepared as for a session (statement checks; the run's records reused), a session's bench over them, and the
+/// stage role of a session. Its own records go nowhere but the run's preparation records.
+pub(crate) async fn framework_session_role(request: &WorkloadRequest, run_dir: &Path, framework_executable: &Path) -> Result<EngineAuthorRole, WorkloadError> {
+    let (root, engine) = open_run(request, run_dir)?;
+    let parser = SqlParser::from_environment().map_err(WorkloadError::Frontend)?;
+    let engine_dir = engine_directory(&root);
+    let (prepared, stage) = match several_workloads(engine) {
+        true => {
+            let run = StageRun::prepare(request, &root, &parser, framework_executable).await?;
+            (super::stage::share_prepared(&run.primary.prepared), Some(run))
+        }
+        false => (prepare_engine_scale(request, LadderState::read(&engine_dir)?.current, &root, &parser, framework_executable).await?, None),
+    };
+    let bench = session_bench(request, &prepared).map_err(framework_error)?;
+    let config = EngineRoleConfig { engine_dir: engine_dir.clone(), inputs: prepared.inputs.clone(), mode: EngineRoleMode::Framework };
+    let role = EngineAuthorRole::new(bench, config);
+    Ok(match &stage {
+        Some(run) => role.with_stage(run.session_role(&engine_dir)),
+        None => role,
+    })
 }
 
 /// Whether the request names several workloads (`engine.stage` or `engine.workloads`; `engine::stage`).
@@ -940,8 +971,12 @@ fn move_scale(request: &WorkloadRequest, next: &PreparedEngine, engine_dir: &Pat
     Ok(json!({"to":scale,"at_unix_ms":now_unix_ms(),"main_line_head":head,"timings":timings,"directory":dir,"asset_release":released}))
 }
 
-/// Build the scheduled session of `plan` for slot `branch`: a new session's record is written before it starts; an
-/// open one is resumed with its recorded request.
+/// One session ready to run on its own thread: it returns the session's summary.
+type SessionRun = Box<dyn FnOnce() -> Result<Value, String> + Send>;
+
+/// Build the session of `plan` for slot `branch` (its directory, and the run of it): a new session's record is written
+/// before it starts; an open one is resumed with its recorded request. In a run with cases (the request's `cases`) the
+/// session's role is wrapped by the step of robust code synthesis (`generalization::StepRole`, the engine kind).
 #[allow(clippy::too_many_arguments)]
 fn build_session<A, F>(
     request: &WorkloadRequest,
@@ -956,9 +991,9 @@ fn build_session<A, F>(
     options: GeneralRunOptions,
     authors: &mut F,
     sockets: &Path,
-) -> Result<ScheduledSession<HostLeasedAuthor<A>, RetainedRole<EngineAuthorRole>>, WorkloadError>
+) -> Result<(PathBuf, SessionRun), WorkloadError>
 where
-    A: AuthorTransport + Send,
+    A: AuthorTransport + Send + 'static,
     F: FnMut(&str, &Path) -> Result<A, String>,
 {
     let general = prepared.inputs.general.as_ref().ok_or_else(|| WorkloadError::invalid("engine: general inputs"))?;
@@ -993,8 +1028,26 @@ where
     if let Some(run) = stage {
         role = role.with_stage(run.session_role(engine_dir));
     }
-    let role = RetainedRole::start(role, &directory, sockets)?;
-    Ok(ScheduledSession { directory, request: record.request, author, role, reselect_from: None, on_close: None })
+    let run = match &request.cases {
+        Some(_) => {
+            let (subject, cases) = crate::generalization::subjects::engine::open(request, &role, &directory).map_err(WorkloadError::invalid)?;
+            scheduled(crate::generalization::StepRole::new(role, subject, cases), &directory, record.request, author, sockets)?
+        }
+        None => scheduled(role, &directory, record.request, author, sockets)?,
+    };
+    Ok((directory, run))
+}
+
+/// The run of one session of `role` (retained on its owner thread) in `directory`.
+fn scheduled<A, R>(role: R, directory: &Path, request: RunRequest, author: HostLeasedAuthor<A>, sockets: &Path) -> Result<SessionRun, WorkloadError>
+where
+    A: AuthorTransport + Send + 'static,
+    R: crate::controller::SynthesisRole + crate::controller::session::LocalJobs + Send + 'static,
+{
+    let role = RetainedRole::start(role, directory, sockets)?;
+    let session = ScheduledSession { directory: directory.to_path_buf(), request, author, role, reselect_from: None, on_close: None };
+    let directory = directory.to_path_buf();
+    Ok(Box::new(move || run_sessions(vec![session], &directory, 1).map(|mut r| r.pop().unwrap_or(Value::Null)).map_err(|e| e.to_string())))
 }
 
 /// A session's controls: no submission guard (the session ends by its own rules), the budget left over every
@@ -1037,7 +1090,7 @@ fn general_summary(request: &WorkloadRequest, root: &Path, engine_dir: &Path, br
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::score::{NormalizedTime, Score};
+    use crate::evaluation::score::{NormalizedTime, Score};
     use super::super::tree::NodeKind;
     use gendb_artifacts::ContentId;
     use gendb_artifacts::verus::VerusStorageUseV1;

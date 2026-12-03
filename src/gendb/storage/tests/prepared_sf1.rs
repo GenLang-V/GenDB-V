@@ -144,8 +144,8 @@ fn saved_prepared_capture_opens_projects_and_is_reused_without_import() {
         .split(',')
         .map(PathBuf::from)
         .collect();
-    let lane = PathBuf::from(std::env::var("TMPDIR").expect("a scratch TMPDIR"));
-    assert!(!lane.starts_with("/tmp"));
+    let tmpdir = PathBuf::from(std::env::var("TMPDIR").expect("a scratch TMPDIR"));
+    assert!(!tmpdir.starts_with("/tmp"));
     let record = read_json(&root.join("workload.json"));
     let dataset: DatasetSpec = serde_json::from_value(record["workload"]["dataset"].clone()).unwrap();
 
@@ -177,7 +177,7 @@ fn saved_prepared_capture_opens_projects_and_is_reused_without_import() {
         let columns = source.project_declaration(&declaration).unwrap();
         let saved_identity = fs::read_to_string(query.join("verus-inputs/capture-version.txt")).unwrap();
         assert_eq!(columns.capture_identity(), saved_identity, "{}", query.display());
-        let written = lane.join(format!(
+        let written = tmpdir.join(format!(
             "gendb-storage-prepared-sf1-view-{}-{index}",
             std::process::id()
         ));
@@ -241,7 +241,7 @@ fn saved_prepared_capture_opens_projects_and_is_reused_without_import() {
     );
 
     // 5. Reusing the saved root for the union of the declarations imports nothing and shares its capture.
-    let scratch = lane.join(format!("gendb-storage-prepared-sf1-{}", std::process::id()));
+    let scratch = tmpdir.join(format!("gendb-storage-prepared-sf1-{}", std::process::id()));
     let (reused, report) = prepare_source(&PreparationRequest {
         dataset: &dataset,
         demand: &demand,

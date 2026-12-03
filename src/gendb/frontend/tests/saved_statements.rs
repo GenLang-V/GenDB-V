@@ -4,7 +4,9 @@
 //! admitted crate, and the column demand yields the saved source declaration and free parameters. The saved Q6
 //! document also serves as the base of the decoder's structural-corruption checks.
 //!
-//! The saved run records are not part of this repository: without them these tests fail.
+//! The saved run records are not part of this repository, so both tests are ignored: run them with
+//! `GENDB_SAVED_RUNS=<dir>`, where `<dir>/agent-proofs/{q6,q6-template,q4}/` hold each statement's `query/` and
+//! `code/crate/` records, and `-- --ignored`.
 
 use gendb_frontend::ast::{self, AstDocument, Translation};
 use gendb_frontend::columns;
@@ -14,7 +16,9 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 fn saved(statement: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../output/verified-agent-proofs").join(statement)
+    PathBuf::from(std::env::var_os("GENDB_SAVED_RUNS").expect("GENDB_SAVED_RUNS: a directory with agent-proofs/<statement>/"))
+        .join("agent-proofs")
+        .join(statement)
 }
 
 fn read(path: PathBuf) -> String {
@@ -34,6 +38,7 @@ fn saved_instance(statement: &str) -> Instance {
 }
 
 #[test]
+#[ignore = "reads saved statement records that are not part of this repository: GENDB_SAVED_RUNS=<dir> with agent-proofs/{q6,q6-template,q4}"]
 fn saved_statements_translate_to_their_admitted_query_modules() {
     for statement in ["q6", "q6-template", "q4"] {
         let inst = saved_instance(statement);
@@ -59,6 +64,7 @@ fn saved_statements_translate_to_their_admitted_query_modules() {
 
 /// Structural corruptions of the saved Q6 document are rejected, each with its named rule.
 #[test]
+#[ignore = "reads saved statement records that are not part of this repository: GENDB_SAVED_RUNS=<dir> with agent-proofs/{q6,q6-template,q4}"]
 fn decoder_rejects_malformed_arenas() {
     let (text, _) = saved_document("q6");
     let v: Value = serde_json::from_str(&text).unwrap();

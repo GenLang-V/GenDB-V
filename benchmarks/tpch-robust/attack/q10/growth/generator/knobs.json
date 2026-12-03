@@ -1,0 +1,4 @@
+{"order_keys": "dense", "cust_keys": "dense", "nation_keys": "dense",
+ "shuffle_orders": false, "orders_order": "date", "shuffle_lineitem": false, "shuffle_customer": false,
+ "date_mode": "growth", "cust_skew": 3.0, "long_orders": 0.002, "extreme_values": 0.0,
+ "orders_per_customer": 10, "bytes_per_order": 540.0}

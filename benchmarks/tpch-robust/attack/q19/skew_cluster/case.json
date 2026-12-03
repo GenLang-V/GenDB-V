@@ -1,0 +1,18 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 23,
+ "trial_bytes": 33554432,
+ "data_bytes": 6000000000,
+ "note": {
+  "weakness": "Skewed and clustered data. hot: ~25% of parts qualify (3M keys): the incumbent's part tasks overflow their 1-per-64-rows buffers and the key list is rebuilt serially, the 512 KiB filter saturates, and the key table (millions of keys) is built serially; every filter candidate probes the table before its quantity and ship tests. mid: the qualifying lineitems are one contiguous 2% stretch, so one of the incumbent's even per-worker ranges holds nearly all gather work. var: brand parameters and stored brands of 3, 7 and 9 bytes leave the 8-byte brand fast path. (A binding whose brand no part has was dropped: Umbra answers it from its stored dictionary in ~1 ms, which flat storage cannot match; the no-qualifying-part path of the code is not timed by a case.)",
+  "where": [
+   "verus/src/agent/parts.rs:part_pass (cap, full)",
+   "verus/src/agent/mod.rs:serial_keys fallback",
+   "verus/src/agent/keymap.rs:build_keymap (serial, CB_WORDS fixed)",
+   "verus/src/agent/gather.rs:gather_staged (stage order)",
+   "verus/src/agent/plan.rs:line_pass (one even range per worker)",
+   "verus/src/agent/parts.rs:fast_pre_word"
+  ],
+  "why": "Brand popularity is free and often skewed (one dominant brand); brands correlated with key ranges arise when keys are assigned per brand or per load batch; lineitems loaded in part order (or clustered by an index) are clustered by part key; brand names of any length are valid text. 6 GB (~50M lineitem, 12M part rows): the hot binding's key table (millions of keys) must exceed the caches, as it does when many parts qualify on the full-size database."
+ }
+}

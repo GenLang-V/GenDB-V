@@ -6,8 +6,8 @@
 //!    day < $1` and `SELECT id FROM sensor WHERE day < $1`, which does not deliver the stored `reading`;
 //! 2. the storage crate (roots `stores/sensor_days/interface`, `builder`) and the query crate (root `agent`, interface
 //!    copy scanned as author text) are frozen by `verus::freeze_author_crate`. Their compiled libraries are reused from
-//!    an earlier run when the frozen sources are byte-equal to it (`GENDB_S4B_REUSE=<dir with storage/ and query/>`,
-//!    for example S3's integrated check); otherwise each crate is verified and compiled once;
+//!    an earlier run when the frozen sources are byte-equal to it (`GENDB_STORED_EXECUTION_REUSE=<dir with storage/ and query/>`,
+//!    for example those of an integrated check); otherwise each crate is verified and compiled once;
 //! 3. the stored asset over the prepared capture is built once by the storage library; then `check_stored_prepared_data`
 //!    (exact, request counters below the stored bytes), `check_stored_parameter_refusals`, `check_stored_tiny_cases`
 //!    (every case, and a one-case selection) and `check_storage_tiny_builds` (the second statement's cases fill the
@@ -22,7 +22,7 @@ use arrow::record_batch::RecordBatch;
 use gendb_artifacts::{ColType, ColumnSpec};
 use gendb_frontend::parser::SqlParser;
 use gendb_frontend::params::ParamRequest;
-use gendb_runtime::abi::{GENDB_QUERY_SHIM_V4_SOURCE, GENDB_STORAGE_SHIM_SOURCE};
+use gendb_runtime::abi::{GENDB_QUERY_SHIM_POOL_SOURCE, GENDB_STORAGE_SHIM_SOURCE};
 use gendb_runtime::worker::{TableColumns, WorkerInput, WorkerRequest};
 use gendb_storage::import::{prepare_source, ColumnDemand, DataFormat, DatasetSpec, PreparationRequest, SqlReference, TableSpec};
 use gendb_storage::io::{PartAccess, ReadAdvice};
@@ -161,7 +161,7 @@ fn compiled_library(toolchain: &VerusToolchain, frozen: &FrozenCrate, name: &str
 #[ignore = "runs the pinned Verus toolchain, frontend, DataFusion and the gendb worker; set GENDB_WORKER; -- --ignored"]
 fn stored_execution_checks_run_through_worker_children() {
     let worker = PathBuf::from(std::env::var_os("GENDB_WORKER").expect("GENDB_WORKER: the gendb executable"));
-    let reuse = std::env::var_os("GENDB_S4B_REUSE").map(PathBuf::from);
+    let reuse = std::env::var_os("GENDB_STORED_EXECUTION_REUSE").map(PathBuf::from);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("verus-stored-execution-{}-{nanos}", std::process::id()));
     let toolchain = VerusToolchain::from_env().unwrap();
@@ -214,7 +214,7 @@ fn stored_execution_checks_run_through_worker_children() {
     assert_eq!(storage_frozen.author_files, ["builder/mod.rs", "stores/sensor_days/interface/mod.rs"]);
     let interface = vec![source("stores/sensor_days/interface/mod.rs", INTERFACE)];
     let uses = [StorageUse { name: &name, declaration: &declaration, interface: &interface }];
-    let query_files = with_trusted_shim(query_crate_files(&statement.instance, &statement.source, &uses, &statement.identity()).unwrap(), GENDB_QUERY_SHIM_V4_SOURCE);
+    let query_files = with_trusted_shim(query_crate_files(&statement.instance, &statement.source, &uses, &statement.identity()).unwrap(), GENDB_QUERY_SHIM_POOL_SOURCE);
     let query_frozen = freeze_author_crate(&query_files, &[AuthorRoot { crate_directory: "agent", source: &agent_dir }], &work.join("query/frozen")).unwrap();
     let (storage_library, storage_origin) = compiled_library(&toolchain, &storage_frozen, "storage", STORAGE_CRATE_NAME, reuse.as_deref(), &work);
     let (query_library, query_origin) = compiled_library(&toolchain, &query_frozen, "query", CANDIDATE_CRATE_NAME, reuse.as_deref(), &work);

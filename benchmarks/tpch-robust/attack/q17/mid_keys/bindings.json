@@ -1,0 +1,5 @@
+{"queries": {"Q17": [
+ {"binding_id": "edge", "arguments": ["Brand#Catalogue.Segment.Region.District.00000-13", "WRAP CASE"]},
+ {"binding_id": "mid", "arguments": ["Brand#Catalogue.Segment.Region.District.00000-13", "MED BOX"]},
+ {"binding_id": "wide", "arguments": ["Brand#Catalogue.Segment.Region.District.00000-24", "MED BOX"]}
+]}}

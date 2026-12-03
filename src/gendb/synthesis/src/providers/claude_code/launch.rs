@@ -52,6 +52,15 @@ pub fn author_session_environment(model: AuthorModel) -> [(&'static str, &'stati
     [("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"), ("ANTHROPIC_SMALL_FAST_MODEL", model.id()), ("DISABLE_AUTOUPDATER", "1")]
 }
 
+/// The directory put first on the author's `PATH`: the pinned Rust toolchain's `bin` (the `rustc` and `cargo` that Verus
+/// builds with, `gendb_verification::verus::VerusToolchain`), so that an author's scratch build uses the gate's
+/// compiler unless it names another one; `None` when no toolchain is installed (the inherited `PATH` stays).
+pub fn author_path_first() -> Option<std::path::PathBuf> {
+    let toolchain = gendb_verification::verus::VerusToolchain::from_env().ok()?;
+    let bin = toolchain.rust_lib.parent()?.join("bin");
+    bin.is_dir().then_some(bin)
+}
+
 /// The built-in tools plus Claude Code's sub-agent tool, when the role allows sub-agents.
 const BUILTIN_TOOLS_WITH_SUBAGENTS: &str = "Read,Write,Edit,Glob,Grep,Bash,Agent";
 

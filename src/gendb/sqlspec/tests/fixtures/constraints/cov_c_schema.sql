@@ -1,4 +1,4 @@
--- VERUS_SQL_COVERAGE task C: constraint fixture schema (PostgreSQL 18 DDL; every constraint is enforced by
+-- Constraint fixture schema (PostgreSQL 18 DDL; every constraint is enforced by
 -- PostgreSQL and recorded/checked by the Verus semantics).
 CREATE TABLE pk2 (a integer, b integer, v integer, PRIMARY KEY (a, b));
 CREATE TABLE uq (id integer PRIMARY KEY, x integer, y integer, UNIQUE (x, y));

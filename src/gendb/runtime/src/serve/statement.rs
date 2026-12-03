@@ -169,12 +169,14 @@ mod tests {
         Instance::concrete(&doc).unwrap()
     }
 
-    /// The saved S5 Q6 template and concrete Q4 (`output/verified-storage/runs/s5-q6t-q4`, admitted in the verified storage
-    /// library) keep their v1 and v4 statement keys: the optional bounds serialize as before, so a new request finds
-    /// their admitted packages.
+    /// The saved Q6 template and concrete Q4 of an earlier run (`$GENDB_SAVED_RUNS/q6-template-q4`, admitted in that
+    /// run's library) keep their v1 and v4 statement keys: the optional bounds serialize as before, so a new request
+    /// finds their admitted packages.
     #[test]
+    #[ignore = "reads a saved run's preflight records that are not part of this repository: GENDB_SAVED_RUNS=<dir> with q6-template-q4/queries/query-000{0,1}/verus-preflight"]
     fn saved_statement_keys_keep_their_identity() {
-        let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../output/verified-storage/runs/s5-q6t-q4/queries");
+        let run = std::path::PathBuf::from(std::env::var_os("GENDB_SAVED_RUNS").expect("GENDB_SAVED_RUNS: a directory with q6-template-q4/queries/"))
+            .join("q6-template-q4/queries");
         for query in ["query-0000", "query-0001"] {
             let dir = run.join(query).join("verus-preflight");
             let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{query}/{name}: {e}"));

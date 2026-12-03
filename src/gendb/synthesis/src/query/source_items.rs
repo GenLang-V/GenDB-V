@@ -220,6 +220,36 @@ pub fn spec_item(text: &str, name: &str) -> Option<SpecItem> {
     })
 }
 
+/// What the code of `text` declares under `name` when no `fn NAME` is there (a manifest item that cannot be a function
+/// Verus checks): the declaration's keyword (`struct`, `enum`, `type`, `trait`, `union`, `mod`) when `name` is declared
+/// by one, `absent` when the name occurs nowhere in the code; `None` when a `fn NAME` exists, or when the name occurs
+/// only otherwise (a `const`, which Verus reports among its functions, or a macro that may make the function: Verus
+/// decides then).
+pub fn not_a_function(text: &str, name: &str) -> Option<&'static str> {
+    const OTHER_KINDS: [&str; 6] = ["struct", "enum", "type", "trait", "union", "mod"];
+    let c = blank_comments_and_literals(text);
+    let mut kinds = vec![];
+    let mut found = false;
+    for i in (0..c.len()).filter(|&i| word_at(&c, i, name)) {
+        found = true;
+        // The word before the name.
+        let mut end = i;
+        while end > 0 && c[end - 1].is_whitespace() {
+            end -= 1;
+        }
+        let mut start = end;
+        while start > 0 && is_ident_char(c[start - 1]) {
+            start -= 1;
+        }
+        let before: String = c[start..end].iter().collect();
+        if before == "fn" {
+            return None;
+        }
+        kinds.extend(OTHER_KINDS.iter().find(|k| **k == before));
+    }
+    if !found { Some("absent") } else { kinds.first().copied() }
+}
+
 /// Signature+clauses text, `requires` and `ensures` clause text of the unique `fn NAME` in `text`.
 pub fn spec_clauses(text: &str, name: &str) -> Option<(String, Vec<String>, Vec<String>)> {
     spec_item(text, name).map(|s| (s.signature, s.requires, s.ensures))

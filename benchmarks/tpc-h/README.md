@@ -35,7 +35,7 @@ gendb import benchmarks/tpc-h results/tpch-sf100/gendb-v-agent-designed-storage 
 gendb serve benchmarks/tpc-h --out $HOME/tpch-import
 ```
 
-The published results are in [`results/tpch-sf100/`](../../results/tpch-sf100/README.md).
+The published results are in [`results/tpch-sf100/`](../../results/tpch-sf100/README.md). DuckDB and Umbra run on the same data with one [command](../../results/tpch-sf100/duckdb-umbra-baselines/README.md#run-it).
 
 ## Bindings
 

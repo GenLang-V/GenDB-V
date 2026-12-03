@@ -11,7 +11,7 @@ use crate::controller::records;
 use crate::engine::branches::LadderState;
 use crate::engine::sessions::RunSpend;
 use crate::engine::profile::{FunctionSamples, ProfileStop, ProfiledCall, StatementProfile, write_profile};
-use crate::engine::score::{NormalizedTime, Score};
+use crate::evaluation::score::{NormalizedTime, Score};
 use crate::engine::tree::{MainLineChange, NodeKind, RecordedScore, TreeNode, append_finding, append_main_line, write_node};
 use gendb_runtime::abi::CallStatus;
 use serde_json::json;
@@ -82,7 +82,7 @@ fn cells(per_template: &[(&str, [Value; 3])]) -> Value {
     json!(out)
 }
 
-/// A scale score record (`engine::score::ScaleScore` as JSON) of `cells` against the fixture's baselines.
+/// A scale score record (`evaluation::score::ScaleScore` as JSON) of `cells` against the fixture's baselines.
 fn scale_score(cells: &Value, finished_count: usize, g: &str) -> Value {
     let training = training();
     let scored: Vec<Value> = cells
@@ -100,7 +100,7 @@ fn scale_score(cells: &Value, finished_count: usize, g: &str) -> Value {
     let totals: Vec<Value> = training["baseline_totals"].as_array().unwrap().iter().map(|t| json!({"workers":t["workers"],"umbra_ns":t["umbra_ns"],"duckdb_ns":t["duckdb_ns"],
         "target_ns":t["target_ns"],"target_engine":t["target_engine"]})).collect();
     json!({"binding":"v0","call_limit_ns":LIMIT_NS,"score":{"finished":finished_count,"normalized_time":g},"cells_total":9,"workers":totals,"cells":scored,"beats_both":false,
-        "rule":crate::engine::score::SCORE_RULE})
+        "rule":crate::evaluation::score::SCORE_RULE})
 }
 
 fn recorded(finished: usize, g_billionths: u64, record: &Path) -> RecordedScore {
@@ -259,7 +259,7 @@ pub(crate) fn first_submission(run: &ScriptedRun) {
         .collect();
     let race = json!({"parent":"v000","candidate":"b1 iteration 1","binding":"v0","window_start_unix_ms":10,"window_end_unix_ms":20,"pairs":pairs,
         "parent_score":scale_score(&v0_cells, 6, "2934.123456789"),"candidate_score":scale_score(&v1_cells, 9, "41.250000000"),"candidate_better":true,
-        "children_run":15,"parent_children_skipped":3,"rule":crate::engine::race::RACE_RULE});
+        "children_run":15,"parent_children_skipped":3,"rule":crate::evaluation::race::RACE_RULE});
     let mut v1 = node("v001", true, NodeKind::Branch, "b1", &["v000"], Some(recorded(9, 41_250_000_000, &v1_dir.join("race.json"))), 2);
     v1.session = Some(session_one.clone());
     v1.iteration = Some(1);

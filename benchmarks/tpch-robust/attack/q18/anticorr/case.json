@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 18005, "trial_bytes": 20000000, "data_bytes": 1500000000,
+ "note": {"weakness": "price-cutoff pushdown defeated: o_totalprice falls with the quantity sum, so the qualifying orders are the cheapest at every threshold; both pushdown rounds are spent and the full subquery (aggregate-join on unordered lineitem, probe or aggregate-join second stage) decides the time",
+  "where": ["verus/src/agent/pushdown.rs:923", "verus/src/agent/mod.rs:317", "verus/src/agent/general.rs:87", "verus/src/agent/probe.rs:149"],
+  "why": "Nothing ties o_totalprice to the quantity of an order; an application may price bulk orders low (volume discounts), and rows come in any order."}}

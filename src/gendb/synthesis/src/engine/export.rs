@@ -1,17 +1,18 @@
 //! `gendb engine export RUN_DIR VERSION OUT` (the stage fixture): the engine source of one
 //! accepted version of a general-line run, as a folder a later run names as a seed (`engine.workloads` `seed: {"source":
 //! OUT}`; `engine::submission::members::write_source_root` reads it) and a user reads:
-//! - `agent/**`: the shared engine (the version's `code/agent/**`);
+//! - `engine/**`: the shared engine (the version's `code/agent/**`; the module `crate::agent` of each workload's crate);
 //! - `workloads/default/**`: the shared default workload module, when the version has one;
 //! - `storages/<family>/**`: every storage family's source (`verus-family.json`, `default_plan.rs`, builder, interface);
-//! - `plans/<workload>/<family>.rs`: the workloads' plans (a new workload has none and gets each family's default plan);
+//! - `plans/<workload>/<family>.rs`: the workloads' plans in effect (`members::plans_in_effect`: also the plan of an
+//!   instance the version reads as admitted earlier; a new workload has none and gets each family's default plan);
 //! - `manifest.json` (`engine::submission::members::EXPORT_MANIFEST_FILE`): the version's manifest as the engine's
 //!   source states it: its modules, compiler and notes, the families at their folder paths and the default module's
 //!   declarations; no storage use and no workload entry (those name packages of the exporting run's libraries);
 //! - `README.md`: what the folder holds, how a run seeds from it, and per workload of the version its proof and its
 //!   admission (library, package id), from the version's `version.json`;
-//! - `export.json`: the record (the run, the version, every file with its bytes and SHA-256, the version's one-engine
-//!   record).
+//! - `export.json`: the record (the run, the version, every file with its bytes and SHA-256, each plan with the version
+//!   folder's file it was copied from, the version's one-engine record).
 //!
 //! An own module of a workload (`code/workloads/<name>/`) is not exported: it opens storages of the exporting run's
 //! libraries. The run's records are only read; `OUT` must not exist (the folder is staged beside it and renamed once
@@ -19,7 +20,7 @@
 //!
 //! Trust: none in proofs; copying files and writing records.
 
-use super::submission::members::{EXPORT_MANIFEST_FILE, VERSION_FAMILIES_DIRECTORY, WORKSPACE_FAMILIES_DIRECTORY};
+use super::submission::members::{EXPORT_ENGINE_DIRECTORY, EXPORT_MANIFEST_FILE, VERSION_FAMILIES_DIRECTORY, WORKSPACE_FAMILIES_DIRECTORY, plans_in_effect, write_plans};
 use super::submission::{DEFAULT_WORKLOAD, EngineManifest, FamilyDeclaration, PLANS_DIRECTORY, WORKLOADS_DIRECTORY};
 use super::tree::{NODE_FILE, VersionTree, node_directory};
 use crate::controller::records::{now_unix_ms, read_json};
@@ -69,14 +70,13 @@ pub fn export_version(run_dir: &Path, version: &str, out: &Path) -> Result<Value
 /// The folder's files (module documentation) into `staging`; every recorded path names `out`.
 fn write_export(root: &Path, version: &str, folder: &Path, staging: &Path, out: &Path) -> Result<Value, AdmissionError> {
     let code = folder.join("code");
-    copy_tree(&code.join("agent"), &staging.join("agent"))?;
+    copy_tree(&code.join("agent"), &staging.join(EXPORT_ENGINE_DIRECTORY))?;
     let default_module = code.join(WORKLOADS_DIRECTORY).join(DEFAULT_WORKLOAD);
     if default_module.is_dir() {
         copy_tree(&default_module, &staging.join(WORKLOADS_DIRECTORY).join(DEFAULT_WORKLOAD))?;
     }
-    if code.join(PLANS_DIRECTORY).is_dir() {
-        copy_tree(&code.join(PLANS_DIRECTORY), &staging.join(PLANS_DIRECTORY))?;
-    }
+    let plans = plans_in_effect(folder)?;
+    write_plans(&plans, &staging.join(PLANS_DIRECTORY))?;
     let manifest_file = ["seed-manifest.json", "manifest.json"].into_iter().map(|f| folder.join(f)).find(|p| p.is_file())
         .ok_or_else(|| AdmissionError::missing_input(format!("{}: no manifest", folder.display())))?;
     let manifest: EngineManifest = read_json(&manifest_file).map_err(AdmissionError::tool)?;
@@ -100,7 +100,8 @@ fn write_export(root: &Path, version: &str, folder: &Path, staging: &Path, out: 
         let bytes = fs::read(staging.join(&file)).map_err(AdmissionError::tool)?;
         files.push(json!({"file":file,"bytes":bytes.len(),"sha256":Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>()}));
     }
-    let record = json!({"format_version":1,"run":root,"version":version,"folder":out,"files":files,"workloads":proofs,"general":record_of["general"],
+    let plans: Vec<Value> = plans.iter().map(|(plan, from)| json!({"plan":Path::new(PLANS_DIRECTORY).join(plan),"from":from})).collect();
+    let record = json!({"format_version":1,"run":root,"version":version,"folder":out,"files":files,"plans":plans,"workloads":proofs,"general":record_of["general"],
         "families":exported.families.iter().map(|f| &f.name).collect::<Vec<_>>(),"default_module":default_module.is_dir(),"exported_unix_ms":now_unix_ms(),
         "seed":{"source":out},"meaning":"the engine source of one accepted version: a later run names it as a seed (engine.workloads seed {\"source\": <this folder>}) and verifies it again; nothing here is evidence by itself"});
     fs::write(staging.join(EXPORT_RECORD_FILE), format!("{}\n", serde_json::to_string_pretty(&record).map_err(AdmissionError::tool)?)).map_err(AdmissionError::tool)?;
@@ -124,7 +125,7 @@ fn workload_proofs(version: &Value) -> Vec<Value> {
 fn readme(root: &Path, version: &str, manifest: &EngineManifest, proofs: &[Value], general: &Value) -> String {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
     let mut out = format!(
-        "# Exported engine: version {version} of `{}`\n\nThe engine source of one accepted version of a general-line run (written by `gendb engine export`):\n\n- `agent/`: the shared engine;\n- `{WORKLOADS_DIRECTORY}/{DEFAULT_WORKLOAD}/`: the shared default workload module{};\n- `{WORKSPACE_FAMILIES_DIRECTORY}/<family>/`: the storage families ({});\n- `{PLANS_DIRECTORY}/<workload>/<family>.rs`: the workloads' plans (a new workload uses each family's default plan);\n- `{EXPORT_MANIFEST_FILE}`: its manifest (modules, compiler, notes, families, default module; no storage use);\n- `{EXPORT_RECORD_FILE}`: every file with its SHA-256.\n\nA run seeds a workload's side from this folder with `\"seed\": {{\"source\": \"<this folder>\"}}` in `engine.workloads`: GenDB writes the side's workspace from it (`write_source_root`), freezes it for that workload's schema, verifies the whole crate again and checks it (version 0 is the fallback when it does not verify there).\n\n## Proofs and admissions in the exporting run\n\n| Workload | Role | Verus errors | Verified items | Library | Package |\n|---|---|---:|---:|---|---|\n",
+        "# Exported engine: version {version} of `{}`\n\nThe engine source of one accepted version of a general-line run (written by `gendb engine export`):\n\n- `{EXPORT_ENGINE_DIRECTORY}/`: the shared engine (the module `crate::agent` of each workload's crate);\n- `{WORKLOADS_DIRECTORY}/{DEFAULT_WORKLOAD}/`: the shared default workload module{};\n- `{WORKSPACE_FAMILIES_DIRECTORY}/<family>/`: the storage families ({});\n- `{PLANS_DIRECTORY}/<workload>/<family>.rs`: the workloads' plans (a new workload uses each family's default plan);\n- `{EXPORT_MANIFEST_FILE}`: its manifest (modules, compiler, notes, families, default module; no storage use);\n- `{EXPORT_RECORD_FILE}`: every file with its SHA-256.\n\nA run seeds a workload's side from this folder with `\"seed\": {{\"source\": \"<this folder>\"}}` in `engine.workloads`: GenDB writes the side's workspace from it (`write_source_root`), freezes it for that workload's schema, verifies the whole crate again and checks it (version 0 is the fallback when it does not verify there).\n\n## Proofs and admissions in the exporting run\n\n| Workload | Role | Verus errors | Verified items | Library | Package |\n|---|---|---:|---:|---|---|\n",
         root.display(),
         if manifest.default_modules.is_empty() { " (none in this version)" } else { "" },
         if manifest.families.is_empty() { "none in this version".to_string() } else { manifest.families.iter().map(|f| format!("`{}`", f.name)).collect::<Vec<_>>().join(", ") },

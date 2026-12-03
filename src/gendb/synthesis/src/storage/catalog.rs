@@ -61,7 +61,7 @@ pub fn admitted_storages(store: &ObjectStore, capture: &CurrentCapture, schema: 
             let description = description_of(store, version.package_id, &version.package.name)?;
             // Applicability by content: the same tables and columns with the same types; the framework text may differ.
             let (applicability, closure) = match version.applicability.and_then(|()| content_matches(schema, &version.package)) {
-                Ok(fresh) => (Ok(()), Some(closure_state(schema, &version.package, &fresh)?)),
+                Ok(fresh) => (Ok(()), Some(closure_state(store, schema, &version.package, &fresh)?)),
                 Err(reason) => (Err(reason), None),
             };
             Ok(AdmittedStorage {

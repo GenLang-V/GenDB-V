@@ -1,0 +1,14 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 30000000,
+ "data_bytes": 11000000000,
+ "note": {
+  "weakness": "lineitem stored in ship-date order (loaded by time) while every other table is in the given layout: the 1995-1996 rows sit in a contiguous quarter of lineitem, so the static equal row ranges of the scan give all candidate work to a few tasks; order lookups lose their locality",
+  "where": [
+   "verus/src/agent/plan.rs:254 (scan_pass: one static range per task)",
+   "verus/src/agent/scan.rs:420 (order lookups in lineitem order)"
+  ],
+  "why": "time-ordered loading is the common layout of a fact table; at the size limit the order columns exceed the caches"
+ }
+}

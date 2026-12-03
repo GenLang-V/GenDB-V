@@ -28,6 +28,6 @@ Shared, used by every page and changed by none: `index.html`, `js/app.js` (top b
 | Path | Content |
 |---|---|
 | `assets/` | The mascot picture, the icon sprite (Lucide and the GitHub mark), the fonts (Inter, Geist Mono, STIX Two), with their licenses |
-| `build/` | The build (`build.mjs`, `lib.mjs`, one builder per page) and `hero.mjs` |
+| `build/` | The build (`build.mjs`, `lib.mjs`, `robust.mjs` with the robust code's results for two pages, one builder per page) and `hero.mjs` |
 | `checks/` | `run.sh`, `negbuild.mjs` (planted errors), `pages.mjs` (browser) |
 | `serve.mjs` | A static server for `docs/` |

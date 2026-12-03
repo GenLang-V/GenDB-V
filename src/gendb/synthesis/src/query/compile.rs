@@ -1,13 +1,16 @@
 //! Verus runs over a frozen crate of either kind (a query crate `gendb_query` or a storage crate `gendb_store`): the
 //! whole-crate verification (local `verify`), the one verify-and-compile run whose record is evidence (`compile`), the
-//! module-scoped diagnostic verification and the unverified diagnostic build of a query crate (`compile_unverified`,
-//! authors' `verification: "not_run"` trials); the last two are never evidence. Each run holds the host activity lease and writes
-//! `<out>/run.json` (`VerusRun::record`). After a compiling run, every declared item must be one of the functions
-//! Verus reported.
+//! module-scoped diagnostic verification, the unverified diagnostic build of a query crate (`compile_unverified`,
+//! authors' `verification: "not_run"` trials) and the source check before a local job's run (`check_source`); the last
+//! three are never evidence. Each run but the source check holds the host's long-work lease (`HostLocks::long_work`:
+//! it waits for the timing window that runs or asked before, once per job's long part); the source check is small work
+//! (no lease, one CPU). Each writes `<out>/run.json` (`VerusRun::record`). After a compiling run, every declared item must be one of the functions
+//! Verus reported; before a run whose items count ([`declared_functions_in_source`]), an item that is no function of
+//! its file is refused at once, so a stale manifest costs no Verus run.
 
 use super::candidate::CompilerChoice;
 use super::host_locks::HostLocks;
-use super::source_items::{ItemSource, describe_item, spec_clauses};
+use super::source_items::{ItemSource, describe_item, not_a_function, spec_clauses};
 use crate::controller::records::write_new_json;
 use gendb_artifacts::verus::VerusItemV1;
 use gendb_registry::CrateKind;
@@ -67,7 +70,7 @@ fn settle(run: VerusRun, out: &Path, scope: Option<&[String]>) -> Result<(Value,
 /// One whole-crate verification (no library).
 pub fn verify(locks: &HostLocks, krate: &FrozenCrate, kind: CrateKind, choice: &CompilerChoice, out: &Path) -> Result<Value, AdmissionError> {
     let toolchain = toolchain()?;
-    let _lease = locks.activity().map_err(AdmissionError::tool)?;
+    let _lease = locks.long_work().map_err(AdmissionError::tool)?;
     let run = verus::run_verus(&toolchain, krate, &crate_options(kind, choice), VerusMode::Verify, out).map_err(|e| AdmissionError::new(class_named(e.failure_class()), e))?;
     settle(run, out, None).map(|(record, _)| record)
 }
@@ -75,7 +78,7 @@ pub fn verify(locks: &HostLocks, krate: &FrozenCrate, kind: CrateKind, choice: &
 /// The one whole-crate verify-and-compile run: its record and the compiled library of that same directory.
 pub fn compile(locks: &HostLocks, krate: &FrozenCrate, kind: CrateKind, choice: &CompilerChoice, out: &Path) -> Result<(Value, PathBuf), AdmissionError> {
     let toolchain = toolchain()?;
-    let _lease = locks.activity().map_err(AdmissionError::tool)?;
+    let _lease = locks.long_work().map_err(AdmissionError::tool)?;
     let run = verus::run_verus(&toolchain, krate, &crate_options(kind, choice), VerusMode::VerifyAndCompile, out)
         .map_err(|e| AdmissionError::new(class_named(e.failure_class()), e))?;
     let (record, run) = settle(run, out, None)?;
@@ -87,17 +90,36 @@ pub fn compile(locks: &HostLocks, krate: &FrozenCrate, kind: CrateKind, choice: 
 /// Never evidence; the caller labels every result of this library `diagnostic_unverified`.
 pub fn compile_unverified(locks: &HostLocks, krate: &FrozenCrate, kind: CrateKind, choice: &CompilerChoice, out: &Path) -> Result<(Value, PathBuf), AdmissionError> {
     let toolchain = toolchain()?;
-    let _lease = locks.activity().map_err(AdmissionError::tool)?;
+    let _lease = locks.long_work().map_err(AdmissionError::tool)?;
     let run = verus::compile_unverified(&toolchain, krate, &crate_options(kind, choice), out).map_err(|e| AdmissionError::new(class_named(e.failure_class()), e))?;
     let (record, run) = settle(run, out, None)?;
     let library = run.artifact.ok_or_else(|| AdmissionError::tool("unverified build without a library"))?;
     Ok((record, library))
 }
 
+/// The source check of a whole crate before a Verus run that needs the host (`verus::check_unverified`: Verus's front
+/// end with `--no-verify`, no proof, no library; never evidence): a compile error is a refusal with its first errors
+/// verbatim. It is small work (`host_locks::as_small_work`: no lease, confined to the small-work CPU), so a compile error
+/// comes back without waiting for the host; where the CPU set cannot be set it holds the
+/// long-work lease. A job's gate (`host_locks::one_gate`) takes its long-work lease after it, for the Verus run. Its
+/// record is `<out>/run.json`.
+pub fn check_source(locks: &HostLocks, krate: &FrozenCrate, kind: CrateKind, choice: &CompilerChoice, out: &Path) -> Result<Value, AdmissionError> {
+    let toolchain = toolchain()?;
+    let check = || verus::check_unverified(&toolchain, krate, &crate_options(kind, choice), out).map_err(|e| AdmissionError::new(class_named(e.failure_class()), e));
+    let run = match super::host_locks::as_small_work(check) {
+        Some(run) => run?,
+        None => {
+            let _lease = locks.long_work().map_err(AdmissionError::tool)?;
+            check()?
+        }
+    };
+    settle(run, out, None).map(|(record, _)| record)
+}
+
 /// Diagnostic verification of only `modules` and their descendants (never evidence).
 pub fn verify_modules(locks: &HostLocks, krate: &FrozenCrate, kind: CrateKind, choice: &CompilerChoice, modules: &[String], out: &Path) -> Result<Value, AdmissionError> {
     let toolchain = toolchain()?;
-    let _lease = locks.activity().map_err(AdmissionError::tool)?;
+    let _lease = locks.long_work().map_err(AdmissionError::tool)?;
     // An invalid scope is missing_input (the request names it); an output-directory failure is the tool's.
     let run = verus::verify_modules(&toolchain, krate, &crate_options(kind, choice), modules, out)
         .map_err(|e| AdmissionError::new(class_named(e.failure_class()), e))?;
@@ -138,9 +160,32 @@ fn frozen_sources(krate: &FrozenCrate) -> Result<Vec<ItemSource>, AdmissionError
         .collect()
 }
 
+/// The declared items of `modules` read in their sources before any Verus run (lexical, `source_items::not_a_function`):
+/// an item whose file declares that name as another kind (a struct, a type, ...), or has no such name at all, is
+/// refused at once by the manifest's name `manifest` and with the fix; any other item is left to [`declared_items`]
+/// (Verus decides).
+pub fn declared_functions_in_source(modules: &[DeclaredModule], krate: &FrozenCrate, manifest: &str) -> Result<(), AdmissionError> {
+    let sources = frozen_sources(krate)?;
+    for module in modules {
+        let Some(source) = sources.iter().find(|s| s.path == module.file) else { continue };
+        for item in &module.items {
+            let name = item.rsplit("::").next().unwrap_or(item);
+            let what = match not_a_function(&source.text, name) {
+                None => continue,
+                Some("absent") => "no such name in the code of that file".to_string(),
+                Some(kind) => format!("a {kind} there, not a function"),
+            };
+            return Err(AdmissionError::refusal(format!("refusal: `{manifest}` declares the item `{item}` in `{}`: {what}. `items` lists the functions of a module that Verus checks: remove it from `items` of that module (or restore the function). GenDB read the module's source before any Verus run.",
+                module.file)));
+        }
+    }
+    Ok(())
+}
+
 /// Every declared item must be one of the functions Verus reported for this crate (`func-details` of the run's
-/// `--output-json` stdout). The records carry each item's own clause text and its effective checked contract.
-pub fn declared_items(modules: &[DeclaredModule], krate: &FrozenCrate, kind: CrateKind, verus_stdout: &str) -> Result<Vec<Value>, AdmissionError> {
+/// `--output-json` stdout); a refusal names the manifest by `manifest`. The records carry each item's own clause text
+/// and its effective checked contract.
+pub fn declared_items(modules: &[DeclaredModule], krate: &FrozenCrate, kind: CrateKind, verus_stdout: &str, manifest: &str) -> Result<Vec<Value>, AdmissionError> {
     let output: Value = serde_json::from_str(verus_stdout.trim()).map_err(AdmissionError::tool)?;
     let reported = output["func-details"].as_object().ok_or_else(|| AdmissionError::tool("Verus output lacks func-details"))?;
     let sources = frozen_sources(krate)?;
@@ -152,7 +197,8 @@ pub fn declared_items(modules: &[DeclaredModule], krate: &FrozenCrate, kind: Cra
         for item in &module.items {
             let full = format!("{crate_name}::{module_path}::{item}");
             if !reported.contains_key(&full) {
-                return Err(AdmissionError::refusal(format!("declared item {full} is not among the functions Verus checked in this crate")));
+                return Err(AdmissionError::refusal(crate::prompts::assembly::message(crate::prompts::texts::MSG_DECLARED_ITEM_MISSING,
+                    &[("<manifest>", manifest), ("<item>", &full), ("<file>", &module.file)])));
             }
             let name = item.rsplit("::").next().unwrap_or(item);
             let clauses = spec_clauses(source, name);
@@ -195,6 +241,40 @@ pub fn agent_modules(modules: &[DeclaredModule], items: &[Value]) -> Vec<Candida
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A manifest item that its file declares as a struct, or does not name at all, is refused before any Verus run, by
+    /// the manifest's name and with the fix (not after minutes of Verus, as a struct listed as an item would otherwise
+    /// be); a function, a method, a const, a name that a macro may make and a module without its file pass
+    /// to Verus.
+    #[test]
+    fn a_manifest_item_that_is_no_function_is_refused_before_verus() {
+        let root = crate::controller::test_support::scratch_root("declared-functions");
+        std::fs::create_dir_all(root.join("src/agent")).unwrap();
+        std::fs::write(root.join("src/agent/model.rs"), "verus! {\npub const LIMIT: u64 = 3;\n/// A fitted model.\npub struct Model { a: u64 }\nimpl Model {\n    pub fn predict(&self) -> u64 { self.a }\n}\n\
+pub fn fit(k: u64) -> Model { Model { a: k } }\nmake_fn!(guess);\n// fn gone() is a comment\n}\n").unwrap();
+        let krate = FrozenCrate::from_recorded_author_files(root.clone(), vec!["agent/model.rs".into()], vec![]);
+        let module = |items: &[&str]| vec![DeclaredModule { file: "agent/model.rs".into(), role: "model".into(), items: items.iter().map(|i| i.to_string()).collect() }];
+        assert!(declared_functions_in_source(&module(&["LIMIT", "fit", "Model::predict", "guess"]), &krate, "verus-query.json").is_ok(), "a const is Verus's to judge (it reports consts)");
+        let structure = declared_functions_in_source(&module(&["LIMIT", "fit", "Model"]), &krate, "c2/verus-query.json").unwrap_err();
+        assert_eq!(structure.message, "refusal: `c2/verus-query.json` declares the item `Model` in `agent/model.rs`: a struct there, not a function. `items` lists the functions of a module that Verus checks: \
+remove it from `items` of that module (or restore the function). GenDB read the module's source before any Verus run.");
+        let gone = declared_functions_in_source(&module(&["gone"]), &krate, "verus-query.json").unwrap_err();
+        assert!(gone.message.contains("declares the item `gone` in `agent/model.rs`: no such name in the code of that file."), "{}", gone.message);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Review render (not a check): the item check before Verus of a real job's frozen query crate (`GENDB_RENDER_JOB`: a
+    /// local job directory with `frozen/candidate.json` and `frozen/crate`; `GENDB_RENDER_MANIFEST`: the manifest as the
+    /// author named it), its outcome written to `GENDB_RENDER_OUT`.
+    #[test]
+    #[ignore = "review render: GENDB_RENDER_JOB, GENDB_RENDER_MANIFEST, GENDB_RENDER_OUT; -- --ignored"]
+    fn render_item_check_of_a_job() {
+        let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+        let frozen = PathBuf::from(env("GENDB_RENDER_JOB")).join("frozen");
+        let candidate: super::super::candidate::FrozenCandidate = serde_json::from_slice(&fs::read(frozen.join("candidate.json")).unwrap()).unwrap();
+        let outcome = declared_functions_in_source(&candidate.agent_modules(), &candidate.crate_in(&frozen), &env("GENDB_RENDER_MANIFEST"));
+        fs::write(env("GENDB_RENDER_OUT"), outcome.map_or_else(|e| e.message, |()| "passed".to_string()) + "\n").unwrap();
+    }
 
     #[test]
     fn module_paths_of_every_author_root() {

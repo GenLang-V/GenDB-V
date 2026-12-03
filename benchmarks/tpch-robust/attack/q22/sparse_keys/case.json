@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 7, "trial_bytes": 60000000, "data_bytes": 4200000000,
+ "note": {"weakness": "Customer keys far from 0..row count (distinct pseudo-random 64-bit values, negative and positive), customer rows in no key order. The incumbent's bit sets cover keys 0..max(nc+1, 2^28) only; every qualifying customer with a key outside scans all of o_custkey (phase2 ord_check), and the phase-2 key window assumes key = row + 1.",
+  "where": ["src/agent/mod.rs:641", "src/agent/phase2.rs:113", "src/agent/phase2.rs:271"],
+  "why": "c_custkey is any BIGINT under the PRIMARY KEY; keys from another system (hashes, snowflake ids, sparse surrogate keys) are not dense nor ordered. 15M customers and 60M orders: the customer side matches the given database so that every per-key structure has the given size (caches), orders at 40% to stay within the disk share."}}

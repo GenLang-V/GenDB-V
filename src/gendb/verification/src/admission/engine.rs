@@ -23,8 +23,8 @@
 //!    framework files are compared byte for byte with a fresh generation ([`engine_framework_files`]: the library's
 //!    admitted storage packages give each use's declaration and interface, the schema, the embedded toolkit and the
 //!    fixed texts the rest); and its admission as the library's next engine version, which checks per use the same
-//!    check configuration, the storage's dependency closure carried byte for byte and the storage composition rule
-//!    (`check_storage_composition`).
+//!    check configuration, the storage's dependency closure carried by identity form (byte for byte without the bodies
+//!    of generated proofs) and the storage composition rule (`check_storage_composition`).
 //!
 //! The storage policy of the uses (eligibility, one copy of each column, the budget, as the serving storage will stand
 //! once the version is selected) is checked by the caller under the library's budget lock immediately before step 3
@@ -61,16 +61,17 @@
 //! in every check ([`TemplateCheck::statement_binding`]).
 //!
 //! **Stored answers (general line).** An [`EngineRunner`] with `answer_bound` (`AnswerBound::STORED` on the general
-//! line) bounds what a job stores on disk, never what it compares: a job none of whose statements has saved answers at
+//! line) bounds what a job's child writes, never what is compared: a job none of whose statements has saved answers at
 //! its bindings (the author's own `sql` statements) has its child store each answer over the bound as its row count,
 //! the SHA-256 of its result wire and its first rows (`gendb_runtime::worker::StoredAnswer`), judged `not_compared` by
-//! that summary; a job with saved answers stores them in full and is compared in full, and when its checks fail (a
-//! wrong answer can be of any size) its result file is stored the same way after the comparison. Without it (the
-//! schema-engine line) every answer is stored in full, as before.
+//! that summary; a job with saved answers is written in full and compared in full. Without it (the schema-engine line)
+//! every child writes every answer in full. On both lines the worker's parent stores every result file again once it
+//! has read it, under the record rule (`gendb_runtime::worker::AnswerStorage::CURRENT`: each distinct answer once, in
+//! full only when its result wire is small), so a failed cell's evidence is bounded too.
 
 use super::bindings::{BenchmarkBinding, CONCRETE_BINDING};
 use super::comparison::Window;
-use super::execution::{CandidateRunner, RANGE_CAPACITY, compare_prepared_data};
+use super::execution::{CandidateRunner, RANGE_CAPACITY, compare_prepared_data, unfinished_cell};
 use super::integrity_constraints::IntegrityConstraints;
 use super::preflight::QueryPreflight;
 use super::prepared_reference::{BindingReference, NoReference, PreparedMode};
@@ -99,7 +100,7 @@ use gendb_registry::author_definition;
 use gendb_runtime::abi::{GENDB_ENGINE_SHIM_SOURCE, MAX_WORKERS, TRUSTED_ITEMS_ENGINE};
 use gendb_runtime::serve::engine::{ast_digest, ENGINE_SERVING_ITEMS};
 use gendb_runtime::worker::{
-    AnswerBound, CallLimits, StorageUseInput, Unfinished, UnfinishedReason, WorkerRequest, WorkerResult, TRUSTED_ITEMS_ENGINE_LIMITS, store_bounded_result,
+    AnswerBound, CallLimits, StorageUseInput, Unfinished, UnfinishedReason, WorkerRequest, WorkerResult, TRUSTED_ITEMS_ENGINE_LIMITS,
 };
 use gendb_sqlspec::evaluator::echo_text;
 use gendb_storage::import::DatasetSpec;
@@ -215,9 +216,9 @@ pub struct EngineRunner<'a> {
     /// line (a call over a limit ends the job and its cell is recorded unfinished); `None` on the schema-engine line
     /// (unlimited children, records as before).
     pub limits: Option<CallLimits>,
-    /// The bound of stored answers: `Some(AnswerBound::STORED)` on the general line (see the module notes: a job that
-    /// compares no answer stores each answer over it as its summary and first rows, and a job whose checks failed is
-    /// stored the same way after its comparison); `None` on the schema-engine line (every answer stored in full).
+    /// The bound of stored answers: `Some(AnswerBound::STORED)` on the general line (see the module notes: the child
+    /// of a job that compares no answer stores each answer over it as its summary and first rows); `None` on the
+    /// schema-engine line (every child writes every answer in full).
     pub answer_bound: Option<AnswerBound>,
 }
 
@@ -342,14 +343,6 @@ fn job_echo_verdict(result: &WorkerResult, index: usize, ast: &EngineAst, what: 
     }
 }
 
-/// The record of a cell no call of which finished (the first call was stopped, or the child failed): the shape of
-/// `compare_prepared_data`'s records with no call; the caller adds the worker's `unfinished` report.
-fn unfinished_cell(check: &TemplateCheck, index: usize, workers: usize) -> Value {
-    let binding = &check.preflight.statement.bindings[index];
-    json!({"binding":binding.name,"arguments":binding.texts,"workers":workers,"status":"unfinished","calls":0,
-        "warm_wall_ns":null,"hot_wall_ns":[],"median_hot_wall_ns":null})
-}
-
 /// The record of one engine cell from its job's `result` (statement `check` at admission binding `index`, AST `ast`):
 /// the echo verdict and the comparison of every call with the saved answers (`compare_prepared_data`), or the
 /// unfinished record when no call finished; with `statement`, `echo` and the worker's `unfinished` report added.
@@ -357,9 +350,9 @@ fn cell_record(check: &TemplateCheck, index: usize, ast: &EngineAst, workers: us
     let binding = &check.preflight.statement.bindings[index].name;
     let echo = job_echo_verdict(result, 0, ast, &format!("{} at {binding}", check.name), work)?;
     let mut record = match &result.unfinished {
-        Some(_) if result.observations.is_empty() => unfinished_cell(check, index, workers),
+        Some(_) if result.observations.is_empty() => unfinished_cell(&check.preflight, index, workers),
         _ => {
-            let mut cells = compare_prepared_data(&check.preflight, &check.no_references(), result, &[index], &[workers], work)?;
+            let mut cells = compare_prepared_data(&check.preflight, &check.no_references(), result, &[index], &[workers], work, None)?;
             cells.pop().map(|cell| cell.record).ok_or_else(|| AdmissionError::tool("an engine cell compared no call"))?
         }
     };
@@ -386,21 +379,6 @@ impl EngineRunner<'_> {
         }
     }
 
-    /// `checked` (the checks of `result`, read from the child under `work`), with that result file stored under this
-    /// runner's answer bound when the checks failed: its full answers were compared, and a wrong answer can be of any
-    /// size. A store that fails is named in the error, which stays the checks' error.
-    fn bounded_on_failure<T>(&self, checked: Result<T, AdmissionError>, result: &WorkerResult, work: &Path) -> Result<T, AdmissionError> {
-        match (checked, self.answer_bound) {
-            (Err(mut error), Some(bound)) => {
-                if let Err(store) = store_bounded_result(work, result, bound) {
-                    error.message = format!("{} (its evidence could not be stored under the answer bound: {store})", error.message);
-                }
-                Err(error)
-            }
-            (checked, _) => checked,
-        }
-    }
-
     /// One matrix cell (the timing harness's `EngineCellRunner::run_cell`): the statement of `check` at visible binding
     /// `binding`, whose engine AST must be exactly `ast` (the bytes encoded before timing), `calls` sequential calls (the
     /// first warm) at `workers` workers in one fresh child under `work` (`bound`: an optional diagnostic child bound in
@@ -409,8 +387,8 @@ impl EngineRunner<'_> {
     /// `statement` and `echo` added. An answer the claim does not allow, a disagreement, a failed child or an unequal
     /// echo is an `Err`. With limits, a call over a limit is not an error: the record carries the worker's `unfinished`
     /// report, the calls that finished before it are compared as usual, and a cell without a finished call has
-    /// `status: "unfinished"` (`synthesis::engine::timing::read_cell` reads it). With an answer bound, a cell without
-    /// saved answers stores its answers bounded, and a failed cell's evidence is stored bounded after the comparison.
+    /// `status: "unfinished"` (`synthesis::engine::timing::read_cell` reads it). With an answer bound, the child of a cell
+    /// without saved answers stores its answers bounded.
     #[allow(clippy::too_many_arguments)]
     pub fn cell(&self, check: &TemplateCheck, binding: &str, ast: &[u8], workers: usize, calls: u32, work: &Path, bound: Option<u64>) -> Result<Value, AdmissionError> {
         let encoded = check.ast(binding)?;
@@ -420,8 +398,7 @@ impl EngineRunner<'_> {
         let index = check.binding_index(binding)?;
         let request = self.request(std::slice::from_ref(&encoded.bytes), workers, calls, check.compares_answers_at(index));
         let result = self.runner.run(work, &request, bound)?;
-        let checked = cell_record(check, index, &encoded, workers, &result, work);
-        self.bounded_on_failure(checked, &result, work)
+        cell_record(check, index, &encoded, workers, &result, work)
     }
 }
 
@@ -451,8 +428,7 @@ pub fn qualify_templates(engine: &EngineRunner<'_>, checks: &[TemplateCheck], wo
 /// not refused, and the template's later bindings run in a fresh child (`work/<template>-from-<binding>`); a child
 /// failure leaves its job's bindings recorded unfinished. The record then also names the limits, the unfinished cells
 /// and the skipped templates. Without limits and skips the record is exactly the one before limits existed. With an
-/// answer bound, a child none of whose bindings has saved answers stores its answers bounded, and a child whose checks
-/// failed has its evidence stored bounded after the comparison.
+/// answer bound, a child none of whose bindings has saved answers stores its answers bounded.
 pub fn qualify_finished_templates(engine: &EngineRunner<'_>, checks: &[TemplateCheck], skipped: &[SkippedTemplate], work: &Path) -> Result<Value, AdmissionError> {
     if let Some(s) = skipped.iter().find(|s| !checks.iter().any(|c| c.name == s.template)) {
         return Err(AdmissionError::tool(format!("qualification: the skipped template {} is not a training template", s.template)));
@@ -477,11 +453,8 @@ pub fn qualify_finished_templates(engine: &EngineRunner<'_>, checks: &[TemplateC
                 Some(unfinished) => unfinished.stopped().map_or(0, |call| call.statement),
             };
             let echo = |i: usize| job_echo_verdict(&result, i - start, &asts[i], &format!("{} at {}", check.name, names[i]), &dir);
-            let checked = (start..start + finished).map(echo).collect::<Result<Vec<Value>, _>>().and_then(|echoes| {
-                let cells = compare_prepared_data(&check.preflight, &check.no_references(), &result, &indices[start..start + finished], &[QUALIFICATION_WORKERS], &dir)?;
-                Ok((echoes, cells))
-            });
-            let (echoes, cells) = engine.bounded_on_failure(checked, &result, &dir)?;
+            let echoes = (start..start + finished).map(echo).collect::<Result<Vec<Value>, _>>()?;
+            let cells = compare_prepared_data(&check.preflight, &check.no_references(), &result, &indices[start..start + finished], &[QUALIFICATION_WORKERS], &dir, None)?;
             for ((name, echo), cell) in names[start..].iter().zip(echoes).zip(cells) {
                 if checked_cell_status(&cell.record["status"]) {
                     compared += 1;
@@ -494,10 +467,10 @@ pub fn qualify_finished_templates(engine: &EngineRunner<'_>, checks: &[TemplateC
             // The stopped binding; after a child failure, every binding of the job (which call failed is unknown).
             let end = if unfinished.stopped().is_some() { start + finished + 1 } else { names.len() };
             for i in start + finished..end {
-                let mut cell = unfinished_cell(check, indices[i], QUALIFICATION_WORKERS);
+                let mut cell = unfinished_cell(&check.preflight, indices[i], QUALIFICATION_WORKERS);
                 cell["unfinished"] = json!(unfinished);
                 unfinished_cells += 1;
-                bindings.push(json!({"binding":names[i],"echo":engine.bounded_on_failure(echo(i), &result, &dir)?,"cell":cell}));
+                bindings.push(json!({"binding":names[i],"echo":echo(i)?,"cell":cell}));
             }
             start = end;
         }
@@ -595,7 +568,7 @@ impl EngineAdmission {
         json!({"admitted":true,"kind":"verus_engine","entry_identity":ENGINE_ENTRY_IDENTITY,"version":self.version,"admission":self.admission,
             "package":self.package,"build":self.build,"tcb":self.tcb,"implementations":self.implementations,"storage_uses":self.storage_uses,
             "evidence":self.evidence,"claim":ENGINE_CLAIM_V1.claim,
-            "proof_link":"the build record stores the frozen sources, the raw Verus JSON (0 errors, entire crate, including gendb_entry::theorem_engine_end_to_end over the actual entry, the AST codec, the copied storage interfaces and the agent code) and the library compiled by that same invocation; admission compared every framework file byte for byte with a fresh generation from the library's admitted storage packages, scanned every author file again from the stored records, and checked for every storage use the same check configuration, the storage's dependency closure byte for byte and implementation ownership"})
+            "proof_link":"the build record stores the frozen sources, the raw Verus JSON (0 errors, entire crate, including gendb_entry::theorem_engine_end_to_end over the actual entry, the AST codec, the copied storage interfaces and the agent code) and the library compiled by that same invocation; admission compared every framework file byte for byte with a fresh generation from the library's admitted storage packages, scanned every author file again from the stored records, and checked for every storage use the same check configuration, the storage's dependency closure by identity form (byte for byte without the bodies of generated proofs, which Verus checks in each crate) and implementation ownership"})
     }
 }
 

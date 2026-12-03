@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 40000000,
+ "data_bytes": 10600000000,
+ "note": {
+  "weakness": "keys spread over the signed 64-bit range (negative, gaps of ~2^40), skewed segment (80% BUILDING), one order with 1,000,000 lineitems spanning several tasks' row ranges: any dense or positional key structure fails, and the long run crosses task boundaries",
+  "where": [
+   "verus/src/agent/customers.rs:CustTask::run",
+   "verus/src/agent/plan.rs:scan_pass",
+   "verus/src/agent/combine.rs:combine"
+  ],
+  "why": "surrogate keys may be hashed or allocated from distributed ranges; the primary key (l_orderkey, l_linenumber) allows any number of lines per order"
+ }
+}

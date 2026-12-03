@@ -1,0 +1,5 @@
+{"queries": {"Q03": [
+ {"binding_id": "s0", "arguments": ["BUILDING", "1995-03-15"]},
+ {"binding_id": "s1", "arguments": ["MACHINERY", "1993-06-01"]},
+ {"binding_id": "s2", "arguments": ["HOUSEHOLD", "1997-10-10"]}
+]}}

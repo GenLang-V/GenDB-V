@@ -1,6 +1,6 @@
 {
  "fixture": "scalar_pins",
- "description": "PostgreSQL counterparts of the VERUS_SQL T2 scalar meaning pins (verus/pins/scalar.rs): numeric result scales, int4 overflow and int4/int8 promotion, cross-type numeric comparison, date + interval with month-end clamping, date vs timestamp comparison and timestamp range overflow. One-row table `one` so every expression has a FROM; `d` holds month-end dates, `far` a date one month before the end of the timestamp range.",
+ "description": "PostgreSQL's answers for scalar meanings of SQLSpec: numeric result scales, int4 overflow and int4/int8 promotion, cross-type numeric comparison, date + interval with month-end clamping, date vs timestamp comparison and timestamp range overflow. One-row table `one` so every expression has a FROM; `d` holds month-end dates, `far` a date one month before the end of the timestamp range.",
  "ddl": [
   {
    "sql": "CREATE TABLE one (k integer NOT NULL);\nCREATE TABLE d (dt date NOT NULL, n integer NOT NULL);\nCREATE TABLE far (dt date NOT NULL);"

@@ -20,6 +20,25 @@ pub const ABI_V4_VERSION: u64 = 4;
 pub const LAYOUT_V4_SYMBOL: &str = "gendb_verus_abi_layout_v4";
 pub const STORAGE_BUILD_SYMBOL: &str = "gendb_verus_storage_build_v4";
 pub const STORAGE_QUERY_SYMBOL: &str = "gendb_verus_query_v4";
+/// Exported by the query shim of the pool runtime (query entries v6 and v7): the library's tasks run on the
+/// pool threads of `gendb_rt`, which bind themselves to their cores; calling it has the pool read its placement now
+/// (`StorageQueryLibrary::prepare_pool`).
+pub const POOL_PREPARE_SYMBOL: &str = "gendb_pool_prepare";
+/// Exported by the pool query shim: `gendb_pool_profile(on: u32) -> u32` turns the pool's per-call profile on
+/// (1) or off (0) for the calls that follow (`StorageQueryLibrary::set_pool_profile`).
+pub const POOL_PROFILE_SYMBOL: &str = "gendb_pool_profile";
+/// Exported with [`POOL_PROFILE_SYMBOL`]: `gendb_pool_profile_take(call: *mut u64, phases: *mut u64, capacity: u64) ->
+/// u64` writes the last call's [`POOL_PROFILE_CALL_WORDS`] words (its ns, phases not recorded) and up to `capacity`
+/// phases of [`POOL_PROFILE_PHASE_WORDS`] words, and returns the phases recorded (`StorageQueryLibrary::take_pool_profile`).
+pub const POOL_PROFILE_TAKE_SYMBOL: &str = "gendb_pool_profile_take";
+pub const POOL_PROFILE_CALL_WORDS: usize = 2;
+/// Per phase, in the shim's order: start, wall, tasks, task ns, task max ns, first start, pool threads, calling-thread
+/// tasks (`PoolPhase`).
+pub const POOL_PROFILE_PHASE_WORDS: usize = 8;
+/// The most phases a host reads per call (the pool records at most 65,536 and counts the rest).
+pub const POOL_PROFILE_MAX_PHASES: usize = 1 << 16;
+/// `gendb_pool_profile_take`'s signature.
+pub(super) type PoolProfileTakeFn = unsafe extern "C" fn(*mut u64, *mut u64, u64) -> u64;
 /// The build entry of a storage crate built from admitted storages: the parts of its sources in (as the query entry's
 /// storage uses, no argument), its parts out to the part sink.
 pub const STORAGE_DERIVED_BUILD_SYMBOL: &str = "gendb_verus_storage_build_derived_v4";

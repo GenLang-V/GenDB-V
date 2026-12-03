@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 23, "trial_bytes": 30000000, "data_bytes": 2600000000,
+ "note": {"weakness": "Deleted suppliers leave gaps in s_suppkey and an appended batch of offers breaks the global ps_partkey order of partsupp: either one sends the incumbent to its quadratic serial general path, although the data is only slightly unlike dbgen's.",
+          "where": ["verus/src/agent/mod.rs:709", "verus/src/agent/mod.rs:408", "verus/src/agent/fallback.rs:18", "verus/src/agent/fallback.rs:58"],
+          "why": "A database in use loses rows (3% of suppliers and 2% of parts deleted, with their offers) and grows by appended loads (5% new suppliers with new keys and 15% new partsupp rows at the end, ordered within their batch). Nothing in the schema keeps keys dense or partsupp ordered. ~68M partsupp rows (about the given 80M) so that the scan works on data far beyond the caches."}}

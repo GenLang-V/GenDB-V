@@ -1,0 +1,24 @@
+{
+ "queries": {
+  "Q14": [
+   {
+    "binding_id": "hot_1995_09",
+    "arguments": [
+     "1995-09-01"
+    ]
+   },
+   {
+    "binding_id": "cold_1994_11",
+    "arguments": [
+     "1994-11-01"
+    ]
+   },
+   {
+    "binding_id": "cold_1997_02",
+    "arguments": [
+     "1997-02-01"
+    ]
+   }
+  ]
+ }
+}

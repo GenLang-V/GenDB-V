@@ -1,0 +1,1 @@
+{"shuffle_lineitem": false, "shuffle_orders": true, "order_key_mode": "sparse", "supp_key_mode": "sparse", "name_mode": "free", "nation_key_mode": "wide", "big_nation_pct": 60, "long_order_pct": 1}

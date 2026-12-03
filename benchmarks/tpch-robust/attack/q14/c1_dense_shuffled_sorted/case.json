@@ -1,0 +1,6 @@
+{"format": "gendb.case.v1", "seed": 14001, "trial_bytes": 60000000, "data_bytes": 4000000000,
+ "note": {
+  "weakness": "Part keys not equal to row+1 (dense key range with gaps, offset beyond 2^32, part rows shuffled) send every in-window lineitem to a linear search over all part keys; lineitem stored in ship-date order puts all in-window rows into one or two equal row-range tasks.",
+  "where": ["verus/src/agent/scan.rs:206", "verus/src/agent/scan.rs:695", "verus/src/agent/parts.rs:119", "verus/src/agent/plan.rs:28"],
+  "why": "A part table loaded by another program, re-keyed, with deleted parts, or rewritten in another order has keys that are not row+1; a lineitem table loaded over time is clustered by ship date. ~24M lineitem / 12M part rows: the part map (2 bits x 18M keys) leaves L2, lineitem columns leave L3; the linear search is already O(hits x np) = 10^5 x 10^7 at this size."
+ }}

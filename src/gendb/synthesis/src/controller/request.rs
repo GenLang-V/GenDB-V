@@ -12,7 +12,7 @@
 //! the default; the request keeps its JSON identity then.
 //!
 //! `storage_policy` selects which prepared data admitted storages may hold (`storage::policy`): absent means
-//! `unrestricted` (the historical behaviour); `physical_only` keeps the physical organization of each table's own
+//! `unrestricted`; `physical_only` keeps the physical organization of each table's own
 //! rows and excludes materialized query computation and cross-table row locators. The user's exclusions of storage
 //! packages under `physical_only` are library records (`storage::exclusion`), honored by every request over the
 //! library without a request field. `fixed_flat` reads only the fixed flat storages GenDB prepares once
@@ -27,7 +27,8 @@
 //! "sql"}]}`, each `sql` one clause after `ALTER TABLE <table> ADD`. A CHECK must be named (`CONSTRAINT <name> CHECK
 //! (...)`) and stay in the raise-free, collation-independent subset; keys precede the foreign keys that reference them;
 //! the order is part of the identity (the `ALTER TABLE` lines of `benchmarks/tpc-h/schema.sql` are the TPC-H list).
-//! They are the user's assumption, never checked against the data: query crates then use the entry v5 (`bound_db`
+//! They are the user's assumption, which the proofs assume (`gendb run` tests them once on the source data with DuckDB,
+//! `workload_folder::data::constraint_validation`, a test and not a proof): query crates then use the entry v5 (`bound_db`
 //! assumes them on the whole database), a storage may opt in (`uses_declared_constraints`, storage entry v2) and then
 //! applies only to runs with exactly this list, existing unconstrained storages still compose, only tiny cases the
 //! verified evaluator certifies are run, and a package that assumes them is served only to requests declaring exactly
@@ -182,21 +183,141 @@ pub struct WorkloadRequest {
     pub storage_policy: StoredDataPolicy,
     /// The user's declared integrity constraints (synthesis, preflight and serving): `{"trust": "user_declared",
     /// "declarations": [{"table", "sql"}]}`, each `sql` one table-constraint clause of `ALTER TABLE <table> ADD`, in
-    /// order (keys before the foreign keys that reference them). They are assumptions about the full source tables,
-    /// never checked against the data. The `ALTER TABLE` lines of `benchmarks/tpc-h/schema.sql` are the TPC-H list.
+    /// order (keys before the foreign keys that reference them). They are the user's assumptions about the full source
+    /// tables, which the proofs assume; `gendb run` tests them once on the source data with DuckDB (a test, not a proof:
+    /// `workload_folder::data::constraint_validation`). The `ALTER TABLE` lines of `benchmarks/tpc-h/schema.sql` are the
+    /// TPC-H list.
     /// Absent: none declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrity_constraints: Option<IntegrityConstraints>,
     /// The validation policy (synthesis): which checks besides the Verus proof of every submitted crate establish a
     /// candidate (`admission::validation`). `{"kind": "formal_proofs", "numeric_relative_tolerance", "saved_answers"}`:
     /// no tiny cases, evaluator builds or reference engine; benchmark-binding results compared with saved answers of
-    /// other engines. Absent: `tests_and_references` (the historical behaviour), and the request keeps its JSON
+    /// other engines. Absent: `tests_and_references`, and the request keeps its JSON
     /// identity. A resumed run may move once from the default to `formal_proofs` (`lifecycle::record_request`).
     #[serde(default, skip_serializing_if = "ValidationPolicy::is_default")]
     pub validation: ValidationPolicy,
     /// The schema-engine target ([`EngineRequest`]); absent: a workload run, and the request keeps its JSON identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineRequest>,
+    /// The cases of robust code synthesis ([`CasesRequest`], `generalization`), in either request form; absent: no case
+    /// tools, and the request keeps its JSON identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cases: Option<CasesRequest>,
+}
+
+/// The cases of robust code synthesis (`generalization`). Every author of the run (in template mode each query
+/// author, and with designed storage the workload storage author; in engine mode the engine author) gets the case
+/// tools: it writes generators of valid databases of the schema, and GenDB builds, checks and measures them (DuckDB and
+/// Umbra on every case); the cases belong to the run, so every session may hold any of them. With `generalize` every
+/// author session is the step: its author is the independent adversarial agent, every submission is also timed on the
+/// cases the agent added, and the session is scored and stopped by the step's two-part rule (`generalization::score`).
+/// In template mode every query session continues from an admitted package (`continue_from`: E0), and with designed
+/// storage the workload storage session runs first as the step's storage session (no timed score of its own); in engine
+/// mode the run's root `v000` is E0 and the run has one line of versions. Without it (initial synthesis) the cases are
+/// the author's information only and the score stays on the given data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CasesRequest {
+    /// The workload folder whose `schema.sql` and query files every case shares (`workload_folder::case`): its tables
+    /// and declared constraints must be this request's.
+    pub workload: PathBuf,
+    /// The size limit of one case, in data bytes (the rows as `|`-delimited text, the measure of `original_data_bytes`):
+    /// "SF10" of the design is a tenth of the target scale's data size. A hard limit.
+    pub data_bytes: u64,
+    /// The disk limit of every case of the run together: their data, captures and baseline stores, and the storage
+    /// assets built over them (`generalization::case_assets`). A hard limit.
+    pub disk_bytes: u64,
+    /// The time limit of one call on a case: DuckDB's and Umbra's in a case check; and in the step every timed call of
+    /// a package, on a case and in its races on the given data (a cell past it counts as unfinished, at this limit).
+    pub call_limit_seconds: u64,
+    /// The step of robust code synthesis (above). Absent: initial synthesis with the case tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generalize: bool,
+    /// The run's sessions that can hold cases, fixed when the run's request is made from its workload folder (template
+    /// mode: every query session, and with designed storage the workload storage session); a request made for one of
+    /// the run's sessions (a render) keeps the run's count. Absent (older requests, hand-written ones): the request's own
+    /// sessions. A session's share of `disk_bytes` is that limit over the sessions that hold cases at the same time: a
+    /// query session's over `max_concurrent_queries`, at most this count; the workload storage session runs alone
+    /// (`generalization::subjects::template`; `workload_folder::case::disk`). The engine kind has one subject, the run's
+    /// engine: its share is the whole limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<u64>,
+    /// The worker counts of the case cells (template mode): every timing on a case (the step's races and the timings of
+    /// `case_add` and `case_check`, a `trial` or `profile` on a case) and the baselines' blocks of `case_check` run at
+    /// these worker counts only (`generalization::subjects::template` reads the cases' workload folder with them); the
+    /// given data keeps every worker count of `hardware.threads`. Distinct, each one of `hardware.threads`. Absent:
+    /// `hardware.threads` (and the request keeps its JSON identity). Refused in engine mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<Vec<usize>>,
+}
+
+impl CasesRequest {
+    /// The worker counts of the case cells of a request whose given data is timed at `threads` ([`CasesRequest::workers`]).
+    pub fn case_workers(&self, threads: &[usize]) -> Vec<usize> {
+        self.workers.clone().unwrap_or_else(|| threads.to_vec())
+    }
+
+    /// The checks of a request with cases: positive limits; either request form (template mode with either storage
+    /// setting, plain arrays or designed storage, whose assets over a case count in the cases' disk limit:
+    /// `generalization::case_assets`; engine mode); saved answers (`formal_proofs`: a case's answers are DuckDB's); and
+    /// for the step, in engine mode the general line with one branch (the step's head is the line's head), in template
+    /// mode every query continuing from an admitted package with the execution-time objective, targets at every
+    /// benchmark cell and no early stop (the step has its own stop). A workload storage session of the step starts from
+    /// the admitted storages, not from a session.
+    fn validate(&self, request: &WorkloadRequest) -> Result<(), String> {
+        if self.data_bytes == 0 || self.disk_bytes == 0 || self.call_limit_seconds == 0 {
+            return Err("data_bytes, disk_bytes and call_limit_seconds are positive".into());
+        }
+        if let Some(workers) = &self.workers {
+            if request.engine.is_some() {
+                return Err("cases.workers: the case cells' worker counts are a template-mode setting (an engine run times its cases at the run's worker counts)".into());
+            }
+            let distinct: std::collections::BTreeSet<_> = workers.iter().collect();
+            if workers.is_empty() || distinct.len() != workers.len() || workers.iter().any(|w| !request.hardware.threads.contains(w)) {
+                return Err(format!("cases.workers {workers:?}: distinct worker counts, each one of hardware.threads {:?}", request.hardware.threads));
+            }
+        }
+        if !matches!(request.validation, ValidationPolicy::FormalProofs { .. }) {
+            return Err("cases need the validation policy formal_proofs: a case's answers are DuckDB's saved answers".into());
+        }
+        let own_sessions = request.queries.len() as u64 + u64::from(request.workload_storage.is_some());
+        if request.engine.is_none() && self.sessions.is_some_and(|n| n < own_sessions.max(1)) {
+            return Err(format!("cases.sessions ({}) is fewer than the request's sessions that can hold cases ({own_sessions}): every session's share is the disk limit over the run's sessions", self.sessions.unwrap_or(0)));
+        }
+        if !self.generalize {
+            return Ok(());
+        }
+        if let Some(engine) = &request.engine {
+            if !engine.is_general() || engine.branches.unwrap_or(1) != 1 {
+                return Err("generalize: an engine run of the step is a general-line run with one branch (engine.line \"general\", engine.branches 1): the step's head is the line's head".into());
+            }
+            return Ok(());
+        }
+        for (index, query) in request.queries.iter().enumerate() {
+            let at = |what: &str| format!("generalize: queries[{index}] {what}");
+            if query.continue_from.is_none() {
+                return Err(at("names no continue_from: the step starts from an admitted package (E0)"));
+            }
+            if query.objective.early_stop().is_some() {
+                return Err(at("sets early_stop: the step stops by its own rule (success on the cases and the given data, and the agent's report)"));
+            }
+            let cells = query.objective.benchmark_bindings().len().max(1) * request.hardware.threads.len();
+            if query.objective.runtime_targets().len() != cells {
+                return Err(at(&format!("needs a target at every benchmark cell ({cells}): the given-data part of the score is against the faster baseline")));
+            }
+            // A continued step session (`QueryRequest::cases_from`, `findings`): an earlier step session, a findings file.
+            if let Some(earlier) = &query.cases_from
+                && !earlier.join("generalization/cases.json").is_file()
+            {
+                return Err(at(&format!("cases_from {}: not an earlier step session (no generalization/cases.json there)", earlier.display())));
+            }
+            if let Some(findings) = query.findings.as_ref().filter(|f| !f.is_file()) {
+                return Err(at(&format!("findings {}: no such file", findings.display())));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The engine section of a request: the training set, its
@@ -267,17 +388,17 @@ pub struct EngineRequest {
     /// `pause_after_round`: not part of the run's identity, so a relaunch may switch it.
     #[serde(default, skip_serializing_if = "PauseCadence::is_never")]
     pub pause_after_session: PauseCadence,
-    /// General line: the time limit of one engine call in seconds (60 in the general-engine runs). A cell is finished only
+    /// General line: the time limit of one engine call in seconds. A cell is finished only
     /// when every one of its calls ends within it; it is enforced in the worker child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_limit_seconds: Option<u64>,
-    /// General line: the framework safety limit of one worker child's anonymous resident memory in bytes
-    /// (144 GiB in the general-engine runs, the memory of the saved Umbra baseline), the same for every version and scale.
+    /// General line: the framework safety limit of one worker child's anonymous resident memory in bytes,
+    /// the same for every version and scale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anon_memory_limit_bytes: Option<u64>,
     /// General line: the hot calls of every timed cell of the run's development timings (a submission's and the main
     /// line's race, a scale move's timing, version 0): each cell is 1 warm call and this many hot calls, its time the
-    /// median hot call (`engine::protocol::development`; at least 1). Absent: [`EngineRequest::timed_calls`]'s default,
+    /// median hot call (`evaluation::protocol::development`; at least 1). Absent: [`EngineRequest::timed_calls`]'s default,
     /// 3, and the request keeps its JSON identity. The final evaluation always makes 3. A relaunch may change it; the
     /// change is recorded (`lifecycle::record_request`). Every workload of a run shares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -739,9 +860,9 @@ impl EngineRequest {
     }
 
     /// The hot calls per timed cell of the run's development timings (`engine.timed_calls`, default
-    /// `engine::protocol::DEFAULT_TIMED_CALLS`, 3).
+    /// `evaluation::protocol::DEFAULT_TIMED_CALLS`, 3).
     pub fn timed_calls(&self) -> u32 {
-        self.timed_calls.unwrap_or(crate::engine::protocol::DEFAULT_TIMED_CALLS)
+        self.timed_calls.unwrap_or(crate::evaluation::protocol::DEFAULT_TIMED_CALLS)
     }
 
     /// Whether only a version that is one engine can be accepted ([`EngineWorkloads::require_one_engine`]).
@@ -1012,6 +1133,16 @@ pub struct QueryRequest {
     /// with the execution_time objective; not with `reselect_from`. Absent: the author starts from an empty workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_from: Option<PathBuf>,
+    /// The step of robust code synthesis only (`cases.generalize`): an earlier
+    /// step session of this statement (`<run>/queries/query-NNNN` with its `generalization/` records) whose cases that
+    /// passed their check there this session counts from its start, with their recorded answers and targets, and whose
+    /// final weakness report it shows as a reference file (`generalization::case_continue`). Absent: no earlier cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cases_from: Option<PathBuf>,
+    /// The step only: a findings file of the user's about the incumbent's code (Markdown), shown to the author as a reference
+    /// file of the step, marked as found by a reader of the code, not measured (`generalization::case_continue`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<PathBuf>,
 }
 
 impl QueryRequest {
@@ -1224,6 +1355,9 @@ impl WorkloadRequest {
             query.reselect_from.iter_mut().for_each(absolute);
             query.continue_from.iter_mut().for_each(absolute);
         }
+        if let Some(cases) = &mut request.cases {
+            absolute(&mut cases.workload);
+        }
         if let Some(engine) = &mut request.engine {
             for file in [&mut engine.templates, &mut engine.variants, &mut engine.storage_seed.source_library] {
                 absolute(file);
@@ -1321,6 +1455,9 @@ impl WorkloadRequest {
             constraints.validate(&self.dataset).map_err(|e| RequestError::Invalid(format!("integrity_constraints: {e}")))?;
         }
         self.validation.validate().map_err(|e| RequestError::Invalid(format!("validation: {e}")))?;
+        if let Some(cases) = &self.cases {
+            cases.validate(self).map_err(|e| RequestError::Invalid(format!("cases: {e}")))?;
+        }
         // An engine run's saved answers name training templates, checked against `engine.templates` when they are read.
         if let ValidationPolicy::FormalProofs { saved_answers, .. } = &self.validation
             && self.engine.is_none()
@@ -1505,6 +1642,60 @@ mod tests {
 
     fn query(objective: Value) -> Result<QueryRequest, serde_json::Error> {
         serde_json::from_value(json!({"sql":"q","limits":json!(limits()),"objective":objective}))
+    }
+
+    /// A template-mode request with cases has saved answers, over plain arrays or designed storage; its step needs every
+    /// query to continue from an admitted package, with targets at every cell and no early stop. (The engine form's
+    /// step, a general-line run with one branch, is validated by the engine kind's trial, `engine::general_trial`.)
+    #[test]
+    fn cases_are_validated_for_template_mode_and_the_step() {
+        let target = |workers: u64| json!({"binding":"v0","workers":workers,"median_ns":5,"provenance":"p","timing_scope":"s"});
+        let step_query = json!({"name":"Q18","sql":"SELECT 1 WHERE $1 > 0","limits":limits(),"parameters":[{"index":1,"type":"integer","binding":{"free":{}}}],
+            "objective":{"kind":"execution_time","bindings":[{"name":"v0","arguments":["3"]}],"targets":[target(1), target(2)]},"continue_from":"/earlier/queries/query-0017"});
+        let request = |query: Value, policy: Value, validation: Value| -> WorkloadRequest {
+            serde_json::from_value(json!({"format_version":2,"dataset":{"tables":[]},"queries":[query],"hardware":{"threads":[1, 2]},"max_concurrent_queries":1,
+                "author_executable":"claude","library":"/l","barriers":{"activity_lock":"/a","build_lock":"/b","race_lock":"/r"},"storage_policy":policy,"validation":validation,
+                "cases":{"workload":"/w","data_bytes":10,"disk_bytes":100,"call_limit_seconds":60,"generalize":true}})).unwrap()
+        };
+        let formal = json!({"kind":"formal_proofs","numeric_relative_tolerance":"1e-9","required_engines":[],"saved_answers":[]});
+        let flat = json!({"kind":"fixed_flat"});
+        assert!(request(step_query.clone(), flat.clone(), formal.clone()).validate().is_ok());
+        let refused = |query: Value, policy: Value, validation: Value| request(query, policy, validation).validate().unwrap_err().to_string();
+        assert!(request(step_query.clone(), json!({"kind":"physical_only"}), formal.clone()).validate().is_ok(), "designed storage");
+        // The run's sessions that can hold cases: a request made for one of four sessions keeps 4; fewer than its own
+        // sessions is refused (the shares would exceed the limit).
+        let mut one_of_four = request(step_query.clone(), flat.clone(), formal.clone());
+        one_of_four.cases.as_mut().unwrap().sessions = Some(4);
+        assert!(one_of_four.validate().is_ok());
+        one_of_four.cases.as_mut().unwrap().sessions = Some(0);
+        assert!(one_of_four.validate().unwrap_err().to_string().contains("cases.sessions (0) is fewer than the request's sessions that can hold cases (1)"));
+        // The case cells' worker counts: absent, the request's; else distinct worker counts of the request.
+        let mut case_workers = request(step_query.clone(), json!({"kind":"physical_only"}), formal.clone());
+        assert_eq!(case_workers.cases.as_ref().unwrap().case_workers(&case_workers.hardware.threads), [1, 2], "absent: every worker count");
+        assert!(json!(case_workers.cases).get("workers").is_none(), "absent: the request keeps its JSON identity");
+        case_workers.cases.as_mut().unwrap().workers = Some(vec![2]);
+        assert!(case_workers.validate().is_ok());
+        assert_eq!(case_workers.cases.as_ref().unwrap().case_workers(&case_workers.hardware.threads), [2]);
+        for wrong in [vec![], vec![2, 2], vec![4]] {
+            case_workers.cases.as_mut().unwrap().workers = Some(wrong.clone());
+            assert!(case_workers.validate().unwrap_err().to_string().contains("cases.workers"), "{wrong:?}");
+        }
+        assert!(refused(step_query.clone(), flat.clone(), json!({"kind":"tests_and_references"})).contains("formal_proofs"));
+        let mut fresh = step_query.clone();
+        fresh.as_object_mut().unwrap().remove("continue_from");
+        assert!(refused(fresh, flat.clone(), formal.clone()).contains("continue_from"), "the step starts from an admitted package");
+        let mut stopping = step_query.clone();
+        stopping["objective"]["early_stop"] = json!({"min_speedup":5});
+        assert!(refused(stopping, flat.clone(), formal.clone()).contains("early_stop"));
+        let mut partial = step_query.clone();
+        partial["objective"]["targets"] = json!([target(1)]);
+        assert!(refused(partial, flat.clone(), formal.clone()).contains("a target at every benchmark cell"));
+        let mut informed = request(step_query, flat, formal);
+        informed.cases.as_mut().unwrap().generalize = false;
+        informed.queries[0].continue_from = None;
+        assert!(informed.validate().is_ok(), "initial synthesis with the case tools");
+        informed.cases.as_mut().unwrap().disk_bytes = 0;
+        assert!(informed.validate().is_err(), "positive limits");
     }
 
     #[test]

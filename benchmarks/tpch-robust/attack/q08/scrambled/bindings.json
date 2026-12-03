@@ -1,0 +1,4 @@
+{"queries": {"Q08": [
+ {"binding_id": "freq", "arguments": ["BRAZIL", "AMERICA", "STANDARD ANODIZED TIN"]},
+ {"binding_id": "mid", "arguments": ["CHINA", "ASIA", "SMALL PLATED COPPER"]},
+ {"binding_id": "rare", "arguments": ["GERMANY", "EUROPE", "ECONOMY ANODIZED STEEL"]}]}}

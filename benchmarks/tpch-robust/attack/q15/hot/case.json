@@ -1,0 +1,11 @@
+{
+  "format": "gendb.case.v1",
+  "seed": 15004,
+  "trial_bytes": 40000000,
+  "data_bytes": 2500000000,
+  "note": {
+    "weakness": "Sales concentrated on one supplier or on one narrow range of dense keys. With more than 65,536 suppliers the parallel path routes (slot, term) entries by slot range and merges each route in one phase-2 task, so a hot key or a hot key range puts most entries of the quarter into one serial merge task.",
+    "where": ["verus/src/agent/fast.rs:654 merge_count (one merge task per route)", "verus/src/agent/fast.rs:85 part_shift (routes are slot ranges)", "verus/src/agent/part.rs:884 merge_lists"],
+    "why": "Nothing bounds how many lines one supplier has: a dominant vendor, a marketplace's own supplier id, or a bulk import attributed to one id; a regional range of supplier ids that holds most of the business in a quarter. ~20M lines and 1M suppliers in key order (the given database's dense layout) keep the list mode of the parallel path; a quarter keeps ~45% of the lines, so one route receives ~9M entries, enough to dominate the call at 32 and 64 workers."
+  }
+}

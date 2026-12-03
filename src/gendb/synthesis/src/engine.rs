@@ -2,15 +2,13 @@
 //! engine for every well-typed query on the TPC-H schema, built in rounds against the 22-template training set.
 //!
 //! - [`timing`]: the official template matrix (1 warm + 3 hot calls per cell, median), the variant matrix (1 warm +
-//!   1 hot) and the variant/template ratio report, over a child-call interface the engine entry is wired to;
+//!   1 hot) and the variant/template ratio report, over the cell runner the engine entry is wired to
+//!   (`evaluation::runner`);
 //! - [`totals`]: per-template and total hot medians per worker count against the saved DuckDB/Umbra baselines, the gap,
 //!   ratios and margin, the qualifications, and the stop decision; pure arithmetic over saved records;
-//! - [`score`]: the general-engine score of a version at one scale (finished cells, then the time normalized by the
-//!   faster baseline per worker count), with unfinished cells counted at the call limit;
-//! - [`race`]: the interleaved timing of a candidate against its parent in one window (ABBA pairs under one timing
-//!   lease, load averages, the skip rules, the re-timing of suspicious pairs) and the score decision;
-//! - [`quiet`]: the quiet-moment gate before each timing pair (the host's 1-minute load average below a quarter of the
-//!   CPUs, at most ten minutes);
+//!
+//! The score of a version, the interleaved race of a candidate against its parent, the quiet-moment gate, the
+//! evaluation plans and the noise of identical code are the shared `evaluation` module's (both synthesis modes).
 //! - [`profile`]: profile jobs (sampled self time per function, per-call resources) and `PROFILE.md`;
 //! - [`facts`]: the training set (templates, visible bindings, frozen variants), their encoded engine statements and
 //!   the training facts authors read;
@@ -26,9 +24,6 @@
 //! The general line (request `engine.line: "general"`) adds:
 //! - [`tree`]: the version tree (versions, attempts, parents, branches, heads), the findings log and the operator's flags;
 //! - [`sessions`]: one session of a branch (records, provider context, when it ends, its policy) and the run's spend;
-//! - [`protocol`]: the two evaluation plans: the development evaluation of every submission (1 warm +
-//!   `engine.timed_calls` hot calls per cell, by default 3, the median; variants at the first scale for their answers
-//!   only) and the final evaluation for reporting (the full protocol);
 //! - [`acceptance`]: a submission's evaluation (the interleaved timing against its parent, the decision, admission with
 //!   lineage, the version folder, the main-line head);
 //! - [`branches`]: the run (version 0, the branch slots, merges, the review cadence, the scale ladder, the stop) and
@@ -47,8 +42,11 @@
 //!   crate and library: their evaluation, the root (one side per workload), the version records per workload and the
 //!   context's view of the workloads;
 //! - [`export`]: `gendb engine export`, the engine source of one accepted version as a folder a later run seeds from;
+//! - [`aa_race`]: `gendb engine aa-race`, one accepted version timed against itself at one scale, with its noise
+//!   interval (operator only), and the record of an identical-code race a run times anyway;
 //! - `general_trial` (tests only): the $0 fixture trial of the whole general loop with a scripted author.
 
+pub mod aa_race;
 pub mod acceptance;
 pub mod asset_upkeep;
 pub mod branches;
@@ -60,15 +58,11 @@ mod general_trial;
 pub mod operator_note;
 pub mod operator_resume;
 pub mod profile;
-pub mod protocol;
-pub mod quiet;
-pub mod race;
 pub mod re_evaluation;
 #[cfg(test)]
 mod replay_fixture;
 pub mod role;
 pub mod rounds;
-pub mod score;
 pub mod serving;
 pub mod sessions;
 pub mod stage;

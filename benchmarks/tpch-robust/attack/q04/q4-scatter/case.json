@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 4101,
+ "trial_bytes": 60000000,
+ "data_bytes": 2400000000,
+ "note": {
+  "weakness": "lineitem not in l_orderkey order (ship-date order) and more than 64 distinct o_orderpriority values: the incumbent leaves its sorted fast path and recomputes on the calling thread with a full lineitem scan per window order (quadratic); orders keys spread over the whole bigint range and stored in date order",
+  "where": [
+   "verus/src/agent/plan.rs:groups_seq",
+   "verus/src/agent/cols.rs:has_scan",
+   "verus/src/agent/task.rs:SLOTS"
+  ],
+  "why": "A database loaded in time order stores lines by ship date and orders by order date; keys may come from any key generator (hashes, snowflake ids); a free-text priority column can hold any number of values. 20M lines are enough: the quadratic path needs W*N row reads (W ~1.3M window orders), and the window-key hash table (~20 MB) already exceeds one L2 and most of one L3."
+ }
+}

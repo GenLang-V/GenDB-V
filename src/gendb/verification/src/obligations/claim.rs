@@ -1,9 +1,12 @@
 //! What the fixed entries claim, what an author must supply, and what the claims rely on without proof: the entry v3
 //! (saved route), the storage entries v1 and v2 (v2: v1 whose builder assumes the declared integrity constraints), the
 //! derived storage entry (a storage built from admitted storages), the query entry v4, the query entry v5 (v4 under
-//! declared integrity constraints) and the engine entry v1 (one engine for a schema, statements as AST bytes;
-//! [`ENGINE_CLAIM_V1`]). These are texts for the author contract (the brief), the claim record and the TCB record; the
-//! fixed entries are the check.
+//! declared integrity constraints), the query entries v6 and v7 (v4 and v5 on the pool runtime: `fork_join`'s tasks
+//! run on the process's worker pool of the trusted runtime crate `gendb_rt`, and a task may allocate) and the engine
+//! entry v1 (one engine for a schema, statements as AST bytes; [`ENGINE_CLAIM_V1`]). These are texts for the author
+//! contract (the brief), the claim record and the TCB record; the fixed entries are the check. Every entry keeps its
+//! own texts: the pool's texts (`threads`, `fair_scheduling`, `worker_failure`, `call_progress`, `termination`) are
+//! those of the entries v6 and v7 only.
 //!
 //! The claim is total correctness relative to each entry's outcome contract: inside the declared domains and under the
 //! trusted assumptions every call terminates and returns exactly one outcome of the contract ([`TERMINATION`] lists
@@ -68,8 +71,12 @@ pub struct ProvedProperty {
     pub relies_on: &'static [&'static str],
 }
 
-/// The proved properties of every entry's claim, besides its final theorems (the same for every entry).
+/// The proved properties of every entry's claim on one thread per task, besides its final theorems (every entry but
+/// the query entries v6 and v7, which have [`PROVED_PROPERTIES_POOL`]).
 pub const PROVED_PROPERTIES: &[ProvedProperty] = &[TERMINATION];
+
+/// The proved properties of the query entries v6 and v7 (the pool runtime), besides their final theorems.
+pub const PROVED_PROPERTIES_POOL: &[ProvedProperty] = &[TERMINATION_POOL];
 
 /// Termination, and with the final theorems total correctness relative to the entry's outcome contract.
 pub const TERMINATION: ProvedProperty = ProvedProperty {
@@ -108,6 +115,38 @@ pub const TERMINATION: ProvedProperty = ProvedProperty {
         "trusted_shim_returns",
         "os_completes_or_kills",
         "calling_thread_progress",
+        "worker_failure",
+    ],
+};
+
+/// Termination on the pool runtime (query entries v6 and v7): the statement of [`TERMINATION`] for the query entries,
+/// with the two sentences that change: `WorkerFailed` has no token any code creates, and a process abort also covers an
+/// unwind in a worker task, excluded by `call_progress`.
+pub const TERMINATION_POOL: ProvedProperty = ProvedProperty {
+    id: "termination",
+    statement: "Total correctness relative to the outcome contract. For every database in the declared domains (the \
+                schema, db_wf and the declared constraints) that the input is bound to by the trusted delivery, and \
+                under the trusted assumptions, every call of the entry terminates and returns exactly one of these \
+                outcomes, whatever its arguments and worker count: rows allowed by ⟦Q⟧(db) (Ok: ordered_ok), the \
+                spec's SQL error (SqlError(e) only when the statement's meaning is exactly the error e), Capacity (only \
+                outside capacity_domain), ParamRefused (exactly when the arguments are not a binding in the declared \
+                parameter domain) or Refused (exactly for a worker count outside 1..=MAX_WORKERS, 64); for a binding \
+                in the domain inside capacity_domain the outcome is decided: Ok when the statement has a value, \
+                SqlError(e) when its meaning is the error e. The fixed postcondition query_meets also permits \
+                WorkerFailed without a condition on the input; no code creates its token (fork_join's checked \
+                postcondition is Ok), so it does not occur. So a call need not return rows. The final theorems state \
+                what each outcome means (partial correctness); this property adds that every call ends in one. A \
+                process abort (allocation failure, stack exhaustion, failed thread creation, an unwind on the calling \
+                thread or in a worker task) ends the call with no outcome; the trusted assumption call_progress \
+                (sufficient memory, stack and threads) excludes it. No time bound.",
+    proved_by: TERMINATION.proved_by,
+    relies_on: &[
+        "verus_termination_checks",
+        "trusted_specs_terminate",
+        "fair_scheduling",
+        "trusted_shim_returns",
+        "os_completes_or_kills",
+        "call_progress",
         "worker_failure",
     ],
 };
@@ -166,6 +205,26 @@ const PARALLELISM: AgentItem = AgentItem {
                  output; TaskBuffer::into_vec and Vec::append on the calling thread after the join. Vec::set is NOT \
                  no_unwind in the pinned vstd (refused in run). Read slices with s[i]; read text values with \
                  work::text_bytes (no_unwind).",
+};
+
+/// The fork/join and helper interface of the query entries v6 and v7 (the pool runtime).
+const PARALLELISM_POOL: AgentItem = AgentItem {
+    name: "parallelism",
+    signature: "gendb_entry::parallel::{WorkerTask, fork_join(&mut Dispatch, Vec<T>) -> Result<Vec<T::Output>, WorkerFailure> (always Ok), MAX_WORKERS}; gendb_entry::runtime::{QueryError, WorkerFailure}; gendb_entry::work::{text_bytes, text_eq, text_offsets_ok, filled, put, TaskBuffer}",
+    obligation: "The only way to run work on other threads. fork_join gives its tasks to the process's worker pool \
+                 (threads that start in the first call that needs them and stay for the later calls of the process) \
+                 and joins every task before it returns; several calls per query are allowed. Any number of tasks per \
+                 call: at most workers of them run at one time (the calling thread is one of them: it runs waiting tasks \
+                 while it joins), the tasks start in task order, and a waiting task goes to the next free thread, so many \
+                 small tasks balance uneven work. The author chooses the tasks (partition) and merges the \
+                 outputs, and proves coverage and merge; fork_join guarantees each task's own post and r is Ok. \
+                 WorkerTask::run is a plain verified function: a task may allocate (Vec::new/with_capacity/push, \
+                 vec![x; n]), free and call any verified function; an allocation that fails, or any other unwind in a \
+                 task, aborts the process (call_progress). Allocate a task's buffers inside the task, at the size it \
+                 needs; work::filled, work::put and work::TaskBuffer remain usable and are not needed. declared_rows is \
+                 no_unwind (inherited). The workers argument is the most tasks running at one time, not a requirement: \
+                 fewer tasks, or none (serial), is fine when faster. Read slices with s[i]; read text values with \
+                 work::text_bytes.",
 };
 
 /// Named assumptions of the fixed entry v3, beyond Verus/vstd/rustc (for the TCB record).
@@ -264,6 +323,18 @@ const THREADS: TrustedAssumption = TrustedAssumption {
     relied_on_by: "gendb_entry::parallel::fork_join",
 };
 
+/// The pool runtime's form of [`THREADS`] (same id; query entries v6 and v7).
+const THREADS_POOL: TrustedAssumption = TrustedAssumption {
+    id: "threads",
+    statement: "gendb_rt spawn/join contracts (the framework's trusted runtime crate; the contract text of vstd's spawn \
+                and join): the closure runs exactly once, on a thread of the process's worker pool or on the thread that \
+                joins it, after the first join that follows its spawn has handed it to the pool; join returns its value and establishes \
+                happens-before, and when join has returned no thread holds the closure or its captures. A closure that \
+                unwinds aborts the process (the pool catches the unwind and aborts, on its threads and on the joining \
+                thread). The pool keeps its threads between the calls of one process and keeps nothing else.",
+    relied_on_by: "gendb_entry::parallel::fork_join",
+};
+
 /// The assumptions the proved property [`TERMINATION`] relies on (with `calling_thread_progress` and
 /// `worker_failure`), beyond the toolchain items.
 const VERUS_TERMINATION_CHECKS: TrustedAssumption = TrustedAssumption {
@@ -297,6 +368,27 @@ const FAIR_SCHEDULING: TrustedAssumption = TrustedAssumption {
     relied_on_by: "the proved property termination: the join of every worker in fork_join",
 };
 
+/// The pool runtime's form of [`TRUSTED_SPECS_TERMINATE`] (same id): the runtime crate's spawn and join are trusted
+/// functions too.
+const TRUSTED_SPECS_TERMINATE_POOL: TrustedAssumption = TrustedAssumption {
+    id: "trusted_specs_terminate",
+    statement: "Every trusted function that verified code calls terminates: the std/vstd external_body and \
+                assume_specification functions (Vec, slices, integer operations), the runtime crate gendb_rt's spawn \
+                and join (join under fair_scheduling) and the iterator specifications that give for loops their \
+                decreases measure. Verus checks the termination of verified bodies only.",
+    relied_on_by: "the proved property termination: calls from verified code into std/vstd and gendb_rt",
+};
+
+/// The pool runtime's form of [`FAIR_SCHEDULING`] (same id).
+const FAIR_SCHEDULING_POOL: TrustedAssumption = TrustedAssumption {
+    id: "fair_scheduling",
+    statement: "join in gendb_entry::parallel::fork_join returns once the joined task finishes: every runnable thread \
+                is eventually scheduled (fair OS scheduling), and a join first hands every task spawned before it to the \
+                pool, then runs unclaimed tasks on the joining thread until its own task has finished or none is left, so \
+                every task is claimed by a thread that runs it to its end and none waits for another task.",
+    relied_on_by: "the proved property termination: the join of every task in fork_join",
+};
+
 const TRUSTED_SHIM_RETURNS: TrustedAssumption = TrustedAssumption {
     id: "trusted_shim_returns",
     statement: "The trusted C ABI shim (gendb_shim.rs, plain Rust that Verus never checks) and the host sinks it calls \
@@ -321,6 +413,28 @@ const WORKER_FAILURE: TrustedAssumption = TrustedAssumption {
                 WorkerFailed does not occur; checked author code cannot produce it. Never a result.",
     relied_on_by: "the proved property termination (that a call returns an outcome other than WorkerFailed) and the \
                    WorkerFailed case of build_meets, storage_build_meets, derived_build_meets, outcome_ok and served",
+};
+
+/// The pool runtime's form of [`WORKER_FAILURE`] (same id).
+const WORKER_FAILURE_POOL: TrustedAssumption = TrustedAssumption {
+    id: "worker_failure",
+    statement: "The fixed contracts permit WorkerFailed without a condition on the input. No code creates its token: \
+                fork_join's checked postcondition is Ok, and a task that fails aborts the process (call_progress). \
+                WorkerFailed is never returned.",
+    relied_on_by: WORKER_FAILURE.relied_on_by,
+};
+
+/// The pool runtime's progress assumption (query entries v6 and v7), in place of [`CALLING_THREAD_PROGRESS`]: it covers
+/// the worker tasks too, which may allocate there.
+const CALL_PROGRESS: TrustedAssumption = TrustedAssumption {
+    id: "call_progress",
+    statement: "Sufficient memory, stack and threads (progress, not correctness): a call returns only if, on the \
+                calling thread and in every worker task, no call whose pinned vstd specification lacks no_unwind \
+                unwinds (Vec::new/with_capacity/push and similar growth), no allocation fails, no stack is exhausted, \
+                and the pool can start the threads it needs. Any of these aborts the process (calling thread: shim \
+                catch_unwind -> abort; worker task: the pool's catch_unwind -> abort) with no status and no rows: the \
+                call then has no outcome.",
+    relied_on_by: CALLING_THREAD_PROGRESS.relied_on_by,
 };
 
 const CALLING_THREAD_PROGRESS: TrustedAssumption = TrustedAssumption {
@@ -358,7 +472,7 @@ const RESULT_WIRE: TrustedAssumption = TrustedAssumption {
 /// exact text the publication's framework-file comparison fixes; it is not an entry item.)
 pub const STORAGE_THEOREMS: &[&str] = &["gendb_entry::theorem_storage_built", "gendb_entry::theorem_storage_build_total"];
 
-/// Paths of the final theorems of a query crate of the entry v4 (the same in entry v5).
+/// Paths of the final theorems of a query crate of the entry v4 (the same in the entries v5, v6 and v7).
 pub const QUERY_THEOREMS: &[&str] = &["gendb_entry::theorem_end_to_end", "gendb_entry::corollary_inside_capacity"];
 
 /// What a storage author provides: the interface `crate::stores::<name>::interface` (copied into every query crate
@@ -465,6 +579,12 @@ pub const QUERY_AUTHOR_OBLIGATIONS: &[AgentItem] = &[QUERY, STORED_READS, PARALL
 /// integrity constraints.
 pub const QUERY_V5_AUTHOR_OBLIGATIONS: &[AgentItem] = &[QUERY_V5, STORED_READS, PARALLELISM];
 
+/// What a query author of the entry v6 provides: the entry v4's items on the pool runtime.
+pub const QUERY_V6_AUTHOR_OBLIGATIONS: &[AgentItem] = &[QUERY, STORED_READS, PARALLELISM_POOL];
+
+/// What a query author of the entry v7 provides: the entry v5's items on the pool runtime.
+pub const QUERY_V7_AUTHOR_OBLIGATIONS: &[AgentItem] = &[QUERY_V5, STORED_READS, PARALLELISM_POOL];
+
 /// The query under the entry v4.
 const QUERY: AgentItem = AgentItem {
     name: "query",
@@ -541,7 +661,7 @@ pub const STORAGE_V2_TRUSTED_ASSUMPTIONS: &[TrustedAssumption] = &[
 
 /// Named assumptions of the derived storage entry: the storage entry's, with the sources' parts delivered as the
 /// query entries deliver stored parts (their admitted builds' parts for the same capture, unchanged; the sources'
-/// closures shared byte for byte), the inherited parts written as the source's own files, and, under the opt-in, the
+/// closures shared by identity form), the inherited parts written as the source's own files, and, under the opt-in, the
 /// declared integrity constraints. No source column is delivered.
 pub const STORAGE_DERIVED_TRUSTED_ASSUMPTIONS: &[TrustedAssumption] = &[
     SQL_SEMANTICS_STORED,
@@ -600,6 +720,51 @@ pub const QUERY_TRUSTED_ASSUMPTIONS: &[TrustedAssumption] = &[
     RESULT_WIRE,
 ];
 
+/// Named assumptions of the query entry v6: those of the entry v4 with the pool runtime's forms of `threads`,
+/// `trusted_specs_terminate`, `fair_scheduling` and `worker_failure`, and `call_progress` in place of
+/// `calling_thread_progress`.
+pub const QUERY_V6_TRUSTED_ASSUMPTIONS: &[TrustedAssumption] = &[
+    SQL_SEMANTICS_STORED,
+    CAPACITY_DEFINITION,
+    STORED_PARTS_ROUND_TRIP,
+    STORAGE_SPEC_IDENTITY,
+    SAME_CAPTURE,
+    CANONICAL_TEXT,
+    HOST_ARGUMENTS_V4,
+    THREADS_POOL,
+    VERUS_TERMINATION_CHECKS,
+    TRUSTED_SPECS_TERMINATE_POOL,
+    FAIR_SCHEDULING_POOL,
+    TRUSTED_SHIM_RETURNS,
+    OS_COMPLETES_OR_KILLS,
+    WORKER_FAILURE_POOL,
+    CALL_PROGRESS,
+    CHILD_LIFETIME,
+    RESULT_WIRE,
+];
+
+/// Named assumptions of the query entry v7: those of the entry v6 and the declared integrity constraints.
+pub const QUERY_V7_TRUSTED_ASSUMPTIONS: &[TrustedAssumption] = &[
+    SQL_SEMANTICS_STORED,
+    CAPACITY_DEFINITION,
+    STORED_PARTS_ROUND_TRIP,
+    STORAGE_SPEC_IDENTITY,
+    SAME_CAPTURE,
+    CANONICAL_TEXT,
+    HOST_ARGUMENTS_V4,
+    THREADS_POOL,
+    VERUS_TERMINATION_CHECKS,
+    TRUSTED_SPECS_TERMINATE_POOL,
+    FAIR_SCHEDULING_POOL,
+    TRUSTED_SHIM_RETURNS,
+    OS_COMPLETES_OR_KILLS,
+    WORKER_FAILURE_POOL,
+    CALL_PROGRESS,
+    CHILD_LIFETIME,
+    RESULT_WIRE,
+    DECLARED_INTEGRITY_CONSTRAINTS_QUERY,
+];
+
 /// Named assumptions of the query entry v5: those of the entry v4 and the declared integrity constraints.
 pub const QUERY_V5_TRUSTED_ASSUMPTIONS: &[TrustedAssumption] = &[
     SQL_SEMANTICS_STORED,
@@ -632,8 +797,11 @@ const DECLARED_INTEGRITY_CONSTRAINTS_QUERY: TrustedAssumption = TrustedAssumptio
                 declarations' form only (the frontend binder's PostgreSQL DDL rules, one constraint per declaration, the \
                 CHECK subset, constraints_wf(declared_schema()) proved by Verus), and the frontend and translator are \
                 trusted to translate each declaration into its SQLSpec Constraint in gendb_constraints.rs (as under \
-                sql_semantics). Nothing reads the data to check that the declarations hold, and PostgreSQL never \
-                validated them. If they do not hold, the claim says nothing about that data.",
+                sql_semantics). No proof reads the data. When the data is loaded through a workload folder (gendb run \
+                and gendb import FOLDER with validate_constraints on, the default; every data variant), GenDB tests the \
+                declarations once on the source Parquet files with DuckDB at default settings and stops on a violation: \
+                a test of those files, trusted to DuckDB, not a proof; a request given directly to the controller is not \
+                tested. PostgreSQL never validated them. If they do not hold, the claim says nothing about that data.",
     relied_on_by: "gendb_entry::bound_db / stores_ready (query entry v5): the host's link at abi_query asserts that the \
                    actual database is bound, including this conjunct; theorem_end_to_end takes bound_db as a hypothesis",
 };
@@ -695,11 +863,16 @@ const STORAGE_SPEC_IDENTITY: TrustedAssumption = TrustedAssumption {
     statement: "A storage's represents and stored_relations denote the same propositions in its storage build and in the \
                 query build. Admission checks mechanically that the query build carries the storage build's dependency \
                 closure (the registry's shared files: SQLSpec library, schema.rs, gendb_abi.rs, the fixed entry \
-                submodules with stored.rs, stores/<name>/{mod.rs, declaration.rs, interface/**}) byte for byte at the same \
-                paths, that every author file of both builds passes the author-source rules (implementation ownership: \
+                submodules with stored.rs, stores/<name>/{mod.rs, declaration.rs, interface/**}) at the same paths with \
+                the same identity forms: byte for byte, except that the bodies of the generated proofs of declaration.rs \
+                (lemma_declared_schema, lemma_stored_relations) are not compared. The definitions and the lemmas' \
+                statements are compared byte for byte; the proof text is not, and is checked by Verus in each build that \
+                contains it (whole crate, --no-cheating; a build whose proofs do not verify is refused). Admission also \
+                checks that every author file of both builds passes the author-source rules (implementation ownership: \
                 impl blocks only for the file's own types or traits; only the audited seq!/set!/map!/vec! macros and \
                 standard derives, never rebound; no cfg), and that both builds used the same Verus/vstd/Z3 toolchain. \
-                Identical text alone does not fix meaning in Rust; trusted are that lexical scan and comparison code, and \
+                Identical text alone does not fix meaning in Rust; trusted are that lexical scan and comparison code \
+                (with the layout reading that finds a generated proof's body), and \
                 that rustc/Verus resolve names, methods and implementations as the toolchain documents (under those rules \
                 code outside the closure cannot change resolution inside it).",
     relied_on_by: "the composition of theorem_storage_built (storage crate) with theorem_end_to_end (query crate)",

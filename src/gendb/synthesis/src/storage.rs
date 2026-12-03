@@ -27,8 +27,11 @@
 //!   version's storage uses as the serving storage will stand once that version is selected;
 //! - [`asset_release`]: the general engine line's storage assets on a shared host: the heads' assets kept, superseded
 //!   derived assets released (rebuilt by their stored builders when used again), and the free-space floor of every
-//!   asset build.
+//!   asset build;
+//! - [`asset_home`]: where an asset build's bytes are counted: the library's storage budget, or the cases' disk limit
+//!   of robust code synthesis (a build at a case's capture).
 
+pub mod asset_home;
 pub mod asset_release;
 pub mod budget;
 pub mod library_lock;

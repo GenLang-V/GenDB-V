@@ -1,6 +1,6 @@
 {
  "fixture": "cov_n",
- "description": "VERUS_SQL_COVERAGE task N: integer and numeric division (signs, NULL, 22012, MIN / -1 22003, value-dependent result scale, half-away-from-zero ties) and AVG (int4/int8/numeric to numeric, NULL/empty, magnitude-dependent scale, no overflow of the int4 sum, AVG of dynamic-scale values), plus one dynamic-scale GROUP BY key. Rows are selected per case by g; y is a numeric(10,0) copy of a where numeric division of integral values is shown.",
+ "description": "Integer and numeric division (signs, NULL, 22012, MIN / -1 22003, value-dependent result scale, half-away-from-zero ties) and AVG (int4/int8/numeric to numeric, NULL/empty, magnitude-dependent scale, no overflow of the int4 sum, AVG of dynamic-scale values), plus one dynamic-scale GROUP BY key. Rows are selected per case by g; y is a numeric(10,0) copy of a where numeric division of integral values is shown.",
  "ddl": [
   {
    "sql": "CREATE TABLE t (id integer NOT NULL, g integer NOT NULL, a integer, b integer, c bigint, x numeric(17,4), y numeric(10,0));"
@@ -254,7 +254,7 @@
    "value_only_columns": [
     "q"
    ],
-   "note": "3/2 (scale 16) and 15000/10000 (scale 20) are one group by SQL value equality; the displayed key scale is the representative's (PostgreSQL: plan-dependent; GenDB: first occurrence, R1/D2), so q is compared by value only."
+   "note": "3/2 (scale 16) and 15000/10000 (scale 20) are one group by SQL value equality; the displayed key scale is the representative's (PostgreSQL: plan-dependent; GenDB: first occurrence), so q is compared by value only."
   }
  ]
 }

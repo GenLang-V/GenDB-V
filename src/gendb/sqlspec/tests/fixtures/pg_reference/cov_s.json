@@ -1,6 +1,6 @@
 {
  "fixture": "cov_s",
- "description": "VERUS_SQL_COVERAGE task S: CASE (lazy), COALESCE, NULLIF, scalar subqueries (NULL, 21000), IN / NOT IN / ANY / ALL with three-valued logic and empty sets, SELECT DISTINCT and GROUP BY by value equality, WITH. Two cases use task N's integer division.",
+ "description": "CASE (lazy), COALESCE, NULLIF, scalar subqueries (NULL, 21000), IN / NOT IN / ANY / ALL with three-valued logic and empty sets, SELECT DISTINCT and GROUP BY by value equality, WITH. Two cases use the integer division of cov_n.json.",
  "ddl": [
   {
    "sql": "CREATE TABLE r (k integer, v numeric(10,2), tag text, d integer NOT NULL);\nCREATE TABLE s (k integer, w integer, n numeric(6,3));"
@@ -109,7 +109,7 @@
   {
    "name": "case_lazy_avoids_division_by_zero",
    "sql": "SELECT k, CASE WHEN d = 0 THEN -1 ELSE 10 / d END AS x FROM r",
-   "note": "Lazy CASE: 10 / d (row-dependent, not constant-folded) is never computed for d = 0, so no 22012 (uses task N's integer division)."
+   "note": "Lazy CASE: 10 / d (row-dependent, not constant-folded) is never computed for d = 0, so no 22012 (uses the integer division of cov_n.json)."
   },
   {
    "name": "case_division_by_zero_taken",

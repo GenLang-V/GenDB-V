@@ -1,6 +1,10 @@
 //! A submission's evaluation in a run of several workloads (`engine.workloads`; the records
 //! `evaluation.members` and `evaluation.combined`). [`evaluate_members`] is the order, over the steps of one workload
-//! ([`MemberSteps`]; real: [`BenchSteps`] on the session's bench; tests: canned), each step gating:
+//! ([`MemberSteps`]; real: [`BenchSteps`] on the session's bench; tests: canned), each step gating, in three parts
+//! that the step of robust code synthesis calls at its boundaries: [`verify_members`] (steps
+//! 1-4: freeze, verification, storages and the check workloads' answers), the decision ([`decide_by_parent_races`],
+//! steps 5-6, or the step's own races and order, `engine::acceptance::Decider`), and [`complete_members`] (steps 7-8,
+//! before the admission):
 //! 1. every workload's crate frozen beside the primary's (the freeze, `EngineBench::freeze_side_crates`; a refusal is an
 //!    attempt before this order starts); when the request sets the one-engine rule ([`super::one_engine`]), a submission
 //!    that is not one engine is refused here, before any build or timing;
@@ -29,15 +33,17 @@
 //! the checked cells (`admission::engine::EngineRunner::cell`).
 
 use super::super::acceptance::{
-    CheckedEngine, ENGINE_FINISHED_CHECKS_KIND, ENGINE_RACE_KIND, Failure, NOT_BETTER_REASON, Parent, Runnable, StepTimes, answer_failure, lineage_parents, race_failure,
-    race_summary, recorded_cells,
+    CheckedEngine, ENGINE_FINISHED_CHECKS_KIND, ENGINE_RACE_KIND, Failure, NOT_BETTER_REASON, NOT_SELECTED_REASON, Parent, Runnable, StepDecide, StepTimes, VerifiedCrate, answer_failure,
+    lineage_parents, race_failure, race_summary, recorded_cells, step_combined, step_head_is_parent,
 };
-use super::super::race::RaceReport;
-use super::super::role::{EngineBench, EngineCells, float_free, storage_inputs, storage_view};
-use super::super::score::{CellResult, CombinedScore, Score};
+use crate::evaluation::race::{RaceReport, RaceTiming};
+use super::super::role::{EngineBench, EngineCells, storage_inputs, storage_view};
+use crate::evaluation::cell::CellResult;
+use crate::evaluation::score::{CombinedScore, Score};
 use super::super::submission::members::MemberRecord;
 use super::super::submission::{EngineBuild, FrozenEngine, engine_version_id};
-use super::super::timing::{AnswerCell, EngineStatement, check_answers};
+use super::super::timing::{AnswerCell, check_answers};
+use crate::evaluation::runner::TimedStatement;
 use super::super::tree::{RecordedScore, VersionTree};
 use super::one_engine::{ONE_ENGINE_STEP, OneEngineRule, Transition};
 use super::{LineageOf, MemberKeep, StageRole, records, side_evaluation_dir, side_frozen_dir};
@@ -46,6 +52,7 @@ use crate::controller::request::{MemberRole, WorkloadForm};
 use crate::query::evaluation::ResolvedStorage;
 use crate::storage::engine_library::BudgetRule;
 use crate::tools::TrialVerification;
+use gendb_artifacts::canonical_json::float_free;
 use gendb_artifacts::verus::{VERUS_ENGINE_LINEAGE_KIND, VerusEngineLineageV1};
 use gendb_verification::admission::AdmissionError;
 use serde::{Deserialize, Serialize};
@@ -191,7 +198,7 @@ pub(in crate::engine) trait MemberSteps {
     fn variants(&mut self, name: &str) -> Result<(), Failure>;
 }
 
-/// The combined decision of one evaluation (the workloads fixture `evaluation.combined`, the rule `engine::score::COMBINED_RULE`):
+/// The combined decision of one evaluation (the workloads fixture `evaluation.combined`, the rule `evaluation::score::COMBINED_RULE`):
 /// both sides' combined scores over the counted workloads' races `(workload, race)` (the primary first), and whether the
 /// candidate's is better.
 pub fn combined_decision(races: &[(&str, &RaceScores)]) -> Result<(Value, bool), AdmissionError> {
@@ -219,10 +226,56 @@ pub fn recorded_combined(dir: &Path) -> Value {
 /// one-engine rule accepts it.
 pub(in crate::engine) fn evaluate_members(members: &[(String, MemberRole)], steps: &mut impl MemberSteps, statuses: &mut MemberStatuses, parent: &Parent, dir: &Path,
     one_engine: Option<&OneEngineRule>) -> Result<Value, Failure> {
+    verify_members(members, steps, statuses, one_engine)?;
+    let combined = decide_by_parent_races(members, steps, statuses, parent, dir, one_engine)?;
+    complete_members(members, steps, statuses)?;
+    Ok(combined)
+}
+
+/// The order with the step of robust code synthesis between its boundaries (module documentation;
+/// `engine::acceptance::Decider::Step`): [`verify_members`], then `decide` times every verified crate against the head
+/// on the given data and on the step's cases and decides; every counted workload's race is the step's race on its given
+/// data, scored against its baselines ([`BenchSteps::adopt_race`]); the combined decision records the step's
+/// (`engine::acceptance::step_combined`); not selected, the candidate's failure; then [`complete_members`].
+#[allow(clippy::too_many_arguments)]
+pub(in crate::engine) fn evaluate_members_by_step(members: &[(String, MemberRole)], steps: &mut BenchSteps<'_, '_>, statuses: &mut MemberStatuses, parent: &Parent, dir: &Path,
+    one_engine: Option<&OneEngineRule>, decide: &mut StepDecide<'_>) -> Result<Value, Failure> {
+    verify_members(members, steps, statuses, one_engine)?;
+    let crates = steps.verified_crates()?;
+    let timing = steps.timings.time("step_timing", || decide(steps.bench.bench, &crates));
+    step_head_is_parent(&timing.record, parent)?;
+    let counted: Vec<String> = of_role(members, MemberRole::Counted).map(str::to_string).collect();
+    for name in &counted {
+        if let Some((_, race, step_race)) = timing.given.iter().find(|(given, ..)| given == name) {
+            let scores = statuses.at(name, "timing", steps.adopt_race(name, race.clone(), step_race)).map_err(|f| named(members, name, f))?;
+            statuses.timed(name, &scores.file)?;
+        }
+    }
+    let combined = step_combined(&timing, &counted);
+    write_json_atomic(&dir.join(COMBINED_FILE), &combined).map_err(AdmissionError::tool)?;
+    if !timing.replaces_head {
+        return Err(Failure::Candidate { reason: format!("{NOT_SELECTED_REASON}: {}", timing.reason), flagged: false, score: None });
+    }
+    complete_members(members, steps, statuses)?;
+    Ok(combined)
+}
+
+/// A failure of workload `name`'s step named by its workload, but the primary's (`members`' first).
+fn named(members: &[(String, MemberRole)], name: &str, failure: Failure) -> Failure {
+    if members.first().is_some_and(|(primary, _)| primary == name) { failure } else { failure.of_workload(name, None) }
+}
+
+/// The workloads of `members` of role `role`, in order.
+fn of_role(members: &[(String, MemberRole)], role: MemberRole) -> impl Iterator<Item = &str> {
+    members.iter().filter(move |(_, r)| *r == role).map(|(n, _)| n.as_str())
+}
+
+/// Steps 1-4 of the order (module documentation): the one-engine rule, Verus on every crate, every workload's storages
+/// and every check workload's answers, before any timing.
+pub(in crate::engine) fn verify_members(members: &[(String, MemberRole)], steps: &mut impl MemberSteps, statuses: &mut MemberStatuses, one_engine: Option<&OneEngineRule>) -> Result<(), Failure> {
     let primary = members.first().map(|(n, _)| n.clone()).ok_or_else(|| AdmissionError::tool("a run of several workloads without its primary workload"))?;
-    let named = |name: &str, failure: Failure| if name == primary { failure } else { failure.of_workload(name, None) };
+    let named = |name: &str, failure: Failure| named(members, name, failure);
     let every: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
-    let of_role = |role: MemberRole| members.iter().filter(move |(_, r)| *r == role).map(|(n, _)| n.as_str());
     // 1. The one-engine rule: a submission that is not one engine is refused before any build or timing; each workload
     //    that breaks it is recorded as refusing it at this step.
     if let Some(reason) = one_engine.and_then(OneEngineRule::refusal) {
@@ -240,13 +293,22 @@ pub(in crate::engine) fn evaluate_members(members: &[(String, MemberRole)], step
         statuses.at(name, "storages", steps.storages(name)).map_err(|f| named(name, f))?;
     }
     // 4. Every check workload's answers, before any timing.
-    for name in of_role(MemberRole::Check) {
+    for name in of_role(members, MemberRole::Check) {
         let check = statuses.at(name, "answers", steps.answers(name)).map_err(|f| named(name, f))?;
         statuses.checked(name, json!({"calls":check["calls"],"agreed":check["agreed"],"record":check["file"]}))?;
     }
+    Ok(())
+}
+
+/// Steps 5-6 of the order (module documentation): every counted workload's timing against the parent's side of it, the
+/// primary's first, and the combined decision (written to `<dir>/combined.json`); not better, the candidate's failure
+/// unless the one-engine rule accepts it. Returns the combined decision's record.
+pub(in crate::engine) fn decide_by_parent_races(members: &[(String, MemberRole)], steps: &mut impl MemberSteps, statuses: &mut MemberStatuses, parent: &Parent, dir: &Path,
+    one_engine: Option<&OneEngineRule>) -> Result<Value, Failure> {
+    let named = |name: &str, failure: Failure| named(members, name, failure);
     // 5. Every counted workload's timing against the parent's side of it, the primary's first.
     let mut races: Vec<(&str, RaceScores)> = vec![];
-    for name in of_role(MemberRole::Counted) {
+    for name in of_role(members, MemberRole::Counted) {
         let race = statuses.at(name, "timing", steps.race(name)).map_err(|f| named(name, f))?;
         statuses.timed(name, &race.file)?;
         races.push((name, race));
@@ -276,8 +338,16 @@ pub(in crate::engine) fn evaluate_members(members: &[(String, MemberRole)], step
             score: None,
         });
     }
+    Ok(combined)
+}
+
+/// Steps 7-8 of the order (module documentation), after the decision accepted the submission: every kept workload's
+/// timing against the parent's side of it (recorded and shown, never deciding), then every workload's variants.
+pub(in crate::engine) fn complete_members(members: &[(String, MemberRole)], steps: &mut impl MemberSteps, statuses: &mut MemberStatuses) -> Result<(), Failure> {
+    let named = |name: &str, failure: Failure| named(members, name, failure);
+    let every: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
     // 7. Every kept workload's timing (recorded and shown, never deciding).
-    for name in of_role(MemberRole::Kept) {
+    for name in of_role(members, MemberRole::Kept) {
         let race = statuses.at(name, "timing", steps.race(name)).map_err(|f| named(name, f))?;
         statuses.timed(name, &race.file)?;
     }
@@ -285,7 +355,7 @@ pub(in crate::engine) fn evaluate_members(members: &[(String, MemberRole)], step
     for name in &every {
         statuses.at(name, "variants", steps.variants(name)).map_err(|f| named(name, f))?;
     }
-    Ok(combined)
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------------------------ the real steps
@@ -338,8 +408,8 @@ impl<'s, 'a> BenchSteps<'s, 'a> {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn new(bench: &'s mut EngineBench<'a>, stage: &'s StageRole, engine: FrozenEngine, frozen_dir: &Path, dir: &'s Path, parent: &'s Parent, timings: &'s mut StepTimes,
         label: String) -> Result<Self, AdmissionError> {
-        let state = |role: MemberRole, frozen: PathBuf, evaluation: PathBuf, engine: FrozenEngine| MemberState { role, frozen, evaluation, engine, build: None, storages: vec![],
-            storage_policy: Value::Null, rule: None, parent_run: None, race: None, check: None, checks: Value::Null };
+        let state = |role: MemberRole, frozen: PathBuf, evaluation: PathBuf, engine: FrozenEngine| MemberState { role, frozen, evaluation, engine,
+            build: None, storages: vec![], storage_policy: Value::Null, rule: None, parent_run: None, race: None, check: None, checks: Value::Null };
         let mut states = BTreeMap::new();
         states.insert(stage.workload.clone(), state(stage.role, frozen_dir.to_path_buf(), dir.to_path_buf(), engine));
         for side in &stage.sides {
@@ -367,6 +437,39 @@ impl<'s, 'a> BenchSteps<'s, 'a> {
     /// The primary's recorded score of its race, once timed (an attempt after the races keeps it).
     pub(in crate::engine) fn primary_score(&self) -> Option<RecordedScore> {
         self.states.get(&self.stage.workload).and_then(|s| s.race.as_ref()).map(|(_, _, score)| score.clone())
+    }
+
+    /// Every crate of the submission once verified ([`verify_members`]), the primary's first: its workload, frozen crate
+    /// and verified library, as the step of robust code synthesis times them.
+    pub(in crate::engine) fn verified_crates(&self) -> Result<Vec<VerifiedCrate>, Failure> {
+        std::iter::once(&self.stage.workload)
+            .chain(self.stage.sides.iter().map(|s| &s.name))
+            .map(|name| {
+                let state = self.states.get(name).ok_or_else(|| AdmissionError::tool(format!("{name} is not a workload of this run")))?;
+                let build = state.build.as_ref().ok_or_else(|| AdmissionError::tool(format!("workload {name}: not verified yet")))?;
+                Ok(VerifiedCrate { workload: name.clone(), primary: *name == self.stage.workload, frozen: state.frozen.clone(), library: build.library.clone() })
+            })
+            .collect()
+    }
+
+    /// Workload `name`'s race against the parent taken from the step's race `timing` on its given data (recorded at
+    /// `step_race`): scored against the workload's baselines, written as its evaluation's `race.json` (naming the step's
+    /// race), and kept for its variants and its admission as its own race is otherwise.
+    pub(in crate::engine) fn adopt_race(&mut self, name: &str, timing: RaceTiming, step_race: &Path) -> Result<RaceScores, Failure> {
+        let workload = name.to_string();
+        self.on(name, |bench, state, _| {
+            let inputs = bench.inputs();
+            let general = inputs.general.as_ref().ok_or_else(|| AdmissionError::tool(format!("workload {workload}: no general inputs")))?;
+            let report = timing.scored(&inputs.baselines, &inputs.workers).map_err(|e| AdmissionError::tool(format!("workload {workload}: the step's race: {e}")))?;
+            let file = state.evaluation.join("race.json");
+            let mut written = json!(report);
+            written["step_race"] = json!(step_race);
+            write_json_atomic(&file, &written).map_err(AdmissionError::tool)?;
+            let score = RecordedScore::of(&general.scale.name, &report.candidate_score, &file);
+            let scores = RaceScores::of(&report, &file);
+            state.race = Some((report, file, score));
+            Ok(scores)
+        })
     }
 
     /// Run `work` on workload `name`'s bench (the primary's own, every other's view of it) with its state.
@@ -499,6 +602,12 @@ impl MemberSteps for BenchSteps<'_, '_> {
             let report = raced.map_err(|error| race_failure(&engine_dir, &parent.id, error))?;
             let file = state.evaluation.join("race.json");
             write_json_atomic(&file, &json!(report)).map_err(AdmissionError::tool)?;
+            // The primary's race of identical code is recorded as an A/A race (a report; `engine::aa_race`; the parent's
+            // version folder records the primary's crate version).
+            if primary {
+                let crate_version = engine_version_id(&state.engine, &state.frozen)?;
+                super::super::aa_race::identical_code_race(&engine_dir, &parent.id, &crate_version, parent_run.inputs == candidate_run.inputs, &report, &file);
+            }
             let score = RecordedScore::of(&general.scale.name, &report.candidate_score, &file);
             let scores = RaceScores::of(&report, &file);
             state.parent_run = Some(parent_run);
@@ -533,7 +642,7 @@ impl EngineBench<'_> {
     /// compared with saved answers, refuses it.
     pub(in crate::engine) fn check_answers_here(&mut self, name: &str, library: &Path, storages: &[ResolvedStorage], evaluation: &Path) -> Result<Value, Failure> {
         let inputs = self.config.inputs.clone();
-        let statements: Vec<EngineStatement> = inputs.statements.official.iter().chain(inputs.statements.other_bindings.iter().flat_map(|(_, s)| s)).map(|s| s.statement.clone()).collect();
+        let statements: Vec<TimedStatement> = inputs.statements.official.iter().chain(inputs.statements.other_bindings.iter().flat_map(|(_, s)| s)).map(|s| s.statement.clone()).collect();
         let workers = answer_workers(&inputs.workers);
         let uses = storage_inputs(storages);
         let cells = EngineCells { runner: self.runner(library, &uses), checks: &inputs.checks, adhoc: &[], bound: None };

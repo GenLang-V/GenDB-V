@@ -9,9 +9,9 @@
 //! - the frozen crate's whole-crate Verus run recorded at its first evaluation (`verus-build/run.json` and the library;
 //!   `engine::submission::EngineBuilds::recorded`): no second Verus run;
 //! - its recorded race (`race.json` of the first evaluation): the suspicious pairs of the re-timing rule
-//!   (`engine::race::suspicion`) are timed again once, each after the quiet-moment gate and under one timing lease, the
+//!   (`evaluation::race::suspicion`) are timed again once, each after the quiet-moment gate and under one timing lease, the
 //!   order alternating across them; every other pair is kept as recorded (each pair is interleaved on its own, so each
-//!   stays a fair comparison); both scores are computed again over the result (`engine::race::retime_recorded`);
+//!   stays a fair comparison); both scores are computed again over the result (`evaluation::race::retime_recorded`);
 //! - the storages are resolved and checked again (cheap; the plain storage reads only existing assets), and when the
 //!   attempt is now better the variants run as in every evaluation (an attempt refused at step 5 never ran them);
 //! - now better: it is admitted as the next version exactly as an accepted submission is (the admission intent and the
@@ -33,7 +33,7 @@
 use super::acceptance::{NOT_BETTER_REASON, ReEvaluated, StepTimes, fresh_directory};
 use super::branches::{LadderState, branch_names, framework_error, open_run, session_bench};
 use super::operator_note::write_note;
-use super::race::{RACE_RULE, RecordedRace};
+use crate::evaluation::race::{RACE_RULE, RecordedRace};
 use super::role::{EngineAuthorRole, EngineRoleConfig, EngineRoleMode, FirstScale, SessionConfig};
 use super::rounds::{engine_directory, prepare_engine_scale};
 use super::sessions::{RunSpend, SESSION_FILE, SessionRecord};
@@ -122,7 +122,7 @@ impl ReEvaluationPlan {
     /// What a version admitted by this re-evaluation records about it (`version.json` `re_evaluation`).
     pub fn record(&self, dir: &Path) -> Value {
         json!({"attempt":self.attempt,"attempt_folder":self.folder,"first_evaluation":self.evaluation,"first_race":self.race,"evaluation":dir,
-            "meaning":"admitted by gendb engine re-evaluate: the attempt's recorded race with its suspicious pairs timed again (engine::race), its recorded Verus run reused"})
+            "meaning":"admitted by gendb engine re-evaluate: the attempt's recorded race with its suspicious pairs timed again (evaluation::race), its recorded Verus run reused"})
     }
 }
 
@@ -266,7 +266,7 @@ fn note_text(plan: &ReEvaluationPlan, record: &Value) -> String {
 mod tests {
     use super::*;
     use crate::engine::tree::{MainLineChange, RecordedScore, append_main_line, write_node};
-    use crate::engine::score::{NormalizedTime, Score};
+    use crate::evaluation::score::{NormalizedTime, Score};
 
     fn node(id: &str, accepted: bool, parents: &[&str], reason: Option<&str>, session: Option<&Path>) -> TreeNode {
         TreeNode { format_version: 1, id: id.into(), accepted, kind: if id == "v000" { NodeKind::FrameworkGenerated } else { NodeKind::Branch },
@@ -353,11 +353,11 @@ mod tests {
         println!("parent still a head: {:?}", plan.check_parent(&VersionTree::read(&engine).unwrap()));
         let race = RecordedRace::read(&plan.race).unwrap();
         let record = super::super::acceptance::recorded_cells(&engine, &plan.parent, &plan.node.scale).expect("the parent's recorded cells");
-        let recorded = |p: &crate::engine::race::RacePair| record.iter().find(|c| c.template == p.template && c.workers == p.workers).map(|c| c.status);
+        let recorded = |p: &crate::evaluation::race::RacePair| record.iter().find(|c| c.template == p.template && c.workers == p.workers).map(|c| c.status);
         let limit = 60_000_000_000;
         println!("{} pairs, calls per cell {}", race.pairs.len(), race.calls_per_cell);
         for pair in &race.pairs {
-            if let Some(reason) = crate::engine::race::suspicion(&pair.timing, recorded(pair), limit) {
+            if let Some(reason) = crate::evaluation::race::suspicion(&pair.timing, recorded(pair), limit) {
                 println!("re-timed: {} at {} workers: {reason}", pair.template, pair.workers);
             }
         }

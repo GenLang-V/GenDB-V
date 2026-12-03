@@ -3,22 +3,22 @@
 //! which `engine::sessions::GeneralSessionPolicy` uses.
 //!
 //! A round is one author session ending with one submission (`engine::rounds`). Its prompt is structured Markdown in the
-//! roles' common format: key paths and the scope rules first; then the engine sections (`prompts::engine_sections`:
-//! task, goal, what is fixed, generality rules, storage, evaluation, rounds and versions, how to work, inputs, tools),
-//! with the shared `physical_only` policy, proof, reuse, parallelism and check-economy advice, the submission rule and
-//! the processes appendix (`prompts::sections`, unchanged); then the call's data: CURRENT FACTS (the engine head from
+//! roles' common format: the engine sections (`prompts::engine_sections`: task, goal, what is fixed, generality rules,
+//! storage, evaluation, rounds and versions, how to work, inputs, tools), with the shared `physical_only` policy, proof,
+//! reuse, parallelism and check-economy advice, the submission rule and the host rules (`prompts::sections`,
+//! `prompts::texts`); then the call's data: CURRENT FACTS (the paths, the engine head from
 //! `prompts::engine_facts`, leading with the totals gap per worker count, then the shared Storage, Integrity
 //! constraints and Host sections), HANDOFF FROM EARLIER ROUNDS with the carried `NOTES.md`, the in-round handoff of a
 //! fresh session, LEDGER and LATEST FEEDBACK (`prompts::data_sections::render_engine`). Everything the author needs
 //! beyond that is a file `files.author_contract` maps. Nothing here names a query.
 //!
 //! A general-line session continues one provider session across its submissions. Its first call (and any call that
-//! starts a fresh provider session) gets the full prompt: the key paths ([`general_key_paths`]: the workspace, the
-//! session and the run's records given once, every file relative to them) and scope, the general sections
+//! starts a fresh provider session) gets the full prompt: the session line, the general sections
 //! (`prompts::engine_general_sections`: goal, the request's emphasis when it sets one, how to work, what is fixed,
-//! storage with its policy, fallback, design and proofs, the loop, inputs, tools, submission, the processes appendix),
-//! then the data (`prompts::data_sections::render_general`): CURRENT FACTS (`prompts::engine_facts::general::
-//! general_facts`, then the line's compact Integrity constraints and Host), the handoff (on a session's first call),
+//! storage with its policy, fallback, design and proofs, the loop, inputs, tools, submission, the host rules; in the
+//! step, [`general_instructions`]), then the data (`prompts::data_sections::render_general`): CURRENT FACTS (the paths:
+//! the workspace, the session and the run's records given once, every file relative to them; then
+//! `prompts::engine_facts::general::general_facts`, the line's compact Integrity constraints and Host), the handoff (on a session's first call),
 //! LEDGER and LATEST FEEDBACK. A run with one branch is one line of versions
 //! (`engine_general_sections::Shape`): its texts say nothing of branches, merges or rebases. A call that continues the
 //! provider session after an evaluation (`iteration > 1` and no handoff: the session already holds the full prompt)
@@ -36,12 +36,12 @@
 //! A stage run (the context's `general.stage`) gets the Stage 2 section after the goal and the main
 //! direction, the stage forms of the goal, what is fixed and the loop (`engine_general_sections::Workloads`), its
 //! workloads' names for `@GOAL_WORKLOAD@` and `@KEPT_WORKLOADS@`, the goal named in the session line, every workload's
-//! files in the key paths (`files.workloads.<name>.<file>`, flattened), and the stage facts.
+//! files in CURRENT FACTS, Paths (`files.workloads.<name>.<file>`, flattened), and the stage facts.
 //!
 //! A run of `engine.workloads` (the context's `general.workloads`) gets the section One
 //! engine for every workload in Stage 2's place, the Set forms of the goal, what is fixed and the loop, its workloads'
 //! names for `@PRIMARY_WORKLOAD@`, `@COUNTED_WORKLOADS@`, `@CHECK_WORKLOADS@` and `@KEPT_MEMBERS@`, the primary
-//! workload named in the session line, every workload's files in the key paths, and the workloads' facts
+//! workload named in the session line, every workload's files in CURRENT FACTS, Paths, and the workloads' facts
 //! (`prompts::engine_facts::general::workloads`).
 //!
 //! Any call of a general-line session starts with the run operator's pending notes to its branch (`engine::operator_note`:
@@ -53,14 +53,17 @@ use super::engine_facts::general::{GeneralView, branch_handoff, changed_facts, e
 use super::engine_facts::{engine_facts, rounds_handoff};
 use super::engine_general_sections::{self as general, Shape, Workloads};
 use super::engine_sections as engine;
+use super::assembly::{self, Phase, Subject};
+use super::generalization::StepSections;
 use super::instructions::{self, Section};
 use super::policy::{evaluated_trials, latest_delta, submission_results};
 use super::sections;
+use super::texts as t;
 use crate::controller::layout::RunLayout;
 use crate::controller::ledger::LedgerState;
 use crate::controller::limits::count_guard_text;
 use crate::controller::{PromptInput, RolePolicy, StopReason, Trial, records};
-use crate::engine::protocol::hot_calls_text;
+use crate::evaluation::protocol::hot_calls_text;
 use crate::engine::sessions::{self as engine_sessions, HeldInstructions, InstructionsSent, ProviderContext};
 use crate::providers::claude_code::CONTROLLER_LOSS_RECOVERY_FILE;
 use serde_json::{Value, json};
@@ -107,96 +110,13 @@ pub fn round_objective_status(trials: &[Trial]) -> Value {
     json!({"status":if met.is_some() {"met"} else {"unmet"},"kind":ENGINE_ROUND_OBJECTIVE,"iteration":met.map(|t| t.iteration),"rule":ENGINE_ROUND_RULE})
 }
 
-/// The key paths at the top of the prompt: every `files` entry of the context and this prompt's saved copy, then the
-/// scope rules.
-fn key_paths(context: &Value, prompt_file: &Path) -> String {
-    let mut lines = vec!["# Key paths and scope".to_string(), String::new()];
-    for (name, path) in context["files"].as_object().into_iter().flatten().filter(|(_, path)| !path.is_null()) {
-        lines.push(format!("- `{name}`: {}", path.as_str().map_or_else(|| path.to_string(), str::to_string)));
-    }
-    lines.push(format!("- `this_prompt`: {} (this complete prompt, saved before the call; reread it there)", prompt_file.display()));
-    lines.push(String::new());
-    lines.push(sections::SCOPE_RULES.to_string());
-    lines.join("\n")
-}
-
-/// The key paths of a general-line prompt: the workspace, the session directory (its parent) and the run's records
-/// (`<run>/engine`) given once, then every `files` entry of the context and this prompt's saved copy as a name and a
-/// path relative to the directory it lies in (the contract directory inside the workspace too), then the scope rules.
-/// An entry outside these directories keeps its absolute path; a context without a workspace gets [`key_paths`].
-fn general_key_paths(context: &Value, prompt_file: &Path) -> String {
-    let Some(workspace) = context["files"]["workspace"].as_str().map(PathBuf::from) else {
-        return key_paths(context, prompt_file);
-    };
-    let session = workspace.parent().map(Path::to_path_buf);
-    let records = crate::prompts::engine_facts::general::engine_dir(context);
-    let contract = workspace.join(crate::prompts::engine_contract::CONTRACT_DIRECTORY);
-    // The directories, the most specific first: each entry goes with the first one it lies in.
-    let mut roots: Vec<(String, PathBuf)> = vec![(format!("in `<workspace>/{}`, the contract directory", crate::prompts::engine_contract::CONTRACT_DIRECTORY), contract), ("in `<workspace>`".into(), workspace.clone())];
-    roots.extend(session.iter().map(|s| ("in `<session>`".to_string(), s.clone())));
-    roots.extend(records.iter().map(|r| ("in `<records>`".to_string(), r.clone())));
-    let mut entries: Vec<(String, String)> = vec![];
-    for (name, path) in context["files"].as_object().into_iter().flatten().filter(|(name, path)| *name != "workspace" && !path.is_null()) {
-        flattened_files(name, path, &mut entries);
-    }
-    entries.push(("this_prompt".into(), prompt_file.display().to_string()));
-    let mut grouped: Vec<(String, Vec<String>)> = roots.iter().map(|(label, _)| (label.clone(), vec![])).collect();
-    let mut elsewhere: Vec<String> = vec![];
-    for (name, path) in entries {
-        let note = if name == "this_prompt" { " (this complete prompt, saved before the call; reread it there)" } else { "" };
-        match roots.iter().position(|(_, root)| Path::new(&path).starts_with(root)) {
-            Some(at) => {
-                let relative = Path::new(&path).strip_prefix(&roots[at].1).map(|p| p.display().to_string()).unwrap_or_default();
-                grouped[at].1.push(format!("`{name}` {relative}{note}"));
-            }
-            None => elsewhere.push(format!("`{name}` {path}{note}")),
-        }
-    }
-    let mut lines = vec![
-        "# Key paths and scope".to_string(),
-        String::new(),
-        "`files.<name>` in this prompt names one of the paths below; `<workspace>`, `<session>` and `<records>` name these directories.".to_string(),
-        String::new(),
-        format!("- `<workspace>` (`files.workspace`, your workspace): {}", workspace.display()),
-    ];
-    if session.is_some() {
-        lines.push("- `<session>`: the parent of `<workspace>`, this session's directory".to_string());
-    }
-    if let Some(records) = &records {
-        lines.push(format!("- `<records>`: {} (the run's records)", records.display()));
-    }
-    for (label, names) in grouped.iter().filter(|(_, names)| !names.is_empty()) {
-        lines.push(format!("- {label}: {}", names.join(", ")));
-    }
-    if !elsewhere.is_empty() {
-        lines.push(format!("- elsewhere: {}", elsewhere.join(", ")));
-    }
-    lines.push(String::new());
-    lines.push(sections::SCOPE_RULES.to_string());
-    lines.join("\n")
-}
-
-/// The `files` entry `name` as `(name, path)` pairs: a path as it is, an object (a stage run's `files.workloads`, by
-/// workload and file) as one pair per path inside it, named by its dotted key path (`workloads.sec.templates`).
-fn flattened_files(name: &str, value: &Value, entries: &mut Vec<(String, String)>) {
-    match value {
-        Value::Null => {}
-        Value::Object(fields) => {
-            for (key, inner) in fields {
-                flattened_files(&format!("{name}.{key}"), inner, entries);
-            }
-        }
-        other => entries.push((name.to_string(), other.as_str().map_or_else(|| other.to_string(), str::to_string))),
-    }
-}
-
 /// `text` with the engine placeholders and the shared advice filled in from the context.
 fn filled(text: &str, context: &Value) -> String {
     let kinds: Vec<String> = context["engine"]["training"]["variants"]["kinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(|k| format!("`{k}`"))).collect();
-    text.replace("@PROOF_ADVICE@", sections::PROOF_ADVICE)
-        .replace("@REUSE_ADVICE@", &sections::REUSE_ADVICE.replace("@COMMON_DIR@", "`src/agent/common/`"))
-        .replace("@PARALLEL_ADVICE@", sections::PARALLEL_ADVICE)
-        .replace("@CHECK_ECONOMY@", sections::CHECK_ECONOMY)
+    text.replace("@PROOF_ADVICE@", engine::PROOF_ADVICE)
+        .replace("@REUSE_ADVICE@", engine::REUSE_ADVICE)
+        .replace("@PARALLEL_ADVICE@", engine::PARALLEL_ADVICE)
+        .replace("@CHECK_ECONOMY@", engine::CHECK_ECONOMY)
         .replace("@TIMING_BINDING@", context["engine"]["training"]["timing_binding"].as_str().unwrap_or("-"))
         .replace("@VARIANT_KINDS@", &if kinds.is_empty() { "none".to_string() } else { kinds.join(", ") })
         .replace("@ROUND@", &context["round"]["number"].to_string())
@@ -223,7 +143,6 @@ pub fn engine_author_prompt(input: &PromptInput) -> String {
     let rounds_so_far = context["engine"]["rounds"].as_array().map_or(0, Vec::len);
     let guard = context["engine"]["limits"]["max_iterations"].as_u64().map_or_else(|| "unset".to_string(), |n| count_guard_text(n as u32));
     let parts = [
-        key_paths(context, input.prompt_file),
         format!(
             "GenDB owns evaluation and is requesting the one submission of round {} ({rounds_so_far} earlier rounds; the user's round guard: {guard}).",
             context["round"]["number"]
@@ -239,8 +158,8 @@ pub fn engine_author_prompt(input: &PromptInput) -> String {
         engine::ENGINE_HOW_TO_WORK.to_string(),
         engine::ENGINE_INPUTS.to_string(),
         engine::ENGINE_TOOLS.to_string(),
-        sections::submission(crate::engine::submission::MANIFEST_FILE),
-        sections::PROCESSES_APPENDIX.to_string(),
+        engine::engine_submission(crate::engine::submission::MANIFEST_FILE),
+        t::REF_HOST.to_string(),
         data,
     ];
     filled(&parts.join("\n\n"), context)
@@ -252,13 +171,20 @@ const GENERAL_OBJECTIVE: &str = "general_engine_session";
 /// The prompt of every call of a general-line session (module documentation): the full prompt, or, on a call that
 /// continues its provider session after an evaluation, the evaluation and the facts that changed.
 pub fn general_author_prompt(input: &PromptInput) -> String {
+    general_author_prompt_with(input, &StepSections::default())
+}
+
+/// [`general_author_prompt`] with the sections of the step of robust code synthesis (`prompts::generalization`): its
+/// Goal in place of the line's, its Evaluation, Cases and Report after The loop (whose evaluation then names the step's
+/// timing and decision), and the case tools in Tools.
+pub fn general_author_prompt_with(input: &PromptInput, step: &StepSections) -> String {
     let trials = evaluated_trials(input.feedback);
     let (prompt, sent) = if let Some(resumed) = resumed_after_stop(input) {
-        general_resumed_prompt(input, &trials, &resumed)
+        general_resumed_prompt(input, &trials, &resumed, step)
     } else if input.iteration > 1 && input.handoff.is_null() && !trials.is_empty() {
-        general_continuation_prompt(input, &trials)
+        general_continuation_prompt(input, &trials, step)
     } else {
-        general_full_prompt(input, &trials)
+        general_full_prompt(input, &trials, step)
     };
     let prompt = match session_call(input.prompt_file) {
         Some((session, call)) => crate::engine::operator_note::with_pending_notes(prompt, &session, call),
@@ -301,37 +227,41 @@ fn general_data(input: &PromptInput, trials: &[Trial], context: &Value, facts: &
     )
 }
 
-/// The instruction sections of the general prompt for `context`, filled, in prompt order: everything between the key
-/// paths and the data (`prompts::instructions`). A full prompt sends them all; a continued call sends those that
-/// changed since its provider session's first prompt.
-fn general_instructions(context: &Value) -> String {
+/// The instruction sections of the general prompt for `context`, filled, in prompt order: everything before the data
+/// (`prompts::instructions`). A full prompt sends them all; a continued call sends those that changed since its
+/// provider session's first prompt. The sections of the engine's kind (`prompts::assembly`: Your job, Goal, in the step
+/// Method, How GenDB decides, Limits, Where to read); after the Goal the request's additions in their own words (a
+/// continued run, the emphasis, and a run of several workloads with its forms of What is fixed and The loop).
+fn general_instructions(context: &Value, step: &StepSections) -> String {
     let (shape, workloads) = (Shape::of_context(context), Workloads::of_context(context));
-    let mut parts = vec![
-        general::goal(shape, workloads),
-        general::GENERAL_HOW_TO_WORK.to_string(),
-        general::fixed(workloads),
-        general::storage_section(),
-        general::GENERAL_FALLBACK.to_string(),
-        general::design_and_proofs(shape),
-        general::the_loop(shape, workloads),
-        general::inputs(shape),
-        general::GENERAL_TOOLS.to_string(),
-        general::general_submission(crate::engine::submission::MANIFEST_FILE, shape),
-        general::GENERAL_PROCESSES_APPENDIX.to_string(),
-    ];
-    // The Stage 2 section of a stage run (in a run of several workloads, One engine for every workload) follows the goal,
-    // and the request's emphasis (`engine.emphasis`) comes between them; without them their sections are absent.
-    if let Some(section) = general::workloads_section(context).or_else(|| general::stage_section(context).map(str::to_string)) {
-        parts.insert(1, section);
+    let mut additions: Vec<String> = general::continued_section(context).map(str::to_string).into_iter().collect();
+    additions.extend(general::emphasis_section(context).map(str::to_string));
+    additions.extend(general::workloads_section(context).or_else(|| general::stage_section(context).map(str::to_string)));
+    if workloads != Workloads::One {
+        let the_loop = if step.phase == Phase::Step { general::the_step_loop(shape, workloads) } else { general::the_loop(shape, workloads) };
+        additions.extend([general::fixed(workloads), the_loop]);
     }
-    if let Some(emphasis) = general::emphasis_section(context) {
-        parts.insert(1, emphasis.to_string());
-    }
-    // A continued run (`engine.seed_version`) says so right after the goal; without a seed the section is absent.
-    if let Some(continued) = general::continued_section(context) {
-        parts.insert(1, continued.to_string());
-    }
-    general_filled(&parts.join("\n\n"), context)
+    let kind = assembly::Kind { phase: step.phase, session_line: session_line(context), ..assembly::Kind::of(context, Subject::Engine) };
+    let mut sections: Vec<String> = assembly::render(&kind).prompt.into_iter().map(|(_, text)| text).collect();
+    let after_goal = sections.iter().position(|text| text.starts_with("# Goal")).map_or(sections.len(), |at| at + 1);
+    sections.splice(after_goal..after_goal, additions);
+    general_filled(&sections.join("\n\n"), context)
+}
+
+/// The line that names this session, its scale and its seed (the full prompt's first line; in the step, Your job's).
+fn session_line(context: &Value) -> String {
+    let session = &context["general"]["session"];
+    let session_line = match Shape::of_context(context) {
+        Shape::OneLine => format!("This is session {}", session["number"]),
+        Shape::Branches => format!("This is session {} of branch {}", session["number"], session["branch"].as_str().unwrap_or("-")),
+    };
+    // A stage run names the goal workload, whose scale the session works at; a run of several workloads its primary.
+    let goal = match (general::workloads_of(context), general::stage_of(context)) {
+        (Some(workloads), _) => format!(" of the primary workload `{}`", primary_workload(workloads)),
+        (None, Some(stage)) => format!(" of the goal workload `{}`", stage["goal"].as_str().unwrap_or("-")),
+        (None, None) => String::new(),
+    };
+    format!("{session_line} at scale {}{goal}, seeded from {}.", context["general"]["scale"]["name"].as_str().unwrap_or("-"), session["seed"].as_str().unwrap_or("-"))
 }
 
 /// The session directory and the call of a prompt saved at `<session>/calls/NNNN/prompt.txt` (`RunLayout::prompt`);
@@ -353,32 +283,15 @@ fn record_sent_instructions(input: &PromptInput, sent: InstructionsSent, prompt:
 }
 
 /// The full prompt of a general-line call (module documentation), and its instruction sections (all sent).
-fn general_full_prompt(input: &PromptInput, trials: &[Trial]) -> (String, SentInstructions) {
+fn general_full_prompt(input: &PromptInput, trials: &[Trial], step: &StepSections) -> (String, SentInstructions) {
     let context = input.context;
-    let shape = Shape::of_context(context);
     // A fresh provider session inside a session (`handoff` set) also sees the session's latest evaluation.
     let latest = trials.last().filter(|_| !input.handoff.is_null());
     let accepted = latest.filter(|t| t.evaluation["accepted"] == true).and_then(|t| t.evaluation["node"].as_str());
     let view = GeneralView::read(context, accepted);
     let handoff = if input.handoff.is_null() { branch_handoff(context, &view) } else { vec![] };
     let data = general_data(input, trials, context, &general_facts(context, &view, latest, input.ledger), &handoff);
-    let session = &context["general"]["session"];
-    let session_line = match shape {
-        Shape::OneLine => format!("This is session {}", session["number"]),
-        Shape::Branches => format!("This is session {} of branch {}", session["number"], session["branch"].as_str().unwrap_or("-")),
-    };
-    // A stage run names the goal workload, whose scale the session works at; a run of several workloads its primary.
-    let goal = match (general::workloads_of(context), general::stage_of(context)) {
-        (Some(workloads), _) => format!(" of the primary workload `{}`", primary_workload(workloads)),
-        (None, Some(stage)) => format!(" of the goal workload `{}`", stage["goal"].as_str().unwrap_or("-")),
-        (None, None) => String::new(),
-    };
-    let parts = [
-        general_key_paths(context, input.prompt_file),
-        format!("{session_line} at scale {}{goal}, seeded from {}.", context["general"]["scale"]["name"].as_str().unwrap_or("-"), session["seed"].as_str().unwrap_or("-")),
-        general_instructions(context),
-        data,
-    ];
+    let parts = [general_instructions(context, step), data];
     let prompt = general_filled(&parts.join("\n\n"), context);
     let sections = instructions::instruction_sections(&prompt);
     (prompt, Some((InstructionsSent::Full, sections)))
@@ -404,7 +317,7 @@ fn changed_instructions(input: &PromptInput, current: &[Section], first_prompt: 
 
 /// The prompt of a call that continues its provider session after an evaluation (module documentation), and the
 /// instruction sections it sends when they changed.
-fn general_continuation_prompt(input: &PromptInput, trials: &[Trial]) -> (String, SentInstructions) {
+fn general_continuation_prompt(input: &PromptInput, trials: &[Trial], step: &StepSections) -> (String, SentInstructions) {
     let context = input.context;
     let last = trials.last();
     let accepted = last.filter(|t| t.evaluation["accepted"] == true).and_then(|t| t.evaluation["node"].as_str());
@@ -415,7 +328,7 @@ fn general_continuation_prompt(input: &PromptInput, trials: &[Trial]) -> (String
         || "the first call's `prompt.txt` under this session's `calls/`".to_string(),
         |(call, calls)| format!("`{}`", calls.join(format!("{call:04}")).join(crate::controller::layout::PROMPT_FILE).display()),
     );
-    let current = instructions::level_one_sections(&general_instructions(context));
+    let current = instructions::level_one_sections(&general_instructions(context, step));
     let changed = changed_instructions(input, &current, &first_prompt);
     let evaluation = last.map(|t| evaluation_section(context, &view, t)).unwrap_or_default();
     // Only the facts that change: the shared sections (storage policy, constraints, host) are in the first prompt.
@@ -468,11 +381,11 @@ fn resumed_after_stop(input: &PromptInput) -> Option<ResumedAfterStop> {
 /// The prompt of a call that resumes its provider session after a stopped call (module documentation): CHANGED
 /// INSTRUCTIONS when the sections changed, the opening, then the facts now, the ledger and the latest call (the stopped
 /// one); and the instruction sections it sends when they changed. The provider session already holds the rest.
-fn general_resumed_prompt(input: &PromptInput, trials: &[Trial], resumed: &ResumedAfterStop) -> (String, SentInstructions) {
+fn general_resumed_prompt(input: &PromptInput, trials: &[Trial], resumed: &ResumedAfterStop, step: &StepSections) -> (String, SentInstructions) {
     let context = input.context;
     let view = GeneralView::read(context, None);
     let first_prompt = format!("`{}`", resumed.first_prompt.display());
-    let current = instructions::level_one_sections(&general_instructions(context));
+    let current = instructions::level_one_sections(&general_instructions(context, step));
     let changed = changed_instructions(input, &current, &first_prompt);
     let opening = general::resumed_after_stop_opening(resumed.stopped_call, &first_prompt, changed.is_some());
     // As in a continued call: the shared sections (storage policy, constraints, host) are in the first prompt.
@@ -635,16 +548,15 @@ pub(crate) mod tests {
         Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// Golden: the schema-engine round prompt renders byte for byte as before the general line's prompt was added
-    /// (the digest of this repository's prompt wording, with the schema-neutral co-clustering example of the storage
-    /// policy and the appendix's rule to wait for a local job with the `wait` tool).
+    /// Golden: the schema-engine round prompt renders byte for byte as recorded (the digest of this repository's prompt
+    /// wording); a change of the prompt's text changes the digest.
     #[test]
     fn the_schema_engine_prompt_renders_as_before() {
         let prompt = schema_line_fixture_prompt();
         assert_eq!(sha256_hex(&prompt), SCHEMA_PROMPT_GOLDEN, "the schema-engine prompt changed:\n{prompt}");
     }
 
-    const SCHEMA_PROMPT_GOLDEN: &str = "bc60c3ccf4b11919347deaea160ecb53a2853c9a38a0c0416ee11f700a393e45";
+    const SCHEMA_PROMPT_GOLDEN: &str = "0845bcfad6cc3394d39a1b52af468858b2eb2c943d15a0dd9a88ce0025badc99";
 
     /// The four general-line renders of the scripted run, built in its order: b1's first call after version 0; after
     /// its first accepted submission, the call that continues the provider session, and the same call when the
@@ -700,10 +612,8 @@ pub(crate) mod tests {
         digests
     }
 
-    /// Golden: without a stage, every general-line render is byte for byte as before the
-    /// stage texts were added (digests recorded with the unchanged prompt, facts and contract code, over this
-    /// repository's prompt wording), except that the loop's timing step, the final evaluation's sentence and the
-    /// evaluation-time estimate state the development cell: 1 warm call and the run's timed hot calls (3 here).
+    /// Golden: without a stage, every general-line render is byte for byte as recorded (digests over this repository's
+    /// prompt, facts and contract code); no stage text is in these renders.
     #[test]
     fn the_general_renders_without_a_stage_are_unchanged() {
         let root = crate::controller::test_support::scratch_root("general-unchanged");
@@ -724,16 +634,16 @@ pub(crate) mod tests {
     }
 
     const GENERAL_RENDER_GOLDEN: [(&str, &str); 10] = [
-        ("first-call-b1-session-1", "eea806e1a8a48b523f93137f6ed108faa1ff5c622aef671c35c00bfe64184501"),
-        ("continued-call-b1-session-1-after-submission-1", "93ae78c7e87fb6aae268a65dcb85c1e341d64f6578f72ea4f4a9b134a9323320"),
-        ("fresh-provider-session-b1-session-1-call-2", "3fa6ad1fd61b7cf1f1719beec29f9c3daca7901fb051587568bd37c9a6623863"),
-        ("first-call-b1-session-2-fresh", "a52434c227d19e628c7a288fc7d540216a283b8370978042bdcf0377b33e765d"),
-        ("one-line-plain-first-call", "419b6c921973f3047a58071175eae6c38d0e69e13d3015b23d5f22beb8b3d57d"),
-        ("one-line-plain-continued-call", "54f68b70d45001aa85f692b84d0afd8331e2de580ee6ec5794fe71e8958d4ffc"),
-        ("one-line-plain-fresh-session-2", "b52ba5f04ec8b379e4bcf82810b7de33c221eb497d2110127c23eb7407255d62"),
-        ("one-line-co_optimization-first-call", "d81887b7fe420819d19f175effd32462818603e6fd75bbea1c06f231e521ad5f"),
-        ("one-line-co_optimization-continued-call", "54f68b70d45001aa85f692b84d0afd8331e2de580ee6ec5794fe71e8958d4ffc"),
-        ("one-line-co_optimization-fresh-session-2", "a205d47c1602ba3221d695e238210b1032a6f0ae160b3f1d58b78cc4d36f0767"),
+        ("first-call-b1-session-1", "a9d5e5c942b23fa5838d203c8701f83036f233250a80760ede00b77f3989f937"),
+        ("continued-call-b1-session-1-after-submission-1", "f66209ed30f809ca7b8153cad786544fd31117df518f993838ecdfeb1c010227"),
+        ("fresh-provider-session-b1-session-1-call-2", "a4b0bd919078541459c4582e34b0192e440479021e1b3b2311daf8d53f424c76"),
+        ("first-call-b1-session-2-fresh", "81ce3fb0d6788eb397a9c8920fa1b654a1b60189197d2b7416a01ea3691efd5d"),
+        ("one-line-plain-first-call", "bac2be2d5244f8f81ef47e5c7a70548454fdf17ecb2d4ef174cea050dce43dde"),
+        ("one-line-plain-continued-call", "74803f3094e3ce20653495c93a86e424c51d4399fd35c5c5c8652a81bfdbfbe6"),
+        ("one-line-plain-fresh-session-2", "aa5cf360803ddee84fffc53efe9743994ae828901668ed82417c4e39885ad665"),
+        ("one-line-co_optimization-first-call", "8e4746f764e8a1fcf7372cef8e708492950ad5a1def3670b55ae55392898a081"),
+        ("one-line-co_optimization-continued-call", "74803f3094e3ce20653495c93a86e424c51d4399fd35c5c5c8652a81bfdbfbe6"),
+        ("one-line-co_optimization-fresh-session-2", "622dc69b4937a2197611aa6793b4d26f8524d9e94a7db18066902d0a4e363f92"),
     ];
 
     fn unfilled_placeholder(prompt: &str) -> Option<&str> {
@@ -749,28 +659,20 @@ pub(crate) mod tests {
         let root = crate::controller::test_support::scratch_root("general-prompts");
         let prompts = general_fixture_prompts(&root);
         let first = &prompts[0].1;
-        let order = ["# Key paths and scope", "`<workspace>` (`files.workspace`, your workspace): ", "- in `<workspace>/contract/engine`, the contract directory: `author_contract` index.json",
-            "- in `<session>`: `full_context` context.json, `this_prompt` calls/0001/prompt.txt", "- in `<records>`: `findings` FINDINGS.md", "This is session 1 of branch b1 at scale sf1, seeded from v000.",
-            "# Goal", "# How to work", "**Freedom.**", "**Sub-agents.**", "# What is fixed", "## The rules of this line", "# Storage", "## Storage policy: physical_only",
-            "# Fallback: the verified interpreter", "# Design and proofs", "**Proofs.**", "**Reuse.**", "**Design space map:**", "# The loop", "# Inputs and conduct", "# Tools",
-            "**Check economy.**", "# Submission", "# Appendix: processes on a shared host", "# CURRENT FACTS AND PATHS", "## Scale", "## Score at sf1", "## Per template at sf1",
-            "## Profile of v000", "## Branches and the version tree", "## Storage at sf1", "## Budget and session", "## Integrity constraints", "## Host",
-            "# HANDOFF: YOUR BRANCH SO FAR", "## Notebook carried into this session", "# LEDGER", "# LATEST FEEDBACK"];
+        let order = ["# Your job", "This is session 1 of branch b1 at scale sf1, seeded from v000.", "# Goal", "# CURRENT FACTS", "## Scale", "## Score at sf1", "## Per template at sf1", "## Profile of v000", "## Branches and the version tree", "## Storage at sf1", "## Budget and session", "## Integrity constraints", "## Host", "# HANDOFF: YOUR BRANCH SO FAR", "## Notebook carried into this session", "# LEDGER", "# LATEST FEEDBACK"];
         let mut at = 0;
         for heading in order {
             let found = first[at..].find(heading).unwrap_or_else(|| panic!("{heading} missing or out of order"));
             at += found + heading.len();
         }
         assert_eq!(unfilled_placeholder(first), None);
-        assert!(first.contains("within the call limit (60 s)") && first.contains("at 60 s of wall time and at 144 GiB of anonymous memory") && first.contains("Up to 3 branches"), "limits and branches filled");
-        assert!(first.contains("(kinds: `wrapped_tables`, `commuted_comparisons`)") && first.contains("`direction` (required on your branch's first submission)"));
         assert!(first.contains("- 1 worker: Umbra 340 (the target), DuckDB 452; v000 (main line) 93000, 2/3 finished, ratio 273.529."), "v000 totals at 1 worker");
         assert!(first.contains("Your branch has not stated a direction") && first.contains("This is the branch's first session."));
         assert!(first.contains("Spent so far: $0.00 ($0.00 of it by this session's earlier calls); left: $1000.00.") && first.contains("- Submissions this session: 0 (no limit)."), "{first}");
         // Each path once: the facts name files by their key path or relative to the key paths' directories.
         assert_eq!(first.matches("/engine/TREE.md").count(), 0, "TREE.md is `files.tree`: {first}");
         assert!(first.contains("`NOTES.md` (`files.notes`) as this session started, from `<records>/versions/v000/NOTES.md`:"), "{first}");
-        assert!(first.contains("A session ends only at an evaluation, and only when you asked for it") && first.contains("`c2/verus-engine.json` for a manifest in a subfolder") && !first.contains("verus-query.json"));
+        assert!(!first.contains("verus-query.json"), "the engine's prompt names its own manifest only");
         for internal in ["root decision", "design 3", "mandate decision"] {
             assert!(!first.contains(internal), "no internal reference: {internal}");
         }
@@ -796,7 +698,7 @@ pub(crate) mod tests {
         }
         assert_eq!(unfilled_placeholder(continued), None);
         let restarted = &prompts[2].1;
-        assert!(restarted.contains("# Goal") && restarted.contains("## Submission 1: accepted as v001") && restarted.contains("# HANDOFF FROM EARLIER ATTEMPTS"), "{restarted}");
+        assert!(restarted.contains("# Goal") && restarted.contains("## Submission 1: accepted as v001") && restarted.contains("# HANDOFF FROM EARLIER CALLS"), "{restarted}");
         assert!(!restarted.contains("# HANDOFF: YOUR BRANCH SO FAR") && restarted.contains("This provider session so far: 1 call;"), "{restarted}");
         let fresh = &prompts[3].1;
         assert!(fresh.contains("# Goal") && fresh.contains("This is session 2 of branch b1 at scale sf1, seeded from v001.") && fresh.contains("Your workspace starts from v001:"), "{fresh}");
@@ -808,7 +710,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// Writes the four general-line renders, the schema line's golden render and the scripted run's output home
+    /// Writes the four general-line renders, the schema line's golden render, the six one-line session renders (as their
+    /// golden digests read them) and the scripted run's output home
     /// (`TREE.md`, `FINDINGS.md`, `PROFILE.md`, per-scale tables, version and attempt folders) under
     /// `GENDB_GENERAL_RENDER_DIR` for review (render-only, no provider).
     #[test]
@@ -822,6 +725,13 @@ pub(crate) mod tests {
             println!("{name}: {} lines, {} bytes", prompt.lines().count(), prompt.len());
         }
         std::fs::write(out.join("schema-line-golden-prompt.md"), schema_line_fixture_prompt()).unwrap();
+        // The one-line session renders of the golden digests, with the scratch root written as `<root>` (as digested).
+        for emphasis in [None, Some("co_optimization")] {
+            let line = out.join(format!("one-line-{}", emphasis.unwrap_or("plain")));
+            for (name, prompt) in one_line_session_prompts(&line, emphasis) {
+                std::fs::write(out.join(format!("{name}.md")), rooted(&prompt, &line)).unwrap();
+            }
+        }
         // The scripted run's output home (TREE.md, FINDINGS.md, PROFILE.md, per-scale tables, version folders).
         let written = crate::output::engine::general::write_general_engine(&out.join("output-home"), &root.join("scripted/run/engine")).unwrap();
         println!("output home: {written}");
@@ -854,11 +764,7 @@ pub(crate) mod tests {
         let ledger = fixture::ledger_view(&run.session_one);
         let first = general_author_prompt(&PromptInput { context: &context, feedback: &[], iteration: 1, submission: 1, limits: &limits(), ledger: &ledger,
             prompt_file: &run.session_one.join("calls/0001/prompt.txt"), handoff: &Value::Null });
-        let order = ["# Key paths and scope", "This is session 1 at scale sf1, seeded from v000.", "# Goal", "**Build the fastest verified engine, as soon as possible:**", "# How to work",
-            "**Global view.**", "**Freedom.**", "**Sub-agents.**", "# What is fixed", "# Storage", "# Fallback: the verified interpreter", "# Design and proofs", "# The loop",
-            "**One line of versions.** Each version builds on the best version", "# Inputs and conduct", "# Tools", "# Submission", "# CURRENT FACTS AND PATHS", "## Scale",
-            "Head v000 (the best version so far)", "## Score at sf1", "v000 (head) 93000", "## Versions", "1 version and 0 attempts so far", "## Storage at sf1", "- Head v000 serves",
-            "## Budget and session", "for every call of the run", "# HANDOFF: YOUR WORK SO FAR", "- This is the first session.", "## Notebook carried into this session", "# LEDGER"];
+        let order = ["# Your job", "This is session 1 at scale sf1, seeded from v000.", "# Goal", "# CURRENT FACTS", "## Scale", "## Score at sf1", "## Versions", "## Storage at sf1", "## Budget and session", "# HANDOFF: YOUR WORK SO FAR", "## Notebook carried into this session", "# LEDGER"];
         let mut at = 0;
         for heading in order {
             let found = first[at..].find(heading).unwrap_or_else(|| panic!("{heading} missing or out of order:\n{first}"));
@@ -902,11 +808,11 @@ pub(crate) mod tests {
     /// An older first prompt of the same session: the goal without its first sentence, no How to work section, and a
     /// section the current instructions no longer have.
     fn older_prompt(prompt: &str) -> String {
-        let how_to_work = instructions::level_one_sections(prompt).into_iter().find(|s| s.heading == "How to work").unwrap();
+        let limits = instructions::level_one_sections(prompt).into_iter().find(|s| s.heading == "Limits").unwrap();
         prompt
-            .replace("**Build the fastest verified engine, as soon as possible:** ", "")
-            .replace(&format!("{}\n\n", how_to_work.text), "")
-            .replace("# CURRENT FACTS AND PATHS", "# Retired rule\n\nA rule of an older build.\n\n# CURRENT FACTS AND PATHS")
+            .replace("**Build the fastest verified engine, as soon as possible.** ", "")
+            .replace(&format!("{}\n\n", limits.text), "")
+            .replace("\n# CURRENT FACTS\n", "\n# Retired rule\n\nA rule of an older build.\n\n# CURRENT FACTS\n")
     }
 
     /// CHANGED INSTRUCTIONS (task 4): a continued call whose provider session holds the current instructions gets none;
@@ -940,9 +846,9 @@ pub(crate) mod tests {
         assert!(changed.starts_with("# CHANGED INSTRUCTIONS\n\nGenDB changed the instructions of this run after this provider session's first prompt (`"), "{changed}");
         assert!(changed.contains("The 2 sections below are new or replace the sections of the same name there, in full.") && changed.contains("These sections of the first prompt are removed, and whatever of them still holds is in the sections below: `# Retired rule`."), "{changed}");
         let sections: Vec<String> = instructions::level_one_sections(&changed).into_iter().map(|s| s.heading).collect();
-        assert_eq!(sections[..4], ["CHANGED INSTRUCTIONS", "Goal", "How to work", "EVALUATION OF YOUR SUBMISSION"], "the changed sections in prompt order, then the evaluation");
+        assert_eq!(sections[..4], ["CHANGED INSTRUCTIONS", "Goal", "Limits", "EVALUATION OF YOUR SUBMISSION"], "the changed sections in prompt order, then the evaluation");
         let current = instructions::instruction_sections(&first);
-        for heading in ["Goal", "How to work"] {
+        for heading in ["Goal", "Limits"] {
             let section = current.iter().find(|s| s.heading == heading).unwrap();
             assert!(changed.contains(&format!("{}\n\n", section.text)), "{heading} in full");
         }
@@ -984,7 +890,7 @@ pub(crate) mod tests {
         let ledger = fixture::ledger_view(session);
         let first = general_author_prompt(&PromptInput { context: &context, feedback: &[], iteration: 1, submission: 1, limits: &limits(), ledger: &ledger,
             prompt_file: &session.join("calls/0001/prompt.txt"), handoff: &Value::Null });
-        assert!(first.starts_with("# NOTE FROM THE RUN'S OPERATOR\n\n> The host was busy during your last timing.\n\n# Key paths and scope\n"), "{first}");
+        assert!(first.starts_with("# NOTE FROM THE RUN'S OPERATOR\n\n> The host was busy during your last timing.\n\n# Your job\n"), "{first}");
         assert_eq!(instructions::instruction_sections(&first), instructions::instruction_sections(&first.replacen("# NOTE FROM THE RUN'S OPERATOR\n\n> The host was busy during your last timing.\n\n", "", 1)));
         sent(session, 1, &first);
         fixture::first_submission(&run);
@@ -1042,19 +948,17 @@ pub(crate) mod tests {
         let first_prompt = session.join("calls/0001/prompt.txt");
         assert!(resumed.starts_with(&format!("{}\n\nYour previous call (call 1) was stopped before it ended, by the run's operator or a stop of GenDB's controller; it submitted nothing. This call resumes the same provider session: your context is kept, and the goal, the rules and the paths of this provider session's first prompt hold unchanged (`{}`).",
             general::RESUMED_AFTER_STOP_HEADING, first_prompt.display())), "{resumed}");
-        let order = ["# YOUR PREVIOUS CALL WAS STOPPED", "# CURRENT FACTS AND PATHS", "## Scale", "Evaluation time at sf1: no evaluation has been timed here yet.", "## Score at sf1", "## Versions",
-            "## Storage at sf1", "## Budget and session", "- This provider session so far: 1 call; context 0 tokens at the last turn, 0 at the peak; 0 automatic compactions.", "# LEDGER",
-            "# LATEST FEEDBACK", "## Latest call: call 1, ended without a submission: controller_loss_recovery: provider_error"];
+        let order = ["# YOUR PREVIOUS CALL WAS STOPPED", "# CURRENT FACTS", "## Scale", "## Score at sf1", "## Versions", "## Storage at sf1", "## Budget and session", "# LEDGER", "# LATEST FEEDBACK", "## The call before this one: ended without a submission: controller_loss_recovery: provider_error"];
         let mut at = 0;
         for heading in order {
             let found = resumed[at..].find(heading).unwrap_or_else(|| panic!("{heading} missing or out of order:\n{resumed}"));
             at += found + heading.len();
         }
-        for absent in ["# Key paths and scope", "# Goal", "# How to work", "# HANDOFF", "## Per template", "## Profile of", "## Integrity constraints", "## Host", "CHANGED INSTRUCTIONS", "# EVALUATION OF YOUR SUBMISSION"] {
+        for absent in ["# Your job", "# Goal", "# Limits", "# HANDOFF", "## Per template", "## Profile of", "## Integrity constraints", "## Host", "CHANGED INSTRUCTIONS", "# EVALUATION OF YOUR SUBMISSION"] {
             assert!(!resumed.contains(absent), "the provider session holds {absent}:\n{resumed}");
         }
         assert_eq!(unfilled_placeholder(&resumed), None);
-        assert!(resumed.split_whitespace().count() * 5 < first.split_whitespace().count(), "short: {} words against the first prompt's {}", resumed.split_whitespace().count(), first.split_whitespace().count());
+        assert!(resumed.split_whitespace().count() * 3 < first.split_whitespace().count(), "short: {} words against the first prompt's {}", resumed.split_whitespace().count(), first.split_whitespace().count());
         let records: Vec<InstructionRecord> = crate::engine::tree::read_lines(&session.join(INSTRUCTIONS_FILE)).unwrap().into_iter().map(|l| serde_json::from_value(l).unwrap()).collect();
         assert!(records.iter().all(|r| r.call == 1), "nothing new is sent, nothing recorded for call 2");
         // After a compaction of the provider session's context, the full prompt as before.
@@ -1062,11 +966,11 @@ pub(crate) mod tests {
         let mut text = std::fs::read_to_string(&transcript).unwrap();
         text.push_str("{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"compact_metadata\":{\"trigger\":\"auto\",\"pre_tokens\":970453,\"post_tokens\":12517}}\n");
         std::fs::write(&transcript, text).unwrap();
-        assert!(resumed_prompt(&run).starts_with("# Key paths and scope"), "compacted: the full prompt");
+        assert!(resumed_prompt(&run).starts_with("# Your job"), "compacted: the full prompt");
         // A retry without the recovery record (not a stop): the full prompt as before.
         let (run, _) = stopped_session(&root.join("not-stopped"), None);
         std::fs::remove_file(run.session_one.join("calls/0001").join(CONTROLLER_LOSS_RECOVERY_FILE)).unwrap();
-        assert!(resumed_prompt(&run).starts_with("# Key paths and scope"), "no stop: the full prompt");
+        assert!(resumed_prompt(&run).starts_with("# Your job"), "no stop: the full prompt");
         // The operator's note leads the message.
         let (run, _) = stopped_session(&root.join("note"), Some("The run's operator stopped your last call to give you facts you did not have."));
         let with_note = resumed_prompt(&run);
@@ -1129,7 +1033,7 @@ pub(crate) mod tests {
             prompt_file: &session.join("calls/0002/prompt.txt"), handoff: &Value::Null });
         std::fs::write(out.join("continued-call-with-changed-instructions.md"), &continued).unwrap();
         let held = instructions::instruction_sections(&old);
-        let current = instructions::level_one_sections(&general_instructions(&context));
+        let current = instructions::level_one_sections(&general_instructions(&context, &StepSections::default()));
         let changes = instructions::changes(&held.iter().map(Section::digest).collect::<Vec<_>>(), &current);
         println!("old first prompt: {} instruction sections; current: {}; changed or new: {:?}; removed: {:?}", held.len(), current.len(),
             changes.changed.iter().map(|s| s.heading.as_str()).collect::<Vec<_>>(), changes.removed);
@@ -1158,17 +1062,17 @@ pub(crate) mod tests {
     fn the_main_direction_appears_only_with_the_emphasis() {
         const HEADING: &str = "Main direction: data and query co-optimization";
         for branches in [1, 3] {
-            let plain = instructions::level_one_sections(&general_instructions(&instructions_context(branches, None)));
-            let with = instructions::level_one_sections(&general_instructions(&instructions_context(branches, Some("co_optimization"))));
-            let unknown = instructions::level_one_sections(&general_instructions(&instructions_context(branches, Some("something_else"))));
+            let plain = instructions::level_one_sections(&general_instructions(&instructions_context(branches, None), &StepSections::default()));
+            let with = instructions::level_one_sections(&general_instructions(&instructions_context(branches, Some("co_optimization")), &StepSections::default()));
+            let unknown = instructions::level_one_sections(&general_instructions(&instructions_context(branches, Some("something_else")), &StepSections::default()));
             assert!(plain.iter().chain(&unknown).all(|s| s.heading != HEADING), "no main direction without the emphasis ({branches} branch slots)");
             assert_eq!(unknown, plain, "an unknown emphasis adds nothing");
             let headings: Vec<&str> = with.iter().map(|s| s.heading.as_str()).collect();
-            assert_eq!(headings[..3], ["Goal", HEADING, "How to work"], "{branches} branch slots");
+            assert_eq!(headings[..3], ["Your job", "Goal", HEADING], "{branches} branch slots");
             assert_eq!(with.iter().filter(|s| s.heading == HEADING).count(), 1);
             let others: Vec<&Section> = with.iter().filter(|s| s.heading != HEADING).collect();
             assert_eq!(others, plain.iter().collect::<Vec<_>>(), "every other section is the same ({branches} branch slots)");
-            let section = &with[1].text;
+            let section = &with[2].text;
             for said in ["This run makes data and query co-optimization (Storage) the main direction, from the first version.",
                 "the goal, the rules, the storage policy and the loop are unchanged",
                 "the storage layout, the column access layer and the operators as one design.",
@@ -1180,12 +1084,6 @@ pub(crate) mod tests {
             // The section prescribes no split across sub-agents (the lead sizes each task, How to work).
             assert!(section.trim_end().ends_with("Re-encoding the largest table alone can be enough.") && !section.contains("sub-agent"), "{section}");
             assert_eq!(unfilled_placeholder(section), None);
-            // What the section relies on is stated in Storage, in both modes.
-            let storage = &with.iter().find(|s| s.heading == "Storage").unwrap().text;
-            for relied in ["The plain storage is about 1.4 times the original size", "only the space saved can hold indexes, skipping metadata and other structures",
-                "At each new scale GenDB builds your storages again with the same verified builders"] {
-                assert!(storage.contains(relied), "{relied}");
-            }
         }
     }
 
@@ -1196,21 +1094,17 @@ pub(crate) mod tests {
     #[test]
     fn a_continued_run_names_its_seed_and_its_new_templates() {
         const HEADING: &str = "A continued engine";
-        let plain = instructions::level_one_sections(&general_instructions(&instructions_context(1, Some("co_optimization"))));
+        let plain = instructions::level_one_sections(&general_instructions(&instructions_context(1, Some("co_optimization")), &StepSections::default()));
         assert!(plain.iter().all(|s| s.heading != HEADING), "no continued-engine section without a seed");
         let mut context = instructions_context(1, Some("co_optimization"));
         context["general"]["seed"] = json!({"run":"/runs/seed-runs/general/general-engine","version":"v016","seed_templates":["Q01","Q02"],"new_templates":["U07"]});
-        let with = instructions::level_one_sections(&general_instructions(&context));
+        let with = instructions::level_one_sections(&general_instructions(&context, &StepSections::default()));
         let headings: Vec<&str> = with.iter().map(|s| s.heading.as_str()).collect();
-        assert_eq!(headings[..3], ["Goal", HEADING, "Main direction: data and query co-optimization"]);
-        // Every other section is the same, but the fallback's sentence about version 0 (this run's root is the seed).
-        const FALLBACK: &str = "Fallback: the verified interpreter";
-        let others = |sections: &[Section]| -> Vec<Section> { sections.iter().filter(|s| s.heading != HEADING && s.heading != FALLBACK).cloned().collect() };
+        assert_eq!(headings[..4], ["Your job", "Goal", HEADING, "Main direction: data and query co-optimization"]);
+        // Every other section is the same.
+        let others = |sections: &[Section]| -> Vec<Section> { sections.iter().filter(|s| s.heading != HEADING).cloned().collect() };
         assert_eq!(others(&with), others(&plain), "every other section is the same");
-        let fallback = |sections: &[Section]| sections.iter().find(|s| s.heading == FALLBACK).unwrap().text.clone();
-        assert!(fallback(&plain).contains("Version 0 is exactly this (`files.versions_records`/v000/code); its proof"));
-        assert!(fallback(&with).contains("GenDB's version 0 of a run (the interpreter engine; this run's root is a seed version instead) is exactly this; its proof"));
-        let section = &with[1].text;
+        let section = &with[2].text;
         for said in ["Its root `v000` is version `v016` of the run `general-engine`", "(the earlier run's records are not inputs)",
             "**Built for:** 2 templates (`Q01`, `Q02`). **New to it:** 1 template (`U07`).", "this run starts and stays at the last scale of its ladder",
             "the user asks that the engine not lose its performance on the templates it was built for", "DuckDB's total is the target at every worker count"] {
@@ -1250,8 +1144,7 @@ pub(crate) mod tests {
     fn a_co_optimization_run_continues_without_changed_instructions() {
         let root = crate::controller::test_support::scratch_root("general-co-optimization");
         let (first, continued) = co_optimization_prompts(&root);
-        let order = ["# Key paths and scope", "This is session 1 at scale sf1, seeded from v000.", "# Goal", "# Main direction: data and query co-optimization", "# How to work",
-            "# What is fixed", "# Storage", "# Fallback: the verified interpreter", "# Design and proofs", "# The loop", "# CURRENT FACTS AND PATHS"];
+        let order = ["# Your job", "This is session 1 at scale sf1, seeded from v000.", "# Goal", "# Main direction: data and query co-optimization", "# CURRENT FACTS"];
         let mut at = 0;
         for heading in order {
             let found = first[at..].find(heading).unwrap_or_else(|| panic!("{heading} missing or out of order:\n{first}"));
@@ -1280,6 +1173,63 @@ pub(crate) mod tests {
     /// The scripted one-line session of a run with `emphasis` (`engine.emphasis`, or none): its first call (sent, as the
     /// transport saves it), the call that continues the provider session after its first accepted submission, and the
     /// first call of the fresh second session. `(name, prompt)`.
+    /// The step's facts of an engine session (`generalization::step_role`, the engine kind) for the renders: the noise
+    /// measured, E0 and one earlier head, one held case with its baselines and both versions' cells, no report yet.
+    fn engine_step_facts() -> Value {
+        let cell = |template: &str, workers: u64, median_ns: u64, target_ns: u64| json!({"template":template,"binding":"v0","workers":workers,"cell":{"status":"finished","median_ns":median_ns},
+            "target_ns":target_ns,"duckdb_ns":target_ns * 2,"umbra_ns":target_ns});
+        let baseline = |query: &str, workers: u64, umbra: u64| json!({"query":query,"binding":"v0","workers":workers,"duckdb_ns":umbra * 2,"umbra_ns":umbra,"umbra_status":"timed","target_ns":umbra});
+        let cells = |m: u64| json!([cell("Q01", 1, m, 900_000_000), cell("Q01", 64, m / 30, 40_000_000), cell("Q06", 1, m / 4, 300_000_000), cell("Q06", 64, m / 90, 9_000_000)]);
+        json!({"step":true,"scored":true,"subject":"tpch","statements":["Q01","Q06"],"case_statements":"any","aggregate":"total",
+            "limits":{"data_bytes":11_000_000_000u64,"disk_bytes":80_000_000_000u64,"call_limit_seconds":60},
+            "disk":{"cases_root":"/run/generalization/cases","used_bytes":21_000_000_000u64,"assets_bytes":9_000_000_000u64,"limit_bytes":80_000_000_000u64},
+            "noise":{"interval":{"low":0.985,"high":1.015},"observed_ratio":1.002,"cells":111,"record":"/run/engine/generalization/noise.json"},"noise_pending":false,
+            "versions":[{"number":0,"label":"v000","iteration":null,"name":"the incumbent","column":"Incumbent","step":null},
+                {"number":1,"label":"v001","iteration":null,"name":"v001","column":"v001","step":null}],
+            "members":[{"name":"skewed_orders","folder":"/run/generalization/cases/engine-skewed_orders","note":{"weakness":"orders with thousands of lines and keys in hashed order","where":["engine/src/agent/join.rs:120"],"why":"fan-out and file order are a load's facts"},
+                "data_bytes":10_500_000_000u64,"generator":{"wall_seconds":95.0,"peak_group_rss_bytes":12_000_000_000u64,"output_file_bytes":3_900_000_000u64},
+                "cells":[baseline("Q01", 1, 900_000_000), baseline("Q01", 64, 40_000_000), baseline("Q06", 1, 300_000_000), baseline("Q06", 64, 9_000_000)],
+                "timings":{"0":{"status":"timed","cells":cells(2_700_000_000)},"1":{"status":"timed","cells":cells(1_800_000_000)}}}],
+            "other_cases":[],"reports":{},"run_reports":[],"data_profile":crate::prompts::policy::tests::render_profile(json!([])),
+            "paths":{"workspace_cases":"/run/engine/branches/b1/sessions/session-0003/author/cases","report":"/run/engine/branches/b1/sessions/session-0003/author/weakness-report.json",
+                "registry":"/run/engine/generalization/cases.json"}})
+    }
+
+    /// The engine step's first call: the one-line session's first call with the step's facts, rendered through the
+    /// step's sections (`prompts::generalization::sections`) into `$GENDB_RENDER_PROMPTS/engine-step-first-attempt.md`
+    /// for review. Writes files only.
+    #[test]
+    #[ignore = "renders the engine step's prompt for review: GENDB_RENDER_PROMPTS=<dir>; -- --ignored"]
+    fn render_engine_step_prompt_for_review() {
+        use crate::prompts::engine_facts::general::tests as fixture;
+        let dir = std::path::PathBuf::from(std::env::var("GENDB_RENDER_PROMPTS").expect("GENDB_RENDER_PROMPTS"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::controller::test_support::scratch_root("engine-step-render");
+        let run = fixture::version_zero_run(&root.join("scripted"));
+        let mut context = one_line(fixture::session_context(&run, 1));
+        context["cases"] = engine_step_facts();
+        context["files"]["cases"] = json!("/run/engine/branches/b1/sessions/session-0003/author/cases");
+        context["files"]["weakness_report"] = json!("/run/engine/branches/b1/sessions/session-0003/author/weakness-report.json");
+        let ledger = fixture::ledger_view(&run.session_one);
+        let step = crate::prompts::generalization::sections(&context);
+        let prompt = general_author_prompt_with(&PromptInput { context: &context, feedback: &[], iteration: 1, submission: 1, limits: &limits(), ledger: &ledger,
+            prompt_file: &run.session_one.join("calls/0001/prompt.txt"), handoff: &Value::Null }, &step);
+        assert!(unfilled_placeholder(&prompt).is_none(), "{:?}", unfilled_placeholder(&prompt));
+        for said in ["# Your job\n", "This is session 1 at scale sf1, seeded from v000.", "# Goal\n\n**You did not write this code. First attack it, then make it robust.**",
+            "or of every supported query", "# Method\n", "# How GenDB decides\n", "# Limits\n", "# Where to read\n", "## Cases", "## Step score", "## Data profile", "## Paths"] {
+            assert!(prompt.contains(said), "{said}");
+        }
+        let goal = prompt.find("# Goal\n").unwrap();
+        assert_eq!(prompt[goal + 1..].lines().find(|line| line.starts_with("# ")), Some("# Method"), "the step's Method directly after its Goal");
+        std::fs::write(dir.join("step_engine.md"), rooted(&prompt, &root)).unwrap();
+        let kind = crate::prompts::assembly::Kind { phase: step.phase, ..crate::prompts::assembly::Kind::of(&context, crate::prompts::assembly::Subject::Engine) };
+        std::fs::create_dir_all(dir.join("step_engine")).unwrap();
+        for (file, text) in crate::prompts::assembly::render(&kind).references {
+            std::fs::write(dir.join("step_engine").join(file), text + "\n").unwrap();
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     fn one_line_session_prompts(root: &Path, emphasis: Option<&str>) -> Vec<(String, String)> {
         use crate::prompts::engine_facts::general::tests as fixture;
         let run = fixture::version_zero_run(&root.join("scripted"));
@@ -1449,13 +1399,7 @@ pub(crate) mod tests {
         let root = crate::controller::test_support::scratch_root("general-stage-prompt");
         let prompts = stage_prompts(&root);
         let first = &prompts[0].1;
-        let order = ["# Key paths and scope", "`workloads.sec.templates` workloads/sec/templates.md", "`workloads.tpch.baselines` workloads/tpch/baselines.json",
-            "This is session 1 at scale sf3 of the goal workload `sec`, seeded from v000.", "# Goal", "on the training templates of the goal workload `sec` at every worker count",
-            "# Main direction: data and query co-optimization", "# Stage 2: a second workload", "The version it starts from was built for `tpch`; the same engine now also serves `sec`.",
-            "**The goal: make the same engine fast on `sec`.**", "**Keep `tpch`.**", "# How to work", "# What is fixed", "`workloads/<name>/**` (each workload's module, Stage 2)",
-            "8. **Workload modules process no queries**", "# Storage", "# The loop", "1. freeze of every workload's crate", "# Submission", "# CURRENT FACTS AND PATHS", "## Scale", "## Score at sf3",
-            "## Per template at sf3", "## Workloads", "## Out of the box: the seed on `sec`", "## Kept workload `tpch` at sf100", "## Versions", "## Storage at sf3", "## Budget and session",
-            "## Integrity constraints", "- sub: PRIMARY KEY (adsh)", "# HANDOFF: YOUR WORK SO FAR", "# LEDGER"];
+        let order = ["# Your job", "This is session 1 at scale sf3 of the goal workload `sec`, seeded from v000.", "# Goal", "# Main direction: data and query co-optimization", "# Stage 2: a second workload", "# CURRENT FACTS", "## Scale", "## Score at sf3", "## Per template at sf3", "## Workloads", "## Out of the box: the seed on `sec`", "## Kept workload `tpch` at sf100", "## Versions", "## Storage at sf3", "## Budget and session", "## Integrity constraints", "# HANDOFF: YOUR WORK SO FAR", "# LEDGER"];
         let mut at = 0;
         for heading in order {
             let found = first[at..].find(heading).unwrap_or_else(|| panic!("{heading} missing or out of order:\n{first}"));
@@ -1517,14 +1461,7 @@ pub(crate) mod tests {
         let root = crate::controller::test_support::scratch_root("general-workloads-prompt");
         let prompts = workloads_prompts(&root);
         let first = &prompts[0].1;
-        let order = ["# Key paths and scope", "`workloads.anyschema.storages` workloads/anyschema/storages.json", "`workloads.sec.templates` workloads/sec/templates.md",
-            "This is session 1 at scale sf100 of the primary workload `tpch`, seeded from v000.", "# Goal", "one engine for every workload of this run",
-            "on the training templates of every counted workload (`tpch` and `sec`) at every worker count", "# Main direction: data and query co-optimization", "# One engine for every workload",
-            "counted (`tpch` and `sec`), check (`anyschema`) and kept (none)", "Your workspace starts from the side of `tpch`, the primary workload", "# How to work", "# What is fixed",
-            "12. **Check workloads verify and answer** (gating)", "# Storage", "# Fallback: the verified interpreter", "this run's root has one side per workload instead", "# The loop",
-            "4. every check workload: every template at every visible binding", "# Submission", "# CURRENT FACTS AND PATHS", "## Scale", "Scale **sf100** of the primary workload `tpch`",
-            "## Workloads", "## Score at sf100 on `tpch`", "## Per template at sf100 on `tpch`", "## The root's sides", "## Counted workload `sec` at sf3", "## Check workload `anyschema` at tiny",
-            "## Versions", "## Storage at sf100 on `tpch`", "## Budget and session", "## Integrity constraints", "# HANDOFF: YOUR WORK SO FAR", "# LEDGER"];
+        let order = ["# Your job", "This is session 1 at scale sf100 of the primary workload `tpch`, seeded from v000.", "# Goal", "# Main direction: data and query co-optimization", "# One engine for every workload", "# CURRENT FACTS", "## Scale", "Scale **sf100** of the primary workload `tpch`", "## Workloads", "## Score at sf100 on `tpch`", "## Per template at sf100 on `tpch`", "## The root's sides", "## Counted workload `sec` at sf3", "## Check workload `anyschema` at tiny", "## Versions", "## Storage at sf100 on `tpch`", "## Budget and session", "## Integrity constraints", "# HANDOFF: YOUR WORK SO FAR", "# LEDGER"];
         let mut at = 0;
         for heading in order {
             let found = first[at..].find(heading).unwrap_or_else(|| panic!("{heading} missing or out of order:\n{first}"));
@@ -1578,9 +1515,7 @@ pub(crate) mod tests {
         let ledger = json!({});
         let prompt = engine_author_prompt(&PromptInput { context: &context, feedback: &[], iteration: 1, submission: 1, limits: &limits(), ledger: &ledger,
             prompt_file: Path::new("/r/calls/0001/prompt.txt"), handoff: &Value::Null });
-        let order = ["# Key paths and scope", "round 1 (0 earlier rounds; the user's round guard: 12)", "# Task", "# Goal", "# What is fixed and what you own", "# Generality rules",
-            "# Storage: seeded, with a budget", "# Storage policy: physical_only", "# Evaluation", "# Rounds and versions", "# How to work", "**Proofs.**", "**Reuse.**",
-            "# Inputs and conduct", "# Tools", "# Submission", "# Appendix: processes on a shared host", "# CURRENT FACTS AND PATHS", "## Totals against the targets", "# LEDGER", "# LATEST FEEDBACK"];
+        let order = ["# Goal", "# CURRENT FACTS", "## Totals against the targets", "# LEDGER", "# LATEST FEEDBACK"];
         let mut at = 0;
         for heading in order {
             let found = prompt[at..].find(heading).unwrap_or_else(|| panic!("{heading} missing or out of order"));

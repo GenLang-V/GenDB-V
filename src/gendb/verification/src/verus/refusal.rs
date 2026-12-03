@@ -1,21 +1,22 @@
 //! Framework refusal list for author Rust submitted to Verus.
 //!
-//! Verus `--no-cheating` refuses `assume`, `admit`, `external_body` and `assume_specification`. On the pinned
-//! release it does NOT refuse the forms listed in [`VERUS_REFUSAL_RULES`]: each was accepted, verified and
-//! compiled by `rust_verify --no-cheating --compile` in the T2a probes, or (macro policy, implementation ownership)
-//! gave identical text two meanings in two separately checked crates in the S1c probes, or (trait objects, vstd's
-//! rwlock, external trait impls, bounded associated types, `impl Trait` types) verified and then ran until killed or
-//! proved `false` in the termination and soundness probes, because a call they make is not an edge of the call graph
-//! Verus checks. The macro policy ([`macros`]) and implementation ownership ([`impl_ownership`]) keep what a file
-//! means independent of the other author code of its crate; the trait rules ([`traits`]) allow only trait
-//! implementations and bounds whose calls Verus follows.
+//! Verus `--no-cheating` refuses `assume`, `admit`, `external_body` and `assume_specification`. On the pinned release
+//! it does NOT refuse the forms listed in [`VERUS_REFUSAL_RULES`]: each was accepted, verified and compiled by
+//! `rust_verify --no-cheating --compile` in probes, or (macro policy, implementation ownership) gave identical text two
+//! meanings in two separately checked crates in probes, or (trait objects, vstd's rwlock, external trait impls, bounded
+//! associated types, `impl Trait` types) verified and then ran until killed or proved `false` in the termination and
+//! soundness probes, because a call they make is not an edge of the call graph Verus checks. The macro policy
+//! ([`macros`]) and implementation ownership ([`impl_ownership`]) keep what a file means independent of the other
+//! author code of its crate; the trait rules ([`traits`]) allow only trait implementations and bounds whose calls Verus
+//! follows.
 //!
 //! The scan is a lexical token check over author files with comments and string/char literals removed
 //! ([`super::lexer`]). It is not a Rust parser, is not itself verified, and claims nothing beyond the listed rules.
 //! Every author root is scanned (`agent/**` of candidate and query crates, `builder/**` and
-//! `stores/<name>/interface/**` of storage builds); framework files are scanned only when a caller asks for it. One
-//! rule depends on the file's path (relative to the crate's `src/`): storage interface files may not name the
-//! declared-constraints module ([`rule::INTERFACE_NAMES_DECLARED_CONSTRAINTS`]).
+//! `stores/<name>/interface/**` of storage builds); framework files are scanned only when a caller asks for it. Two
+//! rules depend on the file's path (relative to the crate's `src/`): storage interface files may not name the
+//! declared-constraints module ([`rule::INTERFACE_NAMES_DECLARED_CONSTRAINTS`]) nor the modules of the crate's parallel
+//! runtime ([`rule::INTERFACE_NAMES_PARALLEL_RUNTIME`]).
 //!
 //! Engine crates (schema-engine target) add the rules of [`engine_rules`] (template constants, AST fragment tables, and
 //! the whole-statement evaluator: its modules, globs and aliases of `exec::relational`, and every function that can
@@ -51,6 +52,7 @@ pub mod rule {
     pub const IMPL_OWNERSHIP: &str = "impl_ownership";
     pub const MACRO_IMPORT: &str = "macro_import";
     pub const INTERFACE_NAMES_DECLARED_CONSTRAINTS: &str = "interface_names_declared_constraints";
+    pub const INTERFACE_NAMES_PARALLEL_RUNTIME: &str = "interface_names_parallel_runtime";
     /// The whole-statement evaluator check (query freezes) and the engine rule of the same id.
     pub const WHOLE_STATEMENT_EVALUATOR: &str = "whole_statement_evaluator";
 }
@@ -97,17 +99,17 @@ pub const VERUS_REFUSAL_RULES: &[RefusalRule] = &[
     RefusalRule {
         id: rule::MACRO,
         refuses: "every macro invocation other than seq!, set!, map!, vec! (and verus! at the top level), plain or path-qualified; macro_rules!",
-        reason: "other macros bring source or behaviour from outside the checked text (include!, env!, asm!), diverge between the verify and compile passes (cfg!) or between separately checked crates (module_path! names the crate, file! the frozen directory: identical interface text proved `represents()` in a storage crate and its negation in a query crate, S1c probe P3). The supported expansions (audited on the pinned toolchain) depend on neither location, environment nor configuration and implement nothing for other types",
+        reason: "other macros bring source or behaviour from outside the checked text (include!, env!, asm!), diverge between the verify and compile passes (cfg!) or between separately checked crates (module_path! names the crate, file! the frozen directory: identical interface text proved `represents()` in a storage crate and its negation in a query crate, in a probe). The supported expansions (audited on the pinned toolchain) depend on neither location, environment nor configuration and implement nothing for other types",
     },
     RefusalRule {
         id: rule::MACRO_IMPORT,
         refuses: "a `use` that binds a supported macro, derive or attribute name, or a keyword the scan reads before `!` (Rust keywords, even as raw identifiers, and Verus clause words such as implies/requires); a `use` the scan cannot read",
-        reason: "a rename such as `use std::module_path as seq;` makes a supported name expand to an unsupported macro (S1c probe P9: `seq!()` then named the crate and the same interface text meant different things in two crates)",
+        reason: "a rename such as `use std::module_path as seq;` makes a supported name expand to an unsupported macro (in a probe, `seq!()` then named the crate and the same interface text meant different things in two crates)",
     },
     RefusalRule {
         id: rule::IMPL_OWNERSHIP,
         refuses: "an `impl` block that is not at the top level of the file's `verus!` block, or that implements neither a struct/enum/union nor a trait defined at the top level of the same file (plain names, not the impl's own generic parameters; type aliases, references and unreadable headers refused)",
-        reason: "Rust resolves methods through every `impl` of the crate: an author's inherent `view` for a framework or interface type takes precedence over its `View` implementation at every `x@`, and a method supplied by a builder and by a query module gives the same interface text two meanings (S1c probes P1-P4, P7, P8). Methods, trait implementations and traits for the author's own types, and the author's own traits for any type, stay available",
+        reason: "Rust resolves methods through every `impl` of the crate: an author's inherent `view` for a framework or interface type takes precedence over its `View` implementation at every `x@`, and a method supplied by a builder and by a query module gives the same interface text two meanings (shown by probes). Methods, trait implementations and traits for the author's own types, and the author's own traits for any type, stay available",
     },
     RefusalRule {
         id: rule::INTERFACE_NAMES_DECLARED_CONSTRAINTS,
@@ -115,9 +117,14 @@ pub const VERUS_REFUSAL_RULES: &[RefusalRule] = &[
         reason: "the declared-constraints module is in no storage closure, so a storage's `represents` must not depend on it: then the closure is the same in every constraint mode and unconstrained storages compose with constrained queries by the unchanged rule. Its items can be reached only through that module name (the entry roots import them privately), so refusing the name is the whole rule; builders and query modules may name it. A lexical rule: it sees identifiers after comments and string literals are removed and raw identifiers are normalized; the macro rules refuse every macro that could assemble an identifier",
     },
     RefusalRule {
+        id: rule::INTERFACE_NAMES_PARALLEL_RUNTIME,
+        refuses: "the identifiers `parallel` and `runtime` (also raw, in a path, a `use`, an alias or a glob) in a storage interface file (`stores/<name>/interface/**`)",
+        reason: "the modules gendb_entry::parallel and gendb_entry::runtime follow a crate's parallel runtime (one thread per task in storage crates, the process's worker pool in query crates of the entries v6 and v7), so they are in no storage closure, and a storage's `represents` must not depend on them: then a storage composes with a query crate on either runtime by the unchanged rule. Their items can be reached only through those module names (the entry roots import them privately); builders and query modules may name them. A lexical rule like interface_names_declared_constraints",
+    },
+    RefusalRule {
         id: rule::DIRECT_THREAD,
-        refuses: "the identifier `thread` (std::thread, vstd::thread)",
-        reason: "policy, not a Verus soundness gap: vstd::thread::spawn has no join obligation (a probe spawned a thread, never joined it, and verified), so a worker could outlive the call and its input buffers; workers go only through the framework's verified pass-throughs. std::thread itself is already rejected by Verus (no specification)",
+        refuses: "the identifiers `thread` (std::thread, vstd::thread) and `gendb_rt` (the framework's runtime crate)",
+        reason: "policy, not a Verus soundness gap: vstd::thread::spawn has no join obligation (a probe spawned a thread, never joined it, and verified), and neither has the runtime crate's spawn, so a worker could outlive the call and its input buffers; workers go only through the framework's verified pass-through fork_join, which joins every task. std::thread itself is already rejected by Verus (no specification)",
     },
     RefusalRule {
         id: rule::DYN_TRAIT_OBJECT,
@@ -265,6 +272,7 @@ pub fn scan_source(file: &str, text: &str) -> Vec<RefusalFinding> {
             refuse_forbidden_tokens(&tokens, &mut findings);
             if is_storage_interface(file) {
                 refuse_declared_constraints_module(&tokens, &mut findings);
+                refuse_parallel_runtime_modules(&tokens, &mut findings);
             }
             macros::check_invocations(&tokens, &mut findings);
             macros::check_imports(&tokens, &mut findings);
@@ -294,7 +302,7 @@ impl Findings<'_> {
     }
 }
 
-/// `unsafe`, `extern`, `thread`, `dyn`, `rwlock` and `RwLock`, anywhere (inside and outside `verus!`). Whole
+/// `unsafe`, `extern`, `thread`, `gendb_rt`, `dyn`, `rwlock` and `RwLock`, anywhere (inside and outside `verus!`). Whole
 /// identifier tokens only: `dynamic` or `RwLockPredicate` are other identifiers (the latter is reachable only through
 /// the refused module name).
 fn refuse_forbidden_tokens(tokens: &[Token], findings: &mut Findings) {
@@ -302,7 +310,7 @@ fn refuse_forbidden_tokens(tokens: &[Token], findings: &mut Findings) {
         match token.ident() {
             Some("unsafe") => findings.refuse(token.line, rule::UNSAFE, "`unsafe`".into()),
             Some("extern") => findings.refuse(token.line, rule::EXTERN, "`extern`".into()),
-            Some("thread") => findings.refuse(token.line, rule::DIRECT_THREAD, "`thread`".into()),
+            Some(name @ ("thread" | "gendb_rt")) => findings.refuse(token.line, rule::DIRECT_THREAD, format!("`{name}`")),
             Some("dyn") => findings.refuse(token.line, rule::DYN_TRAIT_OBJECT, "`dyn` (a trait object)".into()),
             Some(name @ ("rwlock" | "RwLock")) => findings.refuse(token.line, rule::VSTD_RWLOCK, format!("`{name}` (vstd::rwlock)")),
             _ => {}
@@ -325,6 +333,20 @@ fn refuse_declared_constraints_module(tokens: &[Token], findings: &mut Findings)
             token.line,
             rule::INTERFACE_NAMES_DECLARED_CONSTRAINTS,
             "a storage interface names `gendb_constraints`, which is in no storage closure".into(),
+        );
+    }
+}
+
+/// The modules of a crate's parallel runtime (`crate::gendb_entry::{parallel, runtime}`).
+const PARALLEL_RUNTIME_MODULES: [&str; 2] = ["parallel", "runtime"];
+
+/// Every identifier `parallel` or `runtime` of a storage interface file.
+fn refuse_parallel_runtime_modules(tokens: &[Token], findings: &mut Findings) {
+    for token in tokens.iter().filter(|t| t.ident().is_some_and(|name| PARALLEL_RUNTIME_MODULES.contains(&name))) {
+        findings.refuse(
+            token.line,
+            rule::INTERFACE_NAMES_PARALLEL_RUNTIME,
+            format!("a storage interface names `{}`, a module of the crate's parallel runtime, which is in no storage closure", token.ident().unwrap_or_default()),
         );
     }
 }
@@ -607,11 +629,43 @@ mod tests {
         for id in [
             rule::FILE_SET, rule::OUTSIDE_VERUS, rule::ATTRIBUTE, rule::VERIFIER_ATTRIBUTE, rule::UNSAFE, rule::EXTERN, rule::MACRO,
             rule::MACRO_IMPORT, rule::IMPL_OWNERSHIP, rule::DIRECT_THREAD, rule::DYN_TRAIT_OBJECT, rule::VSTD_RWLOCK,
-            rule::INTERFACE_NAMES_DECLARED_CONSTRAINTS, rule::EXTERNAL_TRAIT_IMPL, rule::ASSOCIATED_TYPE_BOUND, rule::IMPL_TRAIT_TYPE,
+            rule::INTERFACE_NAMES_DECLARED_CONSTRAINTS, rule::INTERFACE_NAMES_PARALLEL_RUNTIME, rule::EXTERNAL_TRAIT_IMPL, rule::ASSOCIATED_TYPE_BOUND,
+            rule::IMPL_TRAIT_TYPE,
         ] {
             assert!(ids.contains(&id), "{id}");
         }
-        assert_eq!(ids.len(), 16);
+        assert_eq!(ids.len(), 17);
+    }
+
+    /// Author files may not name the runtime crate, as they may not name threads: its `spawn` has no join obligation.
+    #[test]
+    fn author_files_may_not_name_the_runtime_crate() {
+        for src in ["use gendb_rt::spawn;", "verus! { fn f() { let h = gendb_rt::spawn(|| 1u8); } }", "use gendb_rt as r;"] {
+            assert_eq!(rules(src), vec![rule::DIRECT_THREAD], "{src}");
+        }
+        assert_eq!(rules("// gendb_rt\nverus! { fn f() -> bool { \"gendb_rt\"@.len() > 0 } }"), Vec::<&str>::new());
+        assert!(scan_source("builder/mod.rs", "use gendb_rt::Handle;").iter().any(|f| f.rule == rule::DIRECT_THREAD));
+    }
+
+    /// Storage interface files may not name the modules of the parallel runtime (they are in no storage closure);
+    /// builders and query modules may.
+    #[test]
+    fn interfaces_may_not_name_the_parallel_runtime_modules() {
+        let interface = |src: &str| {
+            scan_source("stores/s/interface/mod.rs", src).iter().filter(|f| f.rule == rule::INTERFACE_NAMES_PARALLEL_RUNTIME).count()
+        };
+        for src in [
+            "use crate::gendb_entry::parallel::{Dispatch, fork_join};",
+            "use crate::gendb_entry::runtime::QueryError;",
+            "use crate::gendb_entry::{layout, parallel as p};",
+            "verus! { spec fn f() -> int { super::super::super::gendb_entry::parallel::MAX_WORKERS as int } }",
+        ] {
+            assert_eq!(interface(src), 1, "{src}");
+        }
+        assert_eq!(interface("use crate::gendb_entry::{layout::PartView, stored::StoredParts, source_check::date32_val};"), 0);
+        for other in ["builder/mod.rs", "agent/mod.rs"] {
+            assert!(scan_source(other, "use crate::gendb_entry::parallel::Dispatch;").is_empty(), "{other}");
+        }
     }
 
     /// The trait-object and rwlock rules match whole identifier tokens: comments, strings and longer identifiers do

@@ -29,6 +29,7 @@
 
 pub mod authors;
 pub mod continuation;
+pub mod designed_preparation;
 pub mod flat_preparation;
 pub mod import;
 pub mod lifecycle;
@@ -44,6 +45,8 @@ mod flat_fixture;
 mod public_fixture;
 #[cfg(test)]
 mod preflight_reuse_fixture;
+#[cfg(test)]
+mod step_fixture;
 
 use super::ControllerError;
 use super::author::{AuthorTransport, Capability};
@@ -51,7 +54,7 @@ use super::crash_dumps;
 use super::limits::{Money, SpendPolicy};
 use super::records::{self, RecordError};
 use super::request::{RequestError, WorkloadRequest};
-use super::run::predispatch_recovery_available;
+use super::run::{predispatch_recovery_available, qualification_recovery_available};
 use authors::{HostLeasedAuthor, WorkloadAuthors, inspect_authors};
 use gendb_frontend::parser::{ParserError, SqlParser};
 use gendb_storage::import::ImportError;
@@ -310,7 +313,8 @@ fn capability_refusal(request: &WorkloadRequest, capabilities: &[Capability], st
 }
 
 /// A closed summary still continues when some session proves a pre-dispatch recovery (its last call never launched a
-/// provider) or recovered after that summary was published.
+/// provider), was closed by qualifying past a framework failure of qualification (`run` reopens it), or recovered
+/// after that summary was published.
 fn session_recovery_pending<A: AuthorTransport>(
     root: &Path,
     summary: &Value,
@@ -322,8 +326,12 @@ fn session_recovery_pending<A: AuthorTransport>(
     {
         return Ok(true);
     }
+    if storage.is_some() && qualification_recovery_available(&storage_session_directory(root), Some(&summary["workload_storage"]))? {
+        return Ok(true);
+    }
     for (index, author) in authors.iter().enumerate() {
-        if predispatch_recovery_available(&query_directory(root, index), author, Some(&summary["queries"][index]))? {
+        let (directory, published) = (query_directory(root, index), Some(&summary["queries"][index]));
+        if predispatch_recovery_available(&directory, author, published)? || qualification_recovery_available(&directory, published)? {
             return Ok(true);
         }
     }
@@ -430,7 +438,7 @@ mod tests {
         WorkloadRequest {
             format_version: 2,
             dataset: DatasetSpec { tables: vec![] },
-            queries: vec![QueryRequest { name: None, sql: "fixture".into(), limits: limits(), parameters: vec![], test_bindings: vec![], arguments: vec![], objective: Default::default(), preflight_from: None, reselect_from: None, continue_from: None }],
+            queries: vec![QueryRequest { name: None, sql: "fixture".into(), limits: limits(), parameters: vec![], test_bindings: vec![], arguments: vec![], objective: Default::default(), preflight_from: None, reselect_from: None, continue_from: None, cases_from: None, findings: None }],
             hardware: Hardware { threads: vec![1] },
             max_concurrent_queries: 1,
             max_concurrent_preparations: None,
@@ -447,6 +455,7 @@ mod tests {
             integrity_constraints: None,
             validation: Default::default(),
             engine: None,
+            cases: None,
         }
     }
 
@@ -461,7 +470,7 @@ mod tests {
         FixtureAuthor { ready: false, prove: true, ..FixtureAuthor::default() }
     }
 
-    /// Earlier version's `predispatch_recovery_public_preflight_and_existing_summary_routing`: an unready author stops the run before
+    /// The earlier GenDB version's `predispatch_recovery_public_preflight_and_existing_summary_routing`: an unready author stops the run before
     /// any data preparation; a closed summary is returned without readiness checks; a query session whose calls were
     /// all refused before dispatch reopens the run (and meets the same readiness check), leaving the summary unchanged.
     #[tokio::test]

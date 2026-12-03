@@ -1,0 +1,5 @@
+{"queries": {"Q16": [
+ {"binding_id": "eight", "arguments": ["Brand#45", "MEDIUM POLISHED%", "49", "14", "23", "45", "19", "3", "36", "9"]},
+ {"binding_id": "three", "arguments": ["Brand#4", "%BRASS", "7", "21", "40", "7", "21", "40", "7", "21"]},
+ {"binding_id": "one", "arguments": ["Brand#123456", "PROMO%", "12", "12", "12", "12", "12", "12", "12", "12"]}
+]}}

@@ -33,7 +33,8 @@ use gendb_verification::admission::integrity_constraints::ConstraintDeclaration;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// The `trust` of every declaration list a folder gives (the user asserts the constraints; GenDB never checks them).
+/// The `trust` of every declaration list a folder gives: the user asserts the constraints and the proofs assume them;
+/// `gendb run` tests them once on the source data with DuckDB (`data::constraint_validation`), a test and not a proof.
 const USER_DECLARED: &str = "user_declared";
 
 /// The tables and declared constraints of a `schema.sql`.
@@ -112,6 +113,15 @@ pub fn parse(text: &str) -> Result<Schema, FolderError> {
     declarations.extend(altered);
     let constraints = (!declarations.is_empty()).then(|| IntegrityConstraints { trust: USER_DECLARED.into(), declarations });
     Ok(Schema { tables, constraints })
+}
+
+/// The predicate of a declared `CONSTRAINT <name> CHECK (...)` clause, with its parentheses; `None` for any other
+/// clause or when text follows the predicate.
+pub fn check_predicate(clause: &str) -> Option<&str> {
+    let named = strip_keywords(clause, &["CONSTRAINT"])?;
+    let (_, rest) = named.split_once(' ')?;
+    let (predicate, after) = paren_group("CHECK", strip_check(rest)?).ok()?;
+    after.is_empty().then_some(predicate)
 }
 
 /// The columns and inline constraints of one `CREATE TABLE` body.

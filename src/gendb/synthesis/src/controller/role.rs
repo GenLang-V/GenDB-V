@@ -15,12 +15,12 @@
 //!   session's frozen candidate. One optional stage serves a session that continues from an earlier session's
 //!   admitted candidate (`RunRequest::continue_from`): `seed_incumbent` writes that candidate into the workspace.
 //! - [`RolePolicy`]: pure decisions over the prepared context and the ledger's trials: the author prompt, the
-//!   objective, an early search stop and framework repair revisions, plus what a retained submission's frozen code is
+//!   objective, an early search stop, the selection order and framework repair revisions, plus what a retained submission's frozen code is
 //!   (read from its records only). A policy value is cheap to clone and sendable,
 //!   so a retained role service can answer it without its owner thread.
 
 use super::layout::RunLayout;
-use super::ledger::{Call, Receipt, Trial};
+use super::ledger::{Call, Receipt, Trial, qualification_framework_failure};
 use super::limits::Limits;
 use super::records::RecordError;
 use super::trajectory::local_job_summary;
@@ -34,6 +34,24 @@ use std::path::Path;
 pub fn call_event(call: &Call, receipt: &Receipt) -> Value {
     json!({"call":call.id,"iteration":call.iteration,"attempt":call.attempt,"author_outcome":receipt.outcome,
         "provider_reported_cost_usd":receipt.provider_cost(),"tokens":receipt.tokens})
+}
+
+/// What an interruption of `call` lost, when its directory records one
+/// (`interruption-<ms>.json`: the controller found the call dispatched without a settled receipt when it started again,
+/// `controller::run`): when the run stopped (the call's end as its recovered receipt or last heartbeat says), when it
+/// started again, and the jobs of the call that have no result (`trajectory::lost_jobs`). `None` for a call that ended
+/// normally.
+pub fn interruption(layout: &RunLayout, call: &Call) -> Option<Value> {
+    let call_dir = layout.call(call.id);
+    let restarted = std::fs::read_dir(&call_dir).ok()?.flatten().filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        name.strip_prefix("interruption-")?.strip_suffix(".json")?.parse::<u64>().ok()
+    }).min()?;
+    let read = |file: &str| super::records::read_json::<Value>(&call_dir.join(file)).unwrap_or(Value::Null);
+    let stopped = read("controller-loss-recovery.json")["ended_unix_ms"].as_u64()
+        .or_else(|| call.receipt.as_ref().map(|r| r.ended_unix_ms))
+        .or_else(|| read("heartbeat.json")["unix_ms"].as_u64());
+    Some(json!({"call":call.id,"stopped_unix_ms":stopped,"restarted_unix_ms":restarted,"lost_jobs":super::trajectory::lost_jobs(&call_dir)}))
 }
 
 /// The local-jobs feedback event of a settled author call: the jobs that call ran (`local_jobs`) and the session's jobs
@@ -71,12 +89,25 @@ pub struct PromptInput<'a> {
     pub handoff: &'a Value,
 }
 
+/// What an unchanged resubmission does to the session ([`RolePolicy::unchanged_resubmission`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnchangedResubmission {
+    /// The controller's rule by the objective's status (`run::unchanged_resubmission_stop`).
+    ByObjective,
+    /// The session ends with this stop.
+    Ends(StopReason),
+    /// The role refuses the end, for this reason: the session goes on, and the next author call's feedback says why
+    /// from the role's facts (the step: a final report that breaks the form).
+    EndRefused(String),
+}
+
 pub trait RolePolicy: Clone + Send + 'static {
     /// The complete prompt of one author call.
     fn author_prompt(&self, input: &PromptInput) -> String;
 
     /// The role's objective over the trials so far. The controller reads only `"status"`: `"unmet"` keeps the search
-    /// open after one unchanged resubmission (see `run::unchanged_resubmission_stop`); any other status closes it.
+    /// open after one unchanged resubmission (see `run::unchanged_resubmission_stop`, unless
+    /// [`Self::unchanged_resubmission`] decides); any other status closes it.
     fn objective_status(&self, _context: &Value, _trials: &[Trial]) -> Value {
         json!({"status":"not_configured","reason":"this role declares no objective"})
     }
@@ -85,6 +116,15 @@ pub trait RolePolicy: Clone + Send + 'static {
     /// correctness objective). Ledger guards apply independently.
     fn search_stop(&self, _context: &Value, _trials: &[Trial]) -> Option<StopReason> {
         None
+    }
+
+    /// What the unchanged resubmission `trial` does when the role's author ends its session by one (the step of robust
+    /// code synthesis: it ends the session, `StopReason::StepEndedByAuthor`, when the final report handed in with it
+    /// keeps the form, and else the session goes on). The controller refreshes the role's shared facts first, so
+    /// `context` holds this submission's facts. Default: the controller's rule by the objective's status
+    /// (`run::unchanged_resubmission_stop`).
+    fn unchanged_resubmission(&self, _context: &Value, _trial: &Trial) -> UnchangedResubmission {
+        UnchangedResubmission::ByObjective
     }
 
     /// What the next attempt should know about the code of a retained submission (frozen under `frozen_dir`, submitted
@@ -100,6 +140,13 @@ pub trait RolePolicy: Clone + Send + 'static {
     /// never dispatches an author.
     fn repair_revision(&self, _evaluation: &Value) -> Option<&'static str> {
         None
+    }
+
+    /// The eligible trials in the order the session selects and qualifies them: the first is the candidate it selects
+    /// unless its qualification fails. Default: ascending `score_ns` (`run::qualification_order`); the step of robust
+    /// code synthesis orders by its own score (`generalization::score`).
+    fn selection_order<'a>(&self, _context: &Value, trials: &'a [Trial]) -> Vec<&'a Trial> {
+        super::run::qualification_order(trials)
     }
 }
 
@@ -131,6 +178,13 @@ pub trait SynthesisRole {
     /// Record the role's resolution of the session (for example admission and publication of the selection).
     async fn close(&mut self, trials: &[Trial], qualification: &[QualificationAttempt]) -> Result<Value, String>;
 
+    /// The session has closed: its summary `summary` is final and its ledger closed (when its accounting is complete).
+    /// The role writes what it derives from the closed session's records (the step of robust code synthesis: its
+    /// readable records, `output::generalization`). Returns what was written (`Null`: nothing). Default: nothing.
+    async fn session_closed(&mut self, _summary: &Value) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+
     /// Why the run's policy no longer admits a candidate with this recorded evaluation, judged on the record alone
     /// (`None`: admitted). A reselection (`controller::reselect`) asks before any copy or evaluation; the fresh
     /// evaluation and qualification still apply every policy check. Default: nothing is excluded.
@@ -152,6 +206,14 @@ pub trait SynthesisRole {
     /// read. Default: the role cannot continue from an incumbent (the session stops before any author call).
     async fn seed_incumbent(&mut self, _source: &Path, _workspace: &Path) -> Result<SeededIncumbent, String> {
         Err("this role cannot continue from an earlier session's admitted candidate".into())
+    }
+
+    /// The incumbent of a continuing session was frozen under `frozen_dir` as `candidate` and evaluated (`evaluation`,
+    /// recorded): the role's own work on it before the first author call (the step of robust code synthesis times it
+    /// against itself on the given data, for the noise of identical code: `generalization::measurements`). Called at every
+    /// establishment, so it repeats nothing it recorded. Not called for a render-only author. Default: nothing.
+    async fn incumbent_evaluated(&mut self, _frozen_dir: &Path, _candidate: &Value, _evaluation: &Value) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -179,5 +241,10 @@ pub struct QualificationAttempt {
 impl QualificationAttempt {
     pub fn qualified(&self) -> bool {
         self.result["qualified"] == true
+    }
+
+    /// The framework failed, not the candidate ([`qualification_framework_failure`]).
+    pub fn framework_failure(&self) -> bool {
+        qualification_framework_failure(&self.result)
     }
 }

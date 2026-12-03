@@ -64,7 +64,7 @@ pub fn apply_benchmark_inputs(request: &mut WorkloadRequest, keys: &[String], vi
                     workers,
                     median_ns: (target_ms * 1e6).round() as u64,
                     provenance,
-                    timing_scope: "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch".into(),
+                    timing_scope: "median of 3 hot runs after 1 warm run, wall clock of query execution".into(),
                     system,
                 });
             }

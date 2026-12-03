@@ -9,7 +9,7 @@
 //! 1. **Out of the box** (`engine/seed/out-of-the-box/`, [`OutOfTheBox`]): the seed version's `agent/**` and module list
 //!    (`engine::submission::write_root_from_version`), with the goal's plain storage uses, frozen for the goal under the
 //!    stage rules; when frozen, its whole crate verified; when verified, its storages and budget checked, timed alone at
-//!    the goal's scale and its finished templates checked (version 0's plan, `engine::protocol::version_zero`). Every
+//!    the goal's scale and its finished templates checked (version 0's plan, `evaluation::protocol::version_zero`). Every
 //!    outcome is recorded (`record.json`, `OUT_OF_THE_BOX.md`): the refusal, the first compile or Verus errors, or the
 //!    score. Only the first blocking layer is seen.
 //! 2. **The sides**, node kind `stage_seed`, one per workload under `engine/seed/<name>/`: every kept workload's side is
@@ -47,9 +47,9 @@ use super::records::{MemberPart, MemberTiming, StorageFacts, WorkloadPart, copy_
 use super::StageRun;
 use crate::engine::acceptance::{AdmissionIntent, CheckedEngine, ENGINE_FINISHED_CHECKS_KIND, Runnable, fresh_directory, main_line_lock, select_version};
 use crate::engine::branches::{VERSION_ZERO_TIMING_KIND, framework_role};
-use crate::engine::protocol::{EvaluationPlan, development, version_zero};
-use crate::engine::role::{EngineAuthorRole, EngineBench, copy_tree, float_free, storage_inputs, write_matrix};
-use crate::engine::score::CellResult;
+use crate::evaluation::protocol::{EvaluationPlan, development, version_zero};
+use crate::engine::role::{EngineAuthorRole, EngineBench, copy_tree, storage_inputs, write_matrix};
+use crate::evaluation::cell::CellResult;
 use crate::engine::submission::members::{MemberRecord, write_side_root, write_source_root};
 use crate::engine::submission::{
     CRATE_DIRECTORY, EngineBuild, EngineFreeze, EngineManifest, FrozenEngine, MANIFEST_FILE, PLANS_DIRECTORY, VERSION_ZERO_NOTES, WORKLOADS_DIRECTORY, WorkloadModules, write_root_from_version,
@@ -63,6 +63,7 @@ use crate::controller::request::{MemberRole, Seed, SeedVersion, WorkloadForm};
 use crate::prompts::engine_contract::WorkloadRole;
 use crate::query::candidate::StorageUseDeclaration;
 use crate::tools::TrialVerification;
+use gendb_artifacts::canonical_json::float_free;
 use gendb_artifacts::verus::{VERUS_ENGINE_LINEAGE_KIND, VerusEngineLineageV1, engine_selections, engine_versions};
 use gendb_artifacts::{ContentId, ObjectStore};
 use gendb_verification::admission::{AdmissionError, FailureClass};
@@ -1219,7 +1220,7 @@ impl RootWork for FrameworkRoot<'_> {
             let w = self.run.workload(workload).ok_or_else(|| AdmissionError::tool(format!("{workload} is not a workload of this run")))?;
             let inputs = &w.prepared.inputs;
             let limit = inputs.general.as_ref().map_or(u64::MAX, |g| g.call_limits.call_limit_ns);
-            let scored = crate::engine::score::score(&inputs.baselines, &inputs.training.timing_binding, &inputs.workers, limit, &side.keep.cells).map_err(|e| AdmissionError::tool(e.to_string()))?;
+            let scored = crate::evaluation::score::score(&inputs.baselines, &inputs.training.timing_binding, &inputs.workers, limit, &side.keep.cells).map_err(|e| AdmissionError::tool(e.to_string()))?;
             let attempt = side.keep.frozen.parent().ok_or_else(|| AdmissionError::tool("a root side's frozen crate without its attempt directory"))?;
             let mut role = self.role(workload, attempt)?;
             let mut bench = role.view();

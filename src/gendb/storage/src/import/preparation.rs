@@ -7,9 +7,12 @@
 //! the new record declares the wider dataset. Automatic reuse of registered roots requires the same dataset.
 //!
 //! Reuse and extension trust the recorded source versions: lifecycle-stamped sources must still be current (checked,
-//! metadata only); a saved legacy label cannot be checked and is trusted as saved. Extension additionally assumes that
+//! metadata only); a saved label cannot be checked and is trusted as saved. Extension additionally assumes that
 //! unchanged files hold the same rows in the same order as when the base was captured, so base and new columns align
 //! row by row; equal row counts are checked.
+//!
+//! A **labelled import** ([`import_labelled`]) records a saved content label that its caller gives for each table in
+//! place of the lifecycle stamp; the files are read and checked as by any import. Its capture is reused only by name.
 
 use super::dataset::{DatasetSpec, SourceVersion, all_current, check_current};
 use super::demand::ColumnDemand;
@@ -21,6 +24,7 @@ use super::snapshot::{SnapshotReceipt, write_capture, write_extension};
 use crate::io::{SourceColumns, fresh_lifecycle_version};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -139,11 +143,44 @@ pub fn prepare_source(request: &PreparationRequest) -> Result<(PreparedSource, P
                 report.method = PreparationMethod::ReusedRegistered;
                 (source, report)
             }
-            None => import(&dataset, request.demand, request.root)?,
+            None => import(&dataset, request.demand, request.root, &BTreeMap::new())?,
         },
     };
     record_data_facts(&source, &report)?;
     register(request.registry, &source)?;
+    Ok((source, report))
+}
+
+/// Import `demand` of `dataset` into the new prepared root `root`, recording `labels[table]` as every table's source
+/// version in place of its lifecycle stamp: a saved content label that the caller vouches for (a case of robust code
+/// synthesis labels each table with its generator, seed, size and statistics; `synthesis::generalization::
+/// case_assets`). Every table needs a label, non-empty and not of the lifecycle-stamp form. The files are checked
+/// against the declaration and read as by any import (their stamps unchanged across the read); only the recorded
+/// version differs. A labelled capture is therefore never checked against its files again (saved labels are trusted,
+/// `check_current`): it stays valid when its files are removed, and when files are written again at the same
+/// locations, which only the caller can know to hold the same rows. It is not registered and never reused
+/// automatically (`all_current`); a request reuses it by naming it as its base. Its data facts are recorded once.
+pub fn import_labelled(
+    dataset: &DatasetSpec,
+    demand: &ColumnDemand,
+    labels: &BTreeMap<String, String>,
+    root: &Path,
+) -> Result<(PreparedSource, PreparationReport)> {
+    let dataset = dataset.clone().with_canonical_locations()?;
+    dataset.validate()?;
+    demand.check(&dataset)?;
+    for table in &dataset.tables {
+        // A lifecycle stamp is a JSON list (`SourceVersion::is_lifecycle_stamp`); a label must never read as one.
+        match labels.get(&table.name) {
+            Some(label) if !label.is_empty() && !label.starts_with('[') => {}
+            _ => return Err(ImportError::declaration(&table.name, "a labelled import needs a non-empty saved content label for every table, not of the lifecycle-stamp form")),
+        }
+    }
+    if let Some(unknown) = labels.keys().find(|name| dataset.table(name).is_none()) {
+        return Err(ImportError::declaration(unknown, "a content label names a table the dataset does not declare"));
+    }
+    let (source, report) = import(&dataset, demand, root, labels)?;
+    record_data_facts(&source, &report)?;
     Ok((source, report))
 }
 
@@ -177,11 +214,19 @@ fn require_covered(source: &PreparedSource, demand: &ColumnDemand) -> Result<()>
     }
 }
 
-/// Import the demanded columns from the original files into a new prepared root.
-fn import(dataset: &DatasetSpec, demand: &ColumnDemand, root: &Path) -> Result<(PreparedSource, PreparationReport)> {
-    let versions = stamp_and_check_files(&dataset.tables)?;
+/// Import the demanded columns from the original files into a new prepared root; each table's recorded source version
+/// is its lifecycle stamp, or its label in `labels` ([`import_labelled`]).
+fn import(dataset: &DatasetSpec, demand: &ColumnDemand, root: &Path, labels: &BTreeMap<String, String>) -> Result<(PreparedSource, PreparationReport)> {
+    let stamps = stamp_and_check_files(&dataset.tables)?;
     let projection = demand.projection();
-    let tables = read_projection(dataset, &versions, &projection)?;
+    let tables = read_projection(dataset, &stamps, &projection)?;
+    let versions: Vec<SourceVersion> = stamps
+        .into_iter()
+        .map(|stamp| match labels.get(&stamp.table) {
+            Some(label) => SourceVersion { version: label.clone(), ..stamp },
+            None => stamp,
+        })
+        .collect();
     let root = create_root(root)?;
     let archive = root.join(ARCHIVE_DIRECTORY);
     let source_snapshot = fresh_lifecycle_version("lifecycle-v2");
@@ -413,8 +458,8 @@ fn extend(
     Ok((source, report))
 }
 
-/// `registry/prepared-<pid>-<nanos>.json`: a prepared root offered for automatic reuse. Format 1 (earlier version) also lists the
-/// SQL coverage statements the root was prepared for; they are informational and not written any more.
+/// `registry/prepared-<pid>-<nanos>.json`: a prepared root offered for automatic reuse. Format 1 (earlier version) also
+/// lists the SQL coverage statements the root was prepared for; they are informational and not written any more.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {

@@ -1,10 +1,13 @@
-// Performance: two links to the two results, then engine synthesis (total time per version at 1 and 64 threads, ending
-// with the latest engine and a note on it) and template synthesis (headline speedups; total
-// time and the speedup per query, with a thread switch and a baseline switch). Text and numbers:
-// data/performance.json (build/pages/performance.mjs). The charts are SVG drawn at the width of their box, and drawn
-// again when that width changes. Address: #/performance/engine and #/performance/templates scroll to a section;
-// ?threads=32&vs=umbra sets the switches.
+// Performance: three links to the three results, then, in the paper's order, robust code (headline speedups on the
+// given database; per group of databases the total time, very slow runs and worst slowdown of four systems; per part
+// of the databases the share of runs faster than DuckDB), joint storage and query optimization (headline speedups;
+// total time and the speedup per query, with a thread switch and a baseline switch) and the general-purpose engine
+// (total time per version at 1 and 64 threads, ending with the latest engine and a note on it that links its folder).
+// Text and numbers: data/performance.json (build/pages/performance.mjs). The charts are SVG drawn at the width of
+// their box, and drawn again when that width changes. Address: #/performance/robust, #/performance/templates and
+// #/performance/engine scroll to a section; ?threads=32&vs=umbra sets the switches.
 import { h, s, icon } from "../lib.js";
+import { LINKS } from "../links.js";
 
 const BASE_KEYS = { DuckDB: "duckdb", Umbra: "umbra" };
 const threadLabel = (t) => `${t} thread${t === "1" ? "" : "s"}`;
@@ -86,6 +89,66 @@ function onWidth(box, draw) {
   }).observe(box);
 }
 
+/** A system's name with "GenDB-V" set apart above the rest (GenDB-V initial → GenDB-V / initial). */
+function systemName(name, cls = "tbar__label") {
+  const m = /^GenDB-V (.*)$/.exec(name);
+  return m ? h(`span.${cls}`, h("span.tbar__ours", "GenDB-V"), h("span", m[1])) : h(`span.${cls}`, name);
+}
+
+/* ---------------------------------------------------------------- robust code */
+
+/** The robust code's key in the shared series colours: initial as plain arrays (blue), robust as GenDB-V (mint). */
+const ROBUST_KEY = { initial: "plain", robust: "agent", bespoke: "base" };
+
+/** The headline: the robust code's speedups on the given database, and its result on the other databases. */
+function robustHeadline(rob) {
+  const k = rob.headline, o = rob.others;
+  return h("figure.kpis",
+    h("div.kpis__grid",
+      h("div.kpi",
+        h("div.kpi__wl", h("span", k.name), h("span.kpi__sep", "·"), h("span.kpi__scale", k.scale)),
+        h("div.kpi__nums", k.speedups.map((x) => h("div.kpi__n",
+          h("span.kpi__num", x.text, h("span.kpi__x", "×")),
+          h("span.kpi__vs", `vs ${x.baseline}`))))),
+      h("div.kpi.kpi--words",
+        h("div.kpi__wl", h("span", o.name)),
+        h("div.kpi__nums", o.items.map((x) => h("div.kpi__n",
+          h("span.kpi__num", x.text),
+          h("span.kpi__vs", x.label)))))),
+    h("figcaption.kpis__cap", h("span.key.key--agent"), rob.system, h("span.kpis__dot", " · "), rob.caption));
+}
+
+/** Per group of databases, a small table: the four systems' total time, very slow runs and worst slowdown. */
+function robustTable(rob) {
+  const t = rob.table, cols = ["time", "slow", "worst"];
+  const group = (g) => h("div.rg",
+    h("div.rg__head", h("h4.rg__name", g.name), h("span.rg__line", keep(g.line)), h("span.rg__runs", g.runsText)),
+    h("table.rg__t",
+      h("thead", h("tr", h("th", { scope: "col", "aria-label": "System" }), cols.map((k) => h("th", { scope: "col" }, t.columns[k])))),
+      h("tbody", t.systems.map((s) => h(`tr.is-${s.id}`,
+        h("th", { scope: "row" }, h("span.rg__sys", ROBUST_KEY[s.id] ? h(`span.key.key--${ROBUST_KEY[s.id]}`) : h("span.key.key--none"), systemName(s.name, "rg__label"))),
+        cols.map((k) => { const c = g.cells[s.id][k]; return h(`td${c.best ? ".is-best" : ""}`, c.text, k === "worst" ? "×" : ""); }))))));
+  return h("section.card.rtab", { "aria-labelledby": "perf-rtab" },
+    h("h3.card__t#perf-rtab", t.title),
+    h("div.rtab__grid", t.groups.map(group)),
+    h("ul.rtab__notes", t.notes.map((n) => { const i = n.indexOf(": "); return h("li", h("strong", n.slice(0, i + 1)), n.slice(i + 1)); })));
+}
+
+/** Per part of the databases: the share of runs in which the specialized code is faster than DuckDB. */
+function sharesCard(rob) {
+  const sh = rob.shares;
+  return h("section.card.shares", { "aria-labelledby": "perf-shares" },
+    h("h3.card__t#perf-shares", sh.title),
+    h("div.shares__grid", sh.parts.map((p) => h("div.tot",
+      h("h4.tot__wl", h("span", keep(p.name)), h("span.tot__scale", p.runsText)),
+      h("ul.tot__bars", sh.series.map((x) => {
+        const v = p.values[x.id];
+        return h(`li.tbar.is-${ROBUST_KEY[x.id]}`, systemName(x.name),
+          h("span.tbar__track", h("span.tbar__fill", { style: `--f: ${v.share}` }), h("span.tbar__val", `${v.text}%`)));
+      }))))),
+    h("p.ec-note", h("span.ec-note__info", icon("info")), h("span", sh.note)));
+}
+
 /* ---------------------------------------------------------------- template synthesis: headline */
 
 function headline(tpl) {
@@ -105,7 +168,7 @@ function totalsCard(tpl) {
   const groups = tpl.workloads.map((w) => {
     const rows = order.map(([key, label, ours]) => {
       const fill = h("span.tbar__fill"), value = h("span.tbar__val");
-      const name = ours ? h("span.tbar__label", h("span.tbar__ours", "GenDB-V"), h("span", label)) : h("span.tbar__label", label);
+      const name = systemName(ours ? `GenDB-V ${label}` : label);
       return { key, fill, value, el: h(`li.tbar.is-${key}`, name, h("span.tbar__track", fill, value)) };
     });
     return { w, rows, el: h("div.tot", h("h4.tot__wl", w.name, h("span.tot__scale", w.scale)), h("ul.tot__bars", rows.map((r) => r.el))) };
@@ -399,6 +462,13 @@ function engineChart(eng, panel) {
   return { el: box, start: () => { onWidth(box, draw); outside(box, () => { if (svg) pick(-1); }); } };
 }
 
+/** A link to a folder of the repository (its path in code type); the path alone while the repository link is not set. */
+function folderLink(folder) {
+  if (!folder) return null;
+  if (!LINKS.github) return h("code", folder);
+  return h("a.ec-note__link", { href: `${LINKS.github.replace(/\/+$/, "")}/tree/HEAD/${folder}`, target: "_blank", rel: "noopener" }, h("code", folder));
+}
+
 function engineCard(eng) {
   const charts = [];
   const panels = eng.panels.map((p) => {
@@ -421,7 +491,7 @@ function engineCard(eng) {
         h("span.legend__k", h("span.key.key--line"), "GenDB-V"),
         eng.baselines.map((b) => h("span.legend__k", h(`span.key.key--${BASE_KEYS[b.name]}`), b.name)))),
     h("div.engine__grid", panels),
-    h("p.ec-note", h("span.ec-note__key"), h("strong", eng.latest.label), h("span", eng.latest.note)));
+    h("p.ec-note", h("span.ec-note__key"), h("strong", eng.latest.label), h("span", eng.latest.note), folderLink(eng.latest.folder)));
   el.start = () => charts.forEach((c) => c.start());
   return el;
 }
@@ -429,7 +499,7 @@ function engineCard(eng) {
 /* ---------------------------------------------------------------- the page */
 
 export default function render({ data, path, params }) {
-  const tpl = data.templates, eng = data.engine;
+  const rob = data.robust, tpl = data.templates, eng = data.engine;
   const state = { threads: tpl.threads[0], vs: BASE_KEYS[tpl.baselines[0]] };
   const read = (p) => {
     if (tpl.threads.includes(p.get("threads"))) state.threads = p.get("threads");
@@ -454,19 +524,24 @@ export default function render({ data, path, params }) {
     history.replaceState(null, "", `#/performance/templates?threads=${state.threads}&vs=${state.vs}`);
   }
 
-  const ICONS = { engine: "cpu", templates: "file-code" };
+  const ICONS = { robust: "database", templates: "hard-drive", engine: "cpu" };
   const sections = {
-    engine: h("section.sec.sec--engine#engine", { "aria-labelledby": "perf-engine" },
-      head("engine", ICONS.engine, eng.title, eng.line),
-      engine),
+    robust: h("section.sec.sec--robust#robust", { "aria-labelledby": "perf-robust" },
+      head("robust", ICONS.robust, rob.title, rob.line),
+      robustHeadline(rob),
+      robustTable(rob),
+      sharesCard(rob)),
     templates: h("section.sec.sec--templates#templates", { "aria-labelledby": "perf-templates" },
       head("templates", ICONS.templates, tpl.title, tpl.line),
       headline(tpl),
       h("div.controls", threads),
       totals,
       queries),
+    engine: h("section.sec.sec--engine#engine", { "aria-labelledby": "perf-engine" },
+      head("engine", ICONS.engine, eng.title, eng.line),
+      engine),
   };
-  /** Scroll to the section an address names (#/performance/engine, #/performance/templates). */
+  /** Scroll to the section an address names (#/performance/robust, #/performance/templates, #/performance/engine). */
   const scroll = (p, smooth) => { if (sections[p[0]]) sections[p[0]].scrollIntoView({ behavior: smooth ? "smooth" : "auto" }); };
   const jump = h("nav.jump", { "aria-label": "Results" }, data.jump.map((j) => h("a.jump__card", {
     href: `#/performance/${j.id}`,

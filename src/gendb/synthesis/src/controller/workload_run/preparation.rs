@@ -170,6 +170,29 @@ pub fn prepare_flat_capture(request: &WorkloadRequest, root: &Path, parser: &Sql
     Ok((statements.swap_remove(0).1, data))
 }
 
+/// Steps 1 and 2 only, for `gendb prepare-designed-storage`: every statement translated (a refused one recorded as any
+/// run records it) and the capture of every column of every table (what any stored builder may read, so no build
+/// extends it); no preflight, no reference, no author. Returns the accepted statements by request index, the refusal
+/// records by request index, and the data.
+pub fn prepare_statements_capture(request: &WorkloadRequest, root: &Path, parser: &SqlParser) -> Result<(Vec<(usize, Statement)>, Vec<(usize, Value)>, PreparedData), WorkloadError> {
+    let mut outcomes: Vec<Option<PreparedQuery>> = request.queries.iter().map(|_| None).collect();
+    let statements = translate_statements(request, root, parser, &mut outcomes)?;
+    let (mut demand, statements) = column_demand(request, root, statements, &mut outcomes)?;
+    if statements.is_empty() {
+        return Err(WorkloadError::invalid("no statement of the request was accepted, so the dataset schema is not known"));
+    }
+    for table in &request.dataset.tables {
+        let every: Vec<usize> = (0..table.fields.len()).collect();
+        demand.add_columns(&request.dataset, &table.name, &every).map_err(WorkloadError::Preparation)?;
+    }
+    let data = prepare_data(request, root, &demand)?;
+    let refused = outcomes.into_iter().enumerate().filter_map(|(index, outcome)| match outcome {
+        Some(PreparedQuery::Refused(record)) => Some((index, record)),
+        _ => None,
+    });
+    Ok((statements, refused.collect(), data))
+}
+
 /// What opening one statement's session reads (shared by the concurrent opens).
 struct SessionContext<'a> {
     request: &'a WorkloadRequest,

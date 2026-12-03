@@ -202,7 +202,11 @@ mod tests {
         let started = std::time::Instant::now();
         let mut x = 0u64;
         while started.elapsed() < std::time::Duration::from_millis(300) {
-            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            // Many steps per clock read: the loop's time is in this executable's code whatever a clock read costs on
+            // the host (its vDSO and C library code are other objects).
+            for _ in 0..100_000 {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
         }
         let samples = sampler.end_call();
         assert!(samples.taken > 10, "{samples:?}");

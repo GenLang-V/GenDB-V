@@ -89,6 +89,25 @@
 }
 .page-home .speed__x { font-size: .66em; font-weight: var(--fw-semibold); margin-left: .04em; letter-spacing: 0; }
 .page-home .speedfig figcaption { font-size: var(--fs-14); color: var(--ink-2); }
+.page-home .speed__corner { font-size: var(--fs-15); font-weight: var(--fw-semibold); color: var(--ink); white-space: nowrap; }
+.page-home .speed__notes { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.page-home .speed__notes li { display: flex; align-items: center; gap: 10px; font-size: var(--fs-15); font-weight: var(--fw-medium); color: var(--ink-2); line-height: 1.35; }
+.page-home .speed__ni {
+  width: 26px; height: 26px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 14px;
+  color: var(--verified); background: var(--verified-bg);
+}
+
+/* examples of wrong answers in mature systems, under the correctness problem */
+.page-home .finds { display: grid; gap: 12px; padding-top: var(--sp-5); border-top: 1px solid var(--line); }
+.page-home .find code { font-size: .88em; padding: 1px 5px; border-radius: 5px; background: var(--surface); border: 1px solid var(--line); }
+.page-home .find { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; font-size: var(--fs-15); line-height: 1.45; color: var(--ink-2); }
+.page-home .find strong { color: var(--ink); font-weight: var(--fw-semibold); }
+.page-home .find__icon {
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; margin-top: 1px;
+  color: var(--warm); background: var(--warm-bg);
+}
+.page-home .find__link { display: inline-flex; align-items: center; gap: 3px; color: var(--ink); font-weight: var(--fw-semibold); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.page-home .find__link .ic { font-size: 14px; }
 
 /* the guarantees */
 .page-home .gs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sp-3); }

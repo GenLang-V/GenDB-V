@@ -1,0 +1,17 @@
+{
+ "keys": "sparse_shuffled",
+ "fanout": "uniform7",
+ "lines_per_order": 4.0,
+ "lineitem_order": "random",
+ "modes": [
+  "AIR",
+  "FOB",
+  "MAIL",
+  "RAIL",
+  "REG AIR",
+  "SHIP",
+  "TRUCK"
+ ],
+ "commit_off": "(1 + ((r >> 8) % 10)::INTEGER)",
+ "receipt_off": "(12 + ((r >> 20) % 20)::INTEGER)"
+}

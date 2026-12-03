@@ -18,7 +18,7 @@
 //! primary, scale, first scale, library and training facts; then from the run's records: `head`, `side_origin` (the
 //! root's record of its side, `version.json` `workloads.<name>.origin` of `v000`), the head's `cells` and `score` (null
 //! for a check workload), `totals_ms` and `targets_ms` (the head's totals and the faster baseline's per worker count,
-//! scored as `engine::score` scores them), `budget` (`exempt` for a check workload), `serving_bytes`, `general` (its
+//! scored as `evaluation::score` scores them), `budget` (`exempt` for a check workload), `serving_bytes`, `general` (its
 //! own module, inherited and family storages, plans), and `last_race` (counted and kept) or `last_check` (check). The
 //! combined score is the head's (`version.json` `combined_score`) with `head`.
 
@@ -27,8 +27,9 @@ use super::root::OutOfTheBox;
 use crate::controller::records::read_json;
 use crate::controller::request::{MemberRole, Seed, SeedVersion};
 use crate::engine::role::{EngineBench, EngineInputs, FirstScale};
-use crate::engine::score::{CellResult, score};
-use crate::engine::totals::Baselines;
+use crate::evaluation::baselines::Baselines;
+use crate::evaluation::cell::CellResult;
+use crate::evaluation::score::score;
 use crate::engine::tree::{ROOT_VERSION, VersionTree, node_directory};
 use crate::prompts::engine_contract::WorkloadRole;
 use gendb_artifacts::ContentId;
@@ -164,7 +165,7 @@ fn member_entry(engine_dir: &Path, head: Option<&str>, root: &Value, m: &ViewMem
     let cells: Option<Vec<CellResult>> = record.as_ref().and_then(|r| r.cells.as_ref()).and_then(|f| read_json(f).ok()).filter(|_| !check);
     // The head's totals and the faster baseline's per worker count, as the score counts them.
     let scored = cells.as_ref().and_then(|c| score(&m.baselines, &m.timing_binding, &m.workers, m.call_limit_ns.max(1), c).ok());
-    let per_workers = |value: &dyn Fn(&crate::engine::score::WorkerScore) -> u64| -> Value {
+    let per_workers = |value: &dyn Fn(&crate::evaluation::score::WorkerScore) -> u64| -> Value {
         scored.as_ref().map_or(Value::Null, |s| Value::Object(s.workers.iter().map(|ws| (ws.workers.to_string(), json!(value(ws) as f64 / 1e6))).collect()))
     };
     let reads_only_plain = record.as_ref().map(|r| !r.uses.is_empty() && r.uses.iter().all(|u| w.plain_storages.contains(&u.package)));

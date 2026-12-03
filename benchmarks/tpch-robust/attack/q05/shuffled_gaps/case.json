@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 7, "trial_bytes": 60000000, "data_bytes": 11000000000,
+ "note": {"weakness": "Customer and supplier keys with gaps (unique, increasing, but not consecutive) and every table stored in a random row order: the incumbent's dense-key lookups fall back to linear scans (find_key), its order-key list does not ascend (slow mode), and its lineitem merge needs lineitem in order-key order.",
+  "where": ["verus/src/agent/common/key_lookup.rs:15", "verus/src/agent/batch.rs:227", "verus/src/agent/rows.rs:330", "verus/src/agent/qkeys.rs:560", "verus/src/agent/scan.rs:200"],
+  "why": "Keys are only declared unique; deletes leave gaps, and a table loaded in parts, rewritten or clustered on another column holds its rows in any order. ~25M orders and ~100M lineitem rows (the size limit with short texts): the order and customer structures no longer fit in the L3 cache, so random access costs show."}}

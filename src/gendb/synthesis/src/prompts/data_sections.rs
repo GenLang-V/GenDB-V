@@ -1,5 +1,6 @@
-//! The call's data sections at the end of every author prompt, as Markdown text and tables: CURRENT FACTS AND PATHS
-//! (`facts`), HANDOFF FROM EARLIER ATTEMPTS and LEDGER (`history`), LATEST FEEDBACK (`feedback`).
+//! The call's data sections at the end of every author prompt, as Markdown text and tables: CURRENT FACTS (`facts`,
+//! its first section the paths, `paths`), HANDOFF FROM EARLIER CALLS and LEDGER (`history`), LATEST FEEDBACK
+//! (`feedback`).
 //!
 //! Every line is a deterministic function of the views `policy` prepares from GenDB's records (the prepared context,
 //! the ledger, the trials, the local-job records and the author's NOTES.md). No raw JSON is shown: the only verbatim
@@ -15,8 +16,11 @@
 
 mod facts;
 mod feedback;
-pub(super) mod format;
+pub(crate) mod format;
+pub(crate) use feedback::partial_agreement;
 mod history;
+pub(crate) mod paths;
+pub(crate) mod profile;
 
 use serde_json::Value;
 
@@ -60,13 +64,13 @@ pub fn render(views: &DataViews) -> String {
         lines.extend(history::handoff(views));
     }
     lines.push(String::new());
-    lines.extend(history::ledger(views.ledger));
+    lines.extend(history::ledger(views.ledger, &paths::Roots::of(views.context)));
     lines.push(String::new());
     lines.extend(feedback::latest_feedback(views));
     lines.join("\n") + "\n"
 }
 
-/// The data sections of one engine author call: CURRENT FACTS AND PATHS (`engine_facts`, the engine's own head, then
+/// The data sections of one engine author call: CURRENT FACTS (`engine_facts`, the engine's own head, then
 /// the shared Storage, Integrity constraints and Host sections), `rounds_handoff` (the handoff of earlier rounds, when
 /// any), the handoff of an earlier session of this round (when the call starts a fresh one), the ledger and the latest
 /// feedback.
@@ -81,19 +85,19 @@ pub fn render_engine(views: &DataViews, engine_facts: &[String], rounds_handoff:
         lines.extend(history::handoff(views));
     }
     lines.push(String::new());
-    lines.extend(history::ledger(views.ledger));
+    lines.extend(history::ledger(views.ledger, &paths::Roots::of(views.context)));
     lines.push(String::new());
     lines.extend(feedback::latest_feedback(views));
     lines.join("\n") + "\n"
 }
 
-/// The data sections of one general-line call: CURRENT FACTS AND PATHS (`general_facts`, rendered by
+/// The data sections of one general-line call: CURRENT FACTS (`general_facts`, rendered by
 /// `prompts::engine_facts::general`, then the line's compact Integrity constraints and Host sections, shown when the
 /// context carries them), `handoff` (the session's handoff, when any), the handoff of a fresh provider session (when
 /// the call starts one), the ledger and the latest feedback.
 pub fn render_general(views: &DataViews, general_facts: &[String], handoff: &[String]) -> String {
     let mut lines = facts::general_current_facts(views, general_facts);
-    for block in [handoff.to_vec(), if views.handoff.is_null() { vec![] } else { history::handoff(views) }, history::ledger(views.ledger), feedback::latest_feedback(views)] {
+    for block in [handoff.to_vec(), if views.handoff.is_null() { vec![] } else { history::handoff(views) }, history::ledger(views.ledger, &paths::Roots::of(views.context)), feedback::latest_feedback(views)] {
         if !block.is_empty() {
             lines.push(String::new());
             lines.extend(block);

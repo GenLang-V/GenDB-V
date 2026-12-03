@@ -3,11 +3,12 @@
 //! valid on every return path; the OS reclaims them when the child exits. Only [`super::child`] calls these, and
 //! only inside the worker process.
 
+use super::calling_thread::MappedRegion;
 use super::error::WorkerError;
 use super::protocol::{InlineColumn, InlineElem, MappedStorageUse, StorageUseInput, WorkerInput};
 use crate::abi::{MappedParts, PartDescriptor, StatementArgument};
 use gendb_storage::io::{
-    NATIVE_TYPE_I32, NATIVE_TYPE_I64, NATIVE_TYPE_I128, NATIVE_TYPE_UTF8, NativeColumn, PartAccess, SourceColumns,
+    MappedPartFiles, NATIVE_TYPE_I32, NATIVE_TYPE_I64, NATIVE_TYPE_I128, NATIVE_TYPE_UTF8, NativeColumn, PartAccess, SourceColumns,
 };
 use std::path::Path;
 
@@ -40,10 +41,11 @@ pub(super) fn retained_bindings(bindings: &[Vec<StatementArgument>]) -> &'static
     Box::leak(bindings.to_vec().into_boxed_slice())
 }
 
-/// The part lists of a v4 query's storage uses, in use order, and what each use mapped.
+/// The part lists of a v4 query's storage uses, in use order, what each use mapped, and every mapped part's bytes.
 pub(super) struct RetainedStorageUses {
     pub part_lists: &'static [&'static [PartDescriptor]],
     pub mapped: Vec<MappedStorageUse>,
+    pub regions: Vec<MappedRegion>,
 }
 
 /// Map every storage use's parts directory read-only with the kernel advice `access` (no part payload is read
@@ -54,6 +56,7 @@ pub(super) fn retained_storage_uses(
 ) -> Result<RetainedStorageUses, WorkerError> {
     let mut part_lists = vec![];
     let mut mapped = vec![];
+    let mut regions = vec![];
     for use_input in uses {
         let parts: &'static MappedParts = retained(MappedParts::open(&use_input.parts_directory, access)?);
         let manifest = parts.files().manifest();
@@ -62,9 +65,35 @@ pub(super) fn retained_storage_uses(
             parts: manifest.parts.len() as u64,
             storage_bytes: manifest.storage_bytes,
         });
+        regions.extend(regions_of(parts.files())?);
         part_lists.push(parts.descriptors());
     }
-    Ok(RetainedStorageUses { part_lists: Box::leak(part_lists.into_boxed_slice()), mapped })
+    Ok(RetainedStorageUses { part_lists: Box::leak(part_lists.into_boxed_slice()), mapped, regions })
+}
+
+/// A second, temporary read-only mapping of every storage use's parts (no kernel advice, nothing dropped from the page
+/// cache), and the regions of its parts: for looking at the stored pages without touching the mappings the calls read
+/// (`super::calling_thread`). Dropping the mappings unmaps them.
+pub(super) fn temporary_storage_mappings(uses: &[StorageUseInput]) -> Result<(Vec<MappedPartFiles>, Vec<MappedRegion>), WorkerError> {
+    let mut files = vec![];
+    let mut regions = vec![];
+    for use_input in uses {
+        let mapped = MappedPartFiles::open(&use_input.parts_directory, &gendb_storage::io::PartAccess::default())?;
+        regions.extend(regions_of(&mapped)?);
+        files.push(mapped);
+    }
+    Ok((files, regions))
+}
+
+/// Every part's mapping in `files`: its first byte and its length in bytes.
+fn regions_of(files: &MappedPartFiles) -> Result<Vec<MappedRegion>, WorkerError> {
+    files
+        .parts()
+        .map(|part| {
+            let len = usize::try_from(part.len).map_err(|_| WorkerError::Request("a part's length exceeds the address space"))?;
+            Ok(MappedRegion { start: part.data as usize, bytes: part.elem.extent(len)? })
+        })
+        .collect()
 }
 
 /// `value` for the rest of the process (loaded libraries are never unloaded; mappings are never released).

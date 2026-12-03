@@ -104,8 +104,8 @@ fn cost_receipt_survives_subprocess_failure_and_wall_guard() {
     }
 }
 
-/// I2 (q3-run-01 query call 2): the MCP server connected but its tools were absent from the provider init event; the
-/// whole call was paid for and only then refused. The call now stops at that event, as it does for another model.
+/// The MCP server connected but its tools were absent from the provider init event: the call stops at that event, as
+/// it does for another model, rather than being paid for whole and only then refused.
 #[test]
 fn disqualifying_init_event_stops_the_call_before_its_paid_work() {
     let root = scratch("init-stop");
@@ -190,7 +190,7 @@ fn activity_adapter_versions_are_explicit() {
     }
 }
 
-/// The installed guardian of a real invocation passes the guardian's 13 unpaid subprocess cases, run by the fake
+/// The installed guardian of a real invocation passes the guardian's 17 unpaid subprocess cases, run by the fake
 /// provider itself through `CLAUDE_CODE_SHELL` (exactly the wrapper and environment the provider receives).
 #[test]
 fn activity_shell_guardian_lifecycle_inside_an_invocation() {
@@ -212,7 +212,7 @@ sys.exit(check.returncode)"#,
     // The fixture result has no `modelUsage`: the refused outcome also names the incomplete token usage.
     assert_eq!(r.outcome, "transport_error: successful result without model/init or successful exit; incomplete token usage", "{report}");
     let summary: Value = serde_json::from_str(report.lines().last().unwrap()).unwrap();
-    assert_eq!((summary["status"].clone(), summary["cases"].clone(), summary["paid_calls"].clone()), (json!("passed"), json!(13), json!(0)));
+    assert_eq!((summary["status"].clone(), summary["cases"].clone(), summary["paid_calls"].clone()), (json!("passed"), json!(17), json!(0)));
     let activity = &read(&root.join("call/invocation.json"))["tool_activity"];
     assert_eq!((activity["default_timeout_ms"].clone(), activity["max_timeout_ms"].clone()), (json!(42000), json!(42000)));
 }
@@ -233,9 +233,9 @@ assert cfg['command']=='/usr/bin/gendb-fixture' and cfg['args'][:2]==['author-to
 assert os.environ['CLAUDE_CODE_DISABLE_AUTO_MEMORY']=='1' and os.environ['ANTHROPIC_SMALL_FAST_MODEL']==expected
 assert pathlib.Path(os.environ['TMPDIR'])==pathlib.Path(args[args.index('--mcp-config')+1]).parent
 if 'CLAUDE_CODE_SHELL' in os.environ:
-    # Model inference holds no activity lease; each shell tool call acquires its own.
+    # Model inference holds no shell lease; each shell tool call acquires its own.
     wrapper=pathlib.Path(os.environ['CLAUDE_CODE_SHELL'])
-    lock=json.loads((wrapper.parent/'activity-config.json').read_text())['activity_lock']
+    lock=json.loads((wrapper.parent/'activity-config.json').read_text())['shell_lock']
     with open(lock,'a') as fd: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
     assert 'CLAUDE_CODE_SHELL_PREFIX' not in os.environ
     assert subprocess.check_output([str(wrapper),'-c','printf shell-ok'])==b'shell-ok'
@@ -289,7 +289,11 @@ fn one_session_continues_across_calls_with_bash_leases_and_session_scoped_receip
     let invocation = read(&root.join("call2/invocation.json"));
     assert_eq!(invocation["usage_scope"], "session");
     assert_eq!((invocation["tool_activity"]["default_timeout_ms"].clone(), invocation["tool_activity"]["max_timeout_ms"].clone()), (json!(5000), json!(5000)));
-    assert_eq!(invocation["session_environment"]["variables"], json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1","ANTHROPIC_SMALL_FAST_MODEL":"claude-opus-5-5","DISABLE_AUTOUPDATER":"1"}));
+    let mut variables = invocation["session_environment"]["variables"].clone();
+    // With the pinned toolchain installed, its `bin` comes first on the author's PATH.
+    let path = variables.as_object_mut().unwrap().remove("PATH");
+    assert!(path.as_ref().is_none_or(|p| p.as_str().is_some_and(|p| p.ends_with("/bin:$PATH"))), "{path:?}");
+    assert_eq!(variables, json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1","ANTHROPIC_SMALL_FAST_MODEL":"claude-opus-5-5","DISABLE_AUTOUPDATER":"1"}));
     let argv: Vec<String> = serde_json::from_value(invocation["argv"].clone()).unwrap();
     assert_eq!(argv[argv.iter().position(|a| a == "--allowedTools").unwrap() + 1], local_tool_names().join(","));
     assert_eq!(argv[argv.len() - 2..], ["--resume".to_string(), "same-session".into()]);

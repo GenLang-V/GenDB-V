@@ -1,6 +1,7 @@
 //! Build records: what one Verus invocation verified and compiled, and whether that evidence is admissible.
 
 use super::{RecordError, read_record, rejected};
+use crate::canonical_json::sha256;
 use crate::content_id::ContentId;
 use crate::object_store::ObjectStore;
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,9 @@ pub const VERUS_BUILD_KIND: &str = "gendb.verus.build.v1";
 pub const VERUS_IMPLEMENTATION_KIND: &str = "gendb.verus.implementation.v1";
 
 /// Options of the pinned Verus release (`rust_verify/src/config.rs`) that restrict or skip verification or checks,
-/// or replace the pinned vstd. The toolchain wrapper never passes them; admission refuses a stored argv naming any.
+/// or replace the pinned vstd. The toolchain wrapper never passes them; admission refuses a stored argv naming any,
+/// except the one import of the runtime crate by a crate on the pool runtime ([`runtime_import`]: exactly
+/// `--import gendb_rt=<dir>/gendb_rt.vir` and `--extern gendb_rt=<dir>/libgendb_rt.rlib`).
 pub const VERUS_PARTIAL_OPTIONS: &[&str] = &[
     "--no-verify", "--verify-only-module", "--verify-module", "--verify-function", "--verify-root",
     "--no-lifetime", "--no-erasure-check", "--no-trait-conflicts", "--no-external-by-default",
@@ -21,6 +24,70 @@ pub const VERUS_PARTIAL_OPTIONS: &[&str] = &[
 
 /// Flags an admissible build invocation must pass: full checking, compilation, machine-readable results.
 const REQUIRED_BUILD_FLAGS: [&str; 3] = ["--no-cheating", "--compile", "--output-json"];
+
+/// The trusted runtime crate a crate on the pool runtime imports (query entries v6 and v7).
+pub const RUNTIME_CRATE: &str = "gendb_rt";
+/// The TCB item that names the runtime crate of a build on the pool runtime, with its identity (`<file> sha256 <hex>`
+/// for both files the build imports).
+pub const PARALLEL_RUNTIME_ITEM: &str = "parallel_runtime";
+/// The runtime crate's two files, as a build imports them.
+const RUNTIME_FILES: [(&str, &str); 2] = [("--import", "gendb_rt.vir"), ("--extern", "libgendb_rt.rlib")];
+
+/// The runtime crate an argv imports: `Some((positions of its four arguments, its two files))` for exactly one
+/// `--import gendb_rt=<dir>/gendb_rt.vir` and one `--extern gendb_rt=<dir>/libgendb_rt.rlib` of the same directory,
+/// `None` for an argv with neither option. Any other `--import` or `--extern` (another crate such as `vstd`, another
+/// file, two directories, a repetition, a missing value) is refused.
+pub fn runtime_import(argv: &[String]) -> Result<Option<(Vec<usize>, [PathBuf; 2])>, RecordError> {
+    let refuse = |why: String| Err(RecordError::BuildEvidence(format!("verus build imports a crate it may not: {why}")));
+    let mut positions = Vec::new();
+    let mut files: [Option<PathBuf>; 2] = [None, None];
+    for (i, arg) in argv.iter().enumerate() {
+        let Some(k) = RUNTIME_FILES.iter().position(|(option, _)| arg == option) else {
+            if arg.starts_with("--import=") || arg.starts_with("--extern=") {
+                return refuse(arg.clone());
+            }
+            continue;
+        };
+        let (option, file) = RUNTIME_FILES[k];
+        let value = argv.get(i + 1).map(String::as_str).unwrap_or_default();
+        let path = match value.strip_prefix(&format!("{RUNTIME_CRATE}=")) {
+            Some(path) if Path::new(path).file_name().is_some_and(|name| name == file) => PathBuf::from(path),
+            _ => return refuse(format!("{option} {value}")),
+        };
+        if files[k].replace(path).is_some() {
+            return refuse(format!("{option} given twice"));
+        }
+        positions.extend([i, i + 1]);
+    }
+    match files {
+        [None, None] => Ok(None),
+        [Some(vir), Some(rlib)] if vir.parent() == rlib.parent() => Ok(Some((positions, [vir, rlib]))),
+        _ => refuse("the runtime crate's two files are not given together from one directory".into()),
+    }
+}
+
+/// A build on the pool runtime imports exactly the runtime crate its TCB record names: both imported files have the
+/// SHA-256 the TCB item [`PARALLEL_RUNTIME_ITEM`] records. A build without the import has no such item.
+fn check_runtime_files(store: &ObjectStore, build: &VerusBuildV1, files: Option<&[PathBuf; 2]>) -> Result<(), RecordError> {
+    let tcb: VerusTcbV1 = read_record(store, build.tcb, VERUS_TCB_KIND)?;
+    let item = tcb.items.iter().find(|item| item.id == PARALLEL_RUNTIME_ITEM);
+    match (files, item) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(RecordError::BuildEvidence("the TCB names a runtime crate that the verus build does not import".into())),
+        (Some(_), None) => Err(RecordError::BuildEvidence("the verus build imports the runtime crate, and its TCB names none".into())),
+        (Some(files), Some(item)) => {
+            for file in files {
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let bytes = std::fs::read(file).map_err(|error| RecordError::io(file, error))?;
+                let recorded = format!("{name} sha256 {}", sha256(&bytes).to_hex());
+                if !item.identity.contains(&recorded) {
+                    return Err(RecordError::BuildEvidence(format!("the imported {name} is not the runtime crate the TCB names ({})", item.identity)));
+                }
+            }
+            Ok(())
+        }
+    }
+}
 
 /// One trusted component of the claim (its stated reason for being trusted).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,8 +198,12 @@ impl VerusBuildV1 {
 /// Derived from the stored argv, whose only admissible shape is the one `gendb_verification::verus::verus_args`
 /// writes: the crate root, `--edition=2021`, `--crate-type=cdylib`, `--crate-name=<name>`, `--no-cheating`,
 /// `--output-json`, `--error-format=json`, `-C opt-level=<n>`, optionally `-C target-cpu=<cpu>` and `--num-threads <n>`,
-/// and `--compile -o <library>`. Any other argument (for example `--cfg`, `--extern`, `-Z`, `--edition=2018`) refuses the
-/// build. Excluded from the comparison, with the reason: the crate root, library and temporary paths and the crate
+/// `--compile -o <library>`, and for a crate on the pool runtime the import of the runtime crate ([`runtime_import`]).
+/// Any other argument (for example `--cfg`, another `--extern`, `-Z`, `--edition=2018`) refuses the build. Excluded from
+/// the comparison, with the reason: the import of the runtime crate (its items live in the namespace `gendb_rt`, which
+/// no closure file names and author files may not name (refusal rule `direct_thread`), and it implements no trait for a
+/// type it does not define, so it cannot change what closure text means; its identity is checked against the build's
+/// TCB record instead); the crate root, library and temporary paths and the crate
 /// name (locations and the per-kind name; checked text cannot observe them: author code may invoke only the audited
 /// macros of the refusal list's allowlist, which excludes `module_path!`, `file!`, `env!` and `cfg!`, and framework text
 /// uses none); `--num-threads` (verifier parallelism); and the codegen options `opt-level`/`target-cpu`, which act after
@@ -153,7 +224,8 @@ impl VerusCheckConfigurationV1 {
     /// The configuration of `build`, refusing any argument outside the admissible argv shape.
     pub fn of_build(build: &VerusBuildV1) -> Result<Self, RecordError> {
         let mut options = Vec::new();
-        let mut args = build.argv.iter().skip(1);
+        let imported = runtime_import(&build.argv)?.map(|(positions, _)| positions).unwrap_or_default();
+        let mut args = build.argv.iter().enumerate().skip(1).filter(|(i, _)| !imported.contains(i)).map(|(_, arg)| arg);
         while let Some(arg) = args.next() {
             let arg = arg.as_str();
             match arg {
@@ -240,7 +312,8 @@ pub fn publish_build(store: &ObjectStore, input: VerusBuildInput<'_>) -> Result<
 }
 
 /// Check the stored evidence of one build: a candidate build; one invocation with `--no-cheating`, `--compile` and
-/// `--output-json`, no partial-verification option, exit 0; the stored raw output reporting success with zero errors,
+/// `--output-json`, no partial-verification option (the runtime crate's import aside, [`runtime_import`], whose files
+/// must be the ones the build's TCB record names), exit 0; the stored raw output reporting success with zero errors,
 /// a non-zero verified count, the entire crate verified and no encountered (VIR) error; the library stored whole.
 pub fn check_build_evidence(store: &ObjectStore, id: ContentId) -> Result<VerusBuildV1, RecordError> {
     let build: VerusBuildV1 = read_record(store, id, VERUS_BUILD_KIND)?;
@@ -252,12 +325,15 @@ pub fn check_build_evidence(store: &ObjectStore, id: ContentId) -> Result<VerusB
             return Err(RecordError::BuildEvidence(format!("verus build lacks {flag}")));
         }
     }
-    for arg in &build.argv {
+    let imported = runtime_import(&build.argv)?;
+    let positions = imported.as_ref().map(|(positions, _)| positions.as_slice()).unwrap_or_default();
+    for (_, arg) in build.argv.iter().enumerate().filter(|(i, _)| !positions.contains(i)) {
         let name = arg.split('=').next().unwrap_or(arg);
         if VERUS_PARTIAL_OPTIONS.contains(&name) {
             return Err(RecordError::BuildEvidence(format!("verus build used partial-verification option {name}")));
         }
     }
+    check_runtime_files(store, &build, imported.as_ref().map(|(_, files)| files))?;
     if build.exit_code != Some(0) {
         return Err(RecordError::BuildEvidence("verus build did not exit 0".into()));
     }
@@ -288,4 +364,86 @@ pub fn library_path(store: &ObjectStore, build: &VerusBuildV1) -> Result<PathBuf
         return Err(RecordError::BuildEvidence("stored verus library extent differs".into()));
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(extra: &[&str]) -> Vec<String> {
+        let base = ["/f/src/lib.rs", "--edition=2021", "--crate-type=cdylib", "--crate-name=gendb_query", "--no-cheating", "--output-json", "--error-format=json", "-C", "opt-level=3", "--num-threads", "8"];
+        base.iter().chain(extra).map(|a| a.to_string()).chain(["--compile".into(), "-o".into(), "/o/libgendb_query.so".into()]).collect()
+    }
+
+    const IMPORT: [&str; 4] = ["--import", "gendb_rt=/rt/d/gendb_rt.vir", "--extern", "gendb_rt=/rt/d/libgendb_rt.rlib"];
+
+    /// Exactly one import of the runtime crate's two files of one directory is admitted, and it is left out of the check
+    /// configuration; every other `--import`/`--extern` is refused.
+    #[test]
+    fn only_the_runtime_crate_may_be_imported() {
+        assert_eq!(runtime_import(&argv(&[])).unwrap(), None);
+        let (positions, files) = runtime_import(&argv(&IMPORT)).unwrap().unwrap();
+        assert_eq!((positions, files), (vec![11, 12, 13, 14], [PathBuf::from("/rt/d/gendb_rt.vir"), PathBuf::from("/rt/d/libgendb_rt.rlib")]));
+        for refused in [
+            &["--import", "vstd=/x/vstd.vir"][..],
+            &["--import", "gendb_rt=/rt/d/gendb_rt.vir"],
+            &["--import", "gendb_rt=/rt/d/gendb_rt.vir", "--extern", "gendb_rt=/rt/e/libgendb_rt.rlib"],
+            &["--import", "gendb_rt=/rt/d/other.vir", "--extern", "gendb_rt=/rt/d/libgendb_rt.rlib"],
+            &["--import", "gendb_rt=/rt/d/gendb_rt.vir", "--extern", "gendb_rt=/rt/d/libgendb_rt.rlib", "--extern", "gendb_rt=/rt/d/libgendb_rt.rlib"],
+            &["--extern", "other=/rt/d/libgendb_rt.rlib", "--import", "gendb_rt=/rt/d/gendb_rt.vir"],
+            &["--import=gendb_rt=/rt/d/gendb_rt.vir"],
+            &["--import"],
+        ] {
+            assert!(runtime_import(&argv(refused)).is_err(), "{refused:?}");
+        }
+        let build = |argv: Vec<String>| VerusBuildV1 {
+            purpose: VerusBuildPurposeV1::Candidate,
+            provider_identity: "verus".into(),
+            argv,
+            environment: BTreeMap::new(),
+            exit_code: Some(0),
+            frozen_directory: "/f".into(),
+            sources: vec![],
+            verus_output: crate::canonical_json::sha256(b"o"),
+            library: crate::canonical_json::sha256(b"l"),
+            library_bytes: 0,
+            wall_ns: 0,
+            tcb: crate::canonical_json::sha256(b"t"),
+        };
+        let (with, without) = (VerusCheckConfigurationV1::of_build(&build(argv(&IMPORT))).unwrap(), VerusCheckConfigurationV1::of_build(&build(argv(&[]))).unwrap());
+        assert_eq!(with, without, "a storage build and a query build on the pool compare equal");
+        assert!(VerusCheckConfigurationV1::of_build(&build(argv(&["--extern", "x=/y/libx.rlib"]))).is_err());
+    }
+
+    /// A build on the pool imports exactly the runtime crate its TCB names: both files hash to the item's identity; a
+    /// changed file, a TCB without the item, or the item without an import is refused.
+    #[test]
+    fn the_imported_runtime_crate_is_the_one_the_tcb_names() {
+        let tmpdir = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR"));
+        let root = tmpdir.join(format!("gendb-artifacts-runtime-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = ObjectStore::open(root.join("library")).unwrap();
+        let dir = root.join("rt");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (vir, rlib) = (dir.join("gendb_rt.vir"), dir.join("libgendb_rt.rlib"));
+        std::fs::write(&vir, b"vir").unwrap();
+        std::fs::write(&rlib, b"rlib").unwrap();
+        let hash = |bytes: &[u8]| sha256(bytes).to_hex();
+        let item = VerusTrustedItemV1 { id: PARALLEL_RUNTIME_ITEM.into(), item: "gendb_rt".into(),
+            identity: format!("sources sha256 x; gendb_rt.vir sha256 {}; libgendb_rt.rlib sha256 {}", hash(b"vir"), hash(b"rlib")), reason: "r".into() };
+        let tcb = |items: Vec<VerusTrustedItemV1>| store.put(1, VERUS_TCB_KIND, &VerusTcbV1 { items, refusal_rules: serde_json::json!([]) }).unwrap();
+        let build = |tcb| VerusBuildV1 {
+            purpose: VerusBuildPurposeV1::Candidate, provider_identity: "v".into(), argv: vec![], environment: BTreeMap::new(), exit_code: Some(0),
+            frozen_directory: "/f".into(), sources: vec![], verus_output: sha256(b"o"), library: sha256(b"l"), library_bytes: 0, wall_ns: 0, tcb,
+        };
+        let files = [vir.clone(), rlib.clone()];
+        let (with_item, without_item) = (build(tcb(vec![item])), build(tcb(vec![])));
+        assert!(check_runtime_files(&store, &with_item, Some(&files)).is_ok());
+        assert!(check_runtime_files(&store, &without_item, None).is_ok());
+        assert!(check_runtime_files(&store, &without_item, Some(&files)).is_err(), "an import the TCB does not name");
+        assert!(check_runtime_files(&store, &with_item, None).is_err(), "a TCB item without the import");
+        std::fs::write(&rlib, b"other").unwrap();
+        assert!(check_runtime_files(&store, &with_item, Some(&files)).is_err(), "a changed file");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

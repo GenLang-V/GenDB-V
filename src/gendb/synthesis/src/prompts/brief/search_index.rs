@@ -57,8 +57,8 @@ pub struct ReuseLibrary<'a> {
 }
 
 impl ReuseLibrary<'_> {
-    /// The name authors see (`origin.reuse_library`): the directory holding the library (`tpch-sf100-single-copy` for
-    /// `<...>/tpch-sf100-single-copy/library`), not its path, since the library itself is no author input.
+    /// The name authors see (`origin.reuse_library`): the directory holding the library (`earlier-run` for
+    /// `<...>/earlier-run/library`), not its path, since the library itself is no author input.
     fn label(&self) -> String {
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
         self.path.parent().and_then(name).or_else(|| name(self.path)).unwrap_or_else(|| "reuse".into())

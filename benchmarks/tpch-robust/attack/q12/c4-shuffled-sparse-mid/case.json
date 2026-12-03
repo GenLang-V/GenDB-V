@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 11,
+ "trial_bytes": 20000000,
+ "data_bytes": 1600000000,
+ "note": {
+  "weakness": "orders keys sparse over the i64 range (runs of +1, jumps up to 2^40, negative keys) in shuffled row order, lineitem in random order, every line passes ship<commit<receipt, ~4% of lineitem qualifies (~0.67M rows): the model of o_orderkey fails and the join path must hold many qualifying keys",
+  "where": [
+   "verus/src/agent/qual.rs:1499 count_join filter size",
+   "verus/src/agent/qual.rs:1566 FILTER_WORDS",
+   "verus/src/agent/fidx.rs build_fidx"
+  ],
+  "why": "a table rewritten or loaded in parts loses key order; keys from another key generator are sparse. With more than ~0.5M qualifying rows the per-task filter cap (16 MB over all tasks, 512 KB per task at 32 workers) turns the key filter off and the join path indexes every orders row (hashed: sparse keys). 1.6 GB of text (the session's free case disk bounds it) gives ~4.1M orders / ~16.4M lines: still above the filter cap at 32 workers, and the orders key column (33 MB) and lineitem date columns (200 MB) are beyond the 22 MB L3"
+ }
+}

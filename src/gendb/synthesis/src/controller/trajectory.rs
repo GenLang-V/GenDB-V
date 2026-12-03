@@ -74,6 +74,41 @@ fn call_jobs(call_dir: &Path) -> Result<Vec<(PathBuf, Value)>, RecordError> {
     Ok(records)
 }
 
+/// The local jobs of the call directory `call_dir` that have no result (jobs a stopped run lost, so
+/// that the next call's prompt can name them): a job folder `<NNNN>-<job_name>` with its request and no final
+/// `result.json` (started, never ended), and a job call the tool server recorded as sent (`tools::mcp::SENT_PREFIX`)
+/// whose answer never came back and whose job has no folder (never started). Each `{job_name, action, case, started}`,
+/// in the order the calls were sent.
+pub fn lost_jobs(call_dir: &Path) -> Vec<Value> {
+    let jobs = call_dir.join("local-jobs");
+    let Ok(entries) = fs::read_dir(&jobs) else { return vec![] };
+    let mut folders = vec![];
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let request: Value = records::read_json(&path.join("request.json")).unwrap_or(Value::Null);
+        if request.is_null() {
+            continue;
+        }
+        let ended = records::read_json::<Value>(&path.join("result.json")).is_ok_and(|r| r["status"] == "completed" || r["status"] == "refused");
+        folders.push((request, ended));
+    }
+    let entry = |job_name: &Value, action: &Value, case: &Value, started: bool, received: &Value| {
+        json!({"job_name":job_name,"action":action,"case":case,"started":started,"received_unix_ms":received})
+    };
+    let mut lost: Vec<Value> = folders
+        .iter()
+        .filter(|(_, ended)| !ended)
+        .map(|(request, _)| entry(&request["arguments"]["job_name"], &request["action"], &request["arguments"]["case"], true, &request["received_unix_ms"]))
+        .collect();
+    for (_, sent) in crate::tools::mcp::sent_records(&jobs) {
+        let started = folders.iter().any(|(request, _)| request["received_unix_ms"] == sent["received_unix_ms"] && request["arguments"]["job_name"] == sent["job_name"]);
+        if sent["answered_unix_ms"].is_null() && !started {
+            lost.push(entry(&sent["job_name"], &sent["tool"], &sent["arguments"]["case"], false, &sent["received_unix_ms"]));
+        }
+    }
+    lost.sort_by_key(|job| job["received_unix_ms"].as_u64().unwrap_or(0));
+    lost
+}
+
 /// Summarize the author-local job records of the calls `include` selects (by call number).
 pub fn local_job_summary(layout: &RunLayout, include: impl Fn(u64) -> bool) -> Result<LocalJobSummary, RecordError> {
     let mut summary = LocalJobSummary { latest: Value::Null, ..Default::default() };
@@ -111,9 +146,14 @@ fn local_trial_entry(call: &str, record: &Value, path: &Path) -> Value {
     let job = path.parent().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()).unwrap_or_default();
     // The job's request names the workload statement of a diagnostic query (workload role only).
     let request: Value = path.parent().and_then(|dir| fs::read(dir.join("request.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // A held case's name as its argument names it (its folder's name); an A/B trial's cells: both versions' states.
+    let case = request["arguments"]["case"].as_str().and_then(|c| Path::new(c).file_name()).map(|n| n.to_string_lossy().into_owned());
+    let ab: Vec<Value> = result["ab"]["cells"].as_array().into_iter().flatten()
+        .map(|cell| json!({"binding":cell["binding"],"workers":cell["workers"],"this":cell["this"],"against":cell["against"]}))
+        .collect();
     json!({"call":call,"job_id":record["job_id"],"job":job,"statement":request["arguments"]["statement"],"action":record["action"],"status":record["status"],
         "crate_version":result["crate_version"],"verified":record["verification"] != "verification_not_run",
-        "failure_class":record["failure_class"],"cells":cells,"record":path})
+        "failure_class":record["failure_class"],"cells":cells,"case":case,"ab":ab,"against_crate":result["ab"]["against"]["crate_version"],"record":path})
 }
 
 /// GenDB's facts for the fresh provider session of a new attempt (with the author's notes) that starts with call
@@ -270,4 +310,42 @@ pub fn trajectory_accounting(layout: &RunLayout, state: &LedgerState) -> Result<
         tool_capabilities,
         local: local_job_summary(layout, |_| true)?,
     })
+}
+
+#[cfg(test)]
+mod lost_job_tests {
+    use super::*;
+
+    /// The lost jobs of an interrupted call (for example three races and a case_add lost at a stop, and one call answered
+    /// "running" without a job folder): a started job without a result, and a sent call whose answer never came back and
+    /// whose job never started; not an ended job, nor a sent call that was answered.
+    #[test]
+    fn an_interrupted_call_names_its_jobs_without_a_result() {
+        let root = crate::controller::test_support::scratch_root("trajectory-lost-jobs");
+        let jobs = root.join("calls/0001/local-jobs");
+        let job = |dir: &str, name: &str, action: &str, case: Value, received: u64, ended: bool| {
+            fs::create_dir_all(jobs.join(dir)).unwrap();
+            records::write_new_json(&jobs.join(dir).join("request.json"), &json!({"action":action,"arguments":{"job_name":name,"case":case},"received_unix_ms":received})).unwrap();
+            if ended {
+                records::write_new_json(&jobs.join(dir).join("result.json"), &json!({"status":"completed","action":action,"job_id":1})).unwrap();
+            }
+        };
+        job("0015-c-corr", "c-corr", "case_check", json!("cases/corr"), 100, true);
+        job("0016-t5-scatter", "t5-scatter", "trial", json!("cases/scatter"), 200, false);
+        let sent = |file: &str, name: &str, tool: &str, received: u64, answered: bool| {
+            let mut record = json!({"ordinal":1,"tool":tool,"job_name":name,"arguments":{"job_name":name,"case":"cases/corr"},"received_unix_ms":received});
+            if answered {
+                record["answered_unix_ms"] = json!(received + 5);
+            }
+            records::write_new_json(&jobs.join(file), &record).unwrap();
+        };
+        sent("sent-0001-c-corr.json", "c-corr", "case_check", 100, true);
+        sent("sent-0002-t5-scatter.json", "t5-scatter", "trial", 200, false);
+        sent("sent-0003-a-corr.json", "a-corr", "case_add", 300, false);
+        let lost = lost_jobs(&root.join("calls/0001"));
+        let names: Vec<(&str, &str, bool)> = lost.iter().map(|j| (j["job_name"].as_str().unwrap(), j["action"].as_str().unwrap(), j["started"] == true)).collect();
+        assert_eq!(names, [("t5-scatter", "trial", true), ("a-corr", "case_add", false)]);
+        assert_eq!(lost[1]["case"], "cases/corr");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

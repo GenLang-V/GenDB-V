@@ -49,7 +49,7 @@ use super::storage_crate::StorageName;
 use super::whole_schema::{schema_exec_text, whole_schema_declaration, whole_schema_file};
 use super::query_crate::{check_interface_files, stores_module, StorageUse, QUERY_RESULTS_SOURCE};
 use super::AssemblyError;
-use crate::verus::FrameworkSource;
+use crate::verus::{FrameworkSource, ParallelRuntime};
 use gendb_frontend::ast::TableDef;
 use gendb_runtime::abi::{ENGINE_CODEC_SOURCE, GENDB_ABI_SOURCE};
 use std::collections::BTreeSet;
@@ -175,7 +175,7 @@ pub fn engine_crate_files_with(
     files.push(file("gendb_abi.rs", GENDB_ABI_SOURCE));
     files.push(file(ENGINE_CODEC_PATH, ENGINE_CODEC_SOURCE));
     files.push(file("gendb_entry.rs", ENGINE_ENTRY_SOURCE));
-    files.extend(shared_entry_files());
+    files.extend(shared_entry_files(ParallelRuntime::ThreadsPerCall));
     files.push(file("gendb_entry/results.rs", QUERY_RESULTS_SOURCE));
     files.push(file("gendb_entry/stores.rs", engine_stores_module(uses, identity)));
     // The engine entry hands the executable schema to the verified `check_ordered`.

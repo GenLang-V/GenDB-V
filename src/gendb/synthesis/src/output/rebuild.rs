@@ -77,7 +77,7 @@ pub fn rebuild(home: &Path, query: &str, out: &Path) -> Result<PathBuf, OutputEr
     write_text(
         &out.join("README.md"),
         &format!(
-            "# {query} crate (rebuilt)\n\nAssembled by `gendb rebuild {query}` from the library `{}` (framework files) and the output home (author code). The admitted build ran:\n\n```\nrust_verify {}\n```\n\nwith environment {:?}.\n",
+            "# {query} crate (rebuilt)\n\nAssembled by `gendb rebuild {query}` from the library `{}` (build `{build}`, framework files) and the output home (author code). The admitted build ran:\n\n```\nrust_verify {}\n```\n\nwith environment {:?}.\n",
             library.display(),
             record.argv.join(" "),
             record.environment

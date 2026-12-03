@@ -1,4 +1,4 @@
-//! Fixed flat storage (`storage_policy` `fixed_flat`): the storage side of the plain-array storage ablation.
+//! Fixed flat storage (`storage_policy` `fixed_flat`): the storage side of the flat-storage ablation.
 //!
 //! Every table of the dataset is stored once by one framework-generated storage `flat_<table>`
 //! (`gendb_verification::obligations::flat_storage`): every column as a plain typed array in source row order, the
@@ -192,7 +192,7 @@ fn current_flat(store: &ObjectStore, schema: &[TableDef], capture: &CurrentCaptu
             continue;
         }
         let (record, declaration) = admitted_storage(store, package)?;
-        if declaration != flat.declaration || closure_state(schema, &record, &declaration)? != ClosureState::Current {
+        if declaration != flat.declaration || closure_state(store, schema, &record, &declaration)? != ClosureState::Current {
             continue;
         }
         let key = capture.asset_key(package, &record).map_err(AdmissionError::missing_input)?;
@@ -330,7 +330,7 @@ fn publish_flat_package(preparation: &FlatPreparation<'_>, store: &ObjectStore, 
     let krate = frozen.frozen_crate(&frozen_dir);
     let (run, _) = compile::compile(preparation.locks, &krate, CrateKind::Storage, &frozen.compiler, &dir.join("verus"))?;
     let stdout = run["stdout"].as_str().unwrap_or_default();
-    let items = declared_items(&frozen.declared_modules(stdout)?, &krate, CrateKind::Storage, stdout)?;
+    let items = declared_items(&frozen.declared_modules(stdout)?, &krate, CrateKind::Storage, stdout, STORAGE_MANIFEST_FILE)?;
     let readers = items.iter().filter(|item| item["module_role"] != json!("builder")).map(item_record).collect();
     let name = frozen.name()?;
     let candidate = StorageCandidate {

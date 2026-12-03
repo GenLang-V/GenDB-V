@@ -7,7 +7,7 @@
 //!   (no guard). Each crate is frozen by `engine::submission::freeze_stage_engine`;
 //! - **runs of several workloads** (`engine.workloads`): the
 //!   request's own workload is the primary, every member has a role ([`MemberRole`]): `counted` workloads decide
-//!   together through the combined score (`engine::score::CombinedScore`, the primary is always counted), `check`
+//!   together through the combined score (`evaluation::score::CombinedScore`, the primary is always counted), `check`
 //!   workloads are verified and answered on every submission before any timing (gating, never timed), `kept` workloads
 //!   are as in a stage run. Each crate is frozen by `engine::submission::freeze_member_crate` (the shared engine, the
 //!   workload's own module or the shared default module, and its storage family instances).
@@ -43,6 +43,9 @@
 //! - [`view`]: the context's view of the workloads (a stage run's `stage`, the stage fixture; a run of several workloads'
 //!   `workloads` and `combined_score`, the workloads fixture), refreshed before each call.
 //!
+//! The cases of the step of robust code synthesis are no workloads of the run: they are datasets of the step
+//! (`generalization::subjects::engine`), timed by the step against the head of the run's one line.
+//!
 //! Trust: nothing here is proof. Each crate is verified whole by Verus; the composition, the lockstep check, the combined
 //! decision and the records are host code used for decisions and records.
 
@@ -55,7 +58,7 @@ pub mod view;
 use super::acceptance::{
     CheckedEngine, ENGINE_FINISHED_CHECKS_KIND, ENGINE_RACE_KIND, Failure, Parent, Runnable, StepTimes, lineage_parents, race_failure, race_summary,
 };
-use super::role::{EngineBench, EngineRoleConfig, EngineRoleMode, FirstScale, float_free, storage_inputs};
+use super::role::{EngineBench, EngineRoleConfig, EngineRoleMode, FirstScale, storage_inputs};
 use super::rounds::{PreparedEngine, prepare_stage_inputs};
 use super::sessions::SessionKind;
 use super::submission::{Frozen, FrozenEngine, MemberCrate, StageCrate};
@@ -71,6 +74,7 @@ use crate::storage::policy::StoredDataPolicy;
 use crate::tools::TrialVerification;
 use crate::tools::bench::Workbench;
 use gendb_artifacts::ContentId;
+use gendb_artifacts::canonical_json::float_free;
 use gendb_artifacts::verus::{VERUS_ENGINE_LINEAGE_KIND, VerusEngineLineageV1};
 use gendb_frontend::parser::SqlParser;
 use gendb_verification::admission::{AdmissionError, FailureClass};
@@ -338,7 +342,7 @@ pub fn run_summary(run: &StageRun, engine_dir: &Path) -> Value {
         .collect();
     match run.form {
         WorkloadForm::Workloads => json!({"primary":run.primary.name,"seed":run.seed,"head":head,"workloads":workloads,
-            "combined_score":head.as_deref().and_then(|h| tree.combined_score(h)),"combined_rule":super::score::COMBINED_RULE,
+            "combined_score":head.as_deref().and_then(|h| tree.combined_score(h)),"combined_rule":crate::evaluation::score::COMBINED_RULE,
             "meaning":"a run of several workloads: the combined score over the counted workloads decided every version; every check workload was verified and answered, every kept workload timed and shown, never deciding"}),
         _ => json!({"goal":run.primary.name,"seed":run.stage_seed().ok(),"head":head,"workloads":workloads,
             "meaning":"a stage run: the goal's score decided every version; every kept workload was verified, timed against the parent and is shown, never deciding"}),
@@ -401,7 +405,7 @@ impl StageRole {
         self.sides.iter().filter(move |s| s.role == role)
     }
 
-    /// Every workload's name and role, this role's first.
+    /// Every member's name and role in the evaluation's order: this role's workload, then the other workloads.
     pub fn members(&self) -> Vec<(String, MemberRole)> {
         std::iter::once((self.workload.clone(), self.role)).chain(self.sides.iter().map(|s| (s.name.clone(), s.role))).collect()
     }
@@ -660,7 +664,7 @@ impl EngineBench<'_> {
         let mut record = json!({"role":"kept","scale":general.scale.name,"race":race_file,"race_summary":summary,"score":score,"finished_checks":checks,
             "storage_policy_at_evaluation":storage_policy,"storage":{"assets":storages.iter().map(super::role::storage_view).collect::<Vec<_>>(),"budget_rule":rule},
             "build":build.record,"crate_version":super::submission::engine_version_id(engine, frozen)?,"parent":parent.id,
-            "candidate_cells":report.candidate_score.cells.iter().map(|c| super::score::CellResult { template: c.template.clone(), workers: c.workers, status: c.status }).collect::<Vec<_>>(),
+            "candidate_cells":report.candidate_score.cells.iter().map(|c| crate::evaluation::cell::CellResult { template: c.template.clone(), workers: c.workers, status: c.status }).collect::<Vec<_>>(),
             "module_report":engine.workload.as_ref().map(|w| w.module_report.clone())});
         // A run of several workloads: its crate's record (module, families, inherited storages, plans; the workloads fixture's `general`).
         if let Some(member) = engine.workload.as_ref().and_then(|w| w.member.as_ref()) {
@@ -687,12 +691,12 @@ impl EngineBench<'_> {
 /// - a stage run: the seed version's workload modules (`code/workloads/<name>/**` as `engine/workloads/<name>/**`,
 ///   writable) and the seed run's history (`stage1/` of the root's folder, read-only);
 /// - a run of several workloads: the version's modules (`code/workloads/**`, the own modules and the default module, as
-///   `engine/workloads/**`), its storage families (`code/families/<family>/**` as `storages/<family>/**`) and plans
-///   (`code/plans/**` as `engine/plans/**`), all writable, with the manifest's family sources named at their workspace
-///   paths; and the root's other sides (`root-sides/` of the root's folder, read-only).
+///   `engine/workloads/**`), its storage families (`code/families/<family>/**` as `storages/<family>/**`) and its plans
+///   in effect (`members::plans_in_effect`, as `engine/plans/**`), all writable, with the manifest's family sources named
+///   at their workspace paths; and the root's other sides (`root-sides/` of the root's folder, read-only).
 pub fn seed_stage_workspace(workspace: &Path, engine_dir: &Path, seed_version: &str, form: WorkloadForm, record: &mut Value) -> Result<(), AdmissionError> {
     use super::role::{copy_tree, make_writable};
-    use super::submission::members::{VERSION_FAMILIES_DIRECTORY, WORKSPACE_FAMILIES_DIRECTORY};
+    use super::submission::members::{VERSION_FAMILIES_DIRECTORY, WORKSPACE_FAMILIES_DIRECTORY, plans_in_effect, write_plans};
     use super::submission::{CRATE_DIRECTORY, PLANS_DIRECTORY, WORKLOADS_DIRECTORY};
     let seed = super::tree::node_directory(engine_dir, seed_version, true);
     // A seeding that a stop interrupted is redone over what it left (its copies keep the frozen read-only modes).
@@ -731,8 +735,15 @@ pub fn seed_stage_workspace(workspace: &Path, engine_dir: &Path, seed_version: &
     }
     let families = workspace.join(WORKSPACE_FAMILIES_DIRECTORY);
     let has_families = writable_copy(&seed.join("code").join(VERSION_FAMILIES_DIRECTORY), &families)?;
+    // The plans in effect, not only the version's own: a family instance it read as admitted earlier keeps the plan it
+    // was composed with, and composing the family again in this session must find that plan, not the default one.
     let plans = workspace.join(CRATE_DIRECTORY).join(PLANS_DIRECTORY);
-    let has_plans = writable_copy(&seed.join("code").join(PLANS_DIRECTORY), &plans)?;
+    let in_effect = plans_in_effect(&seed)?;
+    if plans.is_dir() {
+        make_writable(&plans)?;
+    }
+    write_plans(&in_effect, &plans)?;
+    let has_plans = !in_effect.is_empty();
     // The manifest names each family's source as the workspace holds it (the version's names it under code/).
     let manifest_file = workspace.join(super::submission::MANIFEST_FILE);
     let manifest: super::submission::EngineManifest = read_json(&manifest_file).map_err(AdmissionError::tool)?;

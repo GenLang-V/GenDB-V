@@ -43,6 +43,7 @@ pub(super) fn decoded_call(code: i32, record: &CallRecord, ranges: &[u64], usage
         dispatch: reported_dispatch(record, ranges),
         usage,
         storage_requests: vec![],
+        pool_profile: None,
     })
 }
 

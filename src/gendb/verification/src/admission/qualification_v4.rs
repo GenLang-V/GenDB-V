@@ -10,7 +10,8 @@
 //! and the v4 query shim) is what admission compares byte for byte with the build's framework files; finally the
 //! statement key v2, the SQL claim v2, the package v3 and its admission. Admission runs the storage composition rule
 //! (`obligations::check_storage_composition`: closure identity and implementation ownership) over both builds'
-//! stored sources for every storage use, after comparing their check configurations and closure blobs. Every author
+//! stored sources for every storage use, after comparing their check configurations and closure files (by identity
+//! form: byte for byte without the bodies of generated proofs). Every author
 //! file of the query build and of every storage build is scanned again with the central refusal list
 //! (`verus::scan_source`) from the stored records.
 
@@ -21,16 +22,17 @@ use super::storage::{build_files, crate_sources, refuse_unscanned_author_sources
 use super::{AdmissionError, Refused};
 use crate::obligations::{
     check_storage_composition, query_crate_files, query_entry, with_trusted_shim, DeclaredSource, QueryEntry, StorageName, StorageUse,
-    CANDIDATE_CRATE_NAME, QUERY_ENTRY_V5, QUERY_THEOREMS,
+    CANDIDATE_CRATE_NAME, QUERY_THEOREMS,
 };
-use crate::verus::{FrameworkSource, VerusToolchain, VERUS_REFUSAL_RULES};
+use crate::verus::{ensure_runtime_crate, FrameworkSource, ParallelRuntime, RuntimeCrate, VerusToolchain, VERUS_REFUSAL_RULES};
 use gendb_artifacts::verus::{
     self as records, StorageComposition, VerusImplementationV1, VerusItemV1, VerusPackageAdmissionV2, VerusQueryPackageV3,
-    VerusSqlClaimV2Input, VerusStoragePackageV1, VerusStorageUseV1, VerusTcbV1, ADMITTED_ABI_V4_VERSION,
+    VerusSqlClaimV2Input, VerusStoragePackageV1, VerusStorageUseV1, VerusTcbV1, VerusTrustedItemV1, ADMITTED_ABI_V4_VERSION,
 };
+use gendb_artifacts::canonical_json::float_free;
 use gendb_artifacts::{ContentId, ObjectStore};
 use gendb_frontend::parser::SqlParser;
-use gendb_runtime::abi::{GENDB_QUERY_SHIM_V4_SOURCE, MAX_WORKERS};
+use gendb_runtime::abi::MAX_WORKERS;
 use gendb_runtime::serve::{DECLARED_CONSTRAINTS_LOOKUP, TRUSTED_ITEMS_V4 as SERVING_TRUSTED_ITEMS_V4, parameter_declaration};
 use gendb_storage::import::DatasetSpec;
 use serde::Serialize;
@@ -61,7 +63,7 @@ pub struct QueryV4Candidate<'a> {
     /// The storages it reads, in the order of the entry's `uses` (the order its crate was assembled with).
     pub storage_uses: Vec<VerusStorageUseV1>,
     pub modules: Vec<CandidateModule>,
-    /// The evaluation record (stored as qualification evidence).
+    /// The evaluation record (stored as qualification evidence, [`qualification_evidence_payload`]).
     pub evaluation: &'a Value,
     /// The stored assets the evaluation ran over.
     pub assets: Vec<ContentId>,
@@ -92,8 +94,19 @@ impl QualificationV4 {
             "admission":self.admission,"package":self.package,"statement":self.statement,"claim":self.claim,"build":self.build,
             "tcb":self.tcb,"implementations":self.implementations,"storage_uses":self.storage_uses,"assets":self.assets,
             "qualification_evidence":self.qualification_evidence,"statement_key":self.statement_key,
-            "proof_link":format!("the build record stores the frozen sources, the raw Verus JSON (0 errors, entire crate, including gendb_entry::theorem_end_to_end of the {} over the actual entry, the copied storage interfaces and the agent code) and the library compiled by that same invocation; admission compared every framework file byte for byte with a fresh generation from a fresh translation of the SQL, with each storage's interface taken from its admitted storage package, and checked for every storage use the same check configuration, the storage's dependency closure byte for byte and implementation ownership", self.entry.name)})
+            "proof_link":format!("the build record stores the frozen sources, the raw Verus JSON (0 errors, entire crate, including gendb_entry::theorem_end_to_end of the {} over the actual entry, the copied storage interfaces and the agent code) and the library compiled by that same invocation; admission compared every framework file byte for byte with a fresh generation from a fresh translation of the SQL, with each storage's interface taken from its admitted storage package, and checked for every storage use the same check configuration, the storage's dependency closure by identity form (byte for byte without the bodies of generated proofs, which Verus checks in each crate) and implementation ownership", self.entry.name)})
     }
+}
+
+/// The record kind of [`qualification_evidence_payload`].
+pub const QUALIFICATION_EVIDENCE_KIND: &str = "gendb.verus.qualification-evidence.v2";
+
+/// The qualification evidence of an evaluated query crate as admission stores it: the evaluation record, the stored
+/// assets it ran over and the statement's record. The evaluation's measured ratios and noise bounds (the step of robust
+/// code synthesis records them, `generalization::measurements`) are written as decimal text: an identity-bearing record
+/// holds no floating point (`canonical_json::float_free`).
+pub fn qualification_evidence_payload(evaluation: &Value, assets: &[ContentId], statement: &Path) -> Value {
+    json!({"evaluation":float_free(evaluation),"assets":assets,"statement":statement})
 }
 
 /// Publish every record of an evaluated query crate over stored data and admit its package.
@@ -107,7 +120,8 @@ pub fn qualify_v4(context: &QueryV4Context<'_>, candidate: QueryV4Candidate<'_>)
         .map(|u| records::resolve_admitted_storage(&store, u.package).map_err(record_error))
         .collect::<Result<Vec<_>, _>>()?;
     let toolchain = VerusToolchain::from_env().map_err(AdmissionError::tool)?;
-    let tcb = store.put(1, records::VERUS_TCB_KIND, &query_v4_tcb_record(entry, reads_flat_assets(&store, &candidate.assets)?)?).map_err(store_error)?;
+    let runtime = (entry.runtime == ParallelRuntime::Pool).then(|| ensure_runtime_crate(&toolchain)).transpose().map_err(AdmissionError::tool)?;
+    let tcb = store.put(1, records::VERUS_TCB_KIND, &query_v4_tcb_record(entry, reads_flat_assets(&store, &candidate.assets)?, runtime.as_ref())?).map_err(store_error)?;
     let sources = crate_sources(candidate.frozen_root, &|path| path.starts_with("agent/"))?;
     let build = publish_checked_build(&store, &toolchain, tcb, candidate.frozen_root, sources, candidate.verus_run)?;
     let build_record = store.read(build).and_then(|o| o.decode()).map_err(store_error)?;
@@ -144,10 +158,8 @@ pub fn qualify_v4(context: &QueryV4Context<'_>, candidate: QueryV4Candidate<'_>)
             tcb,
         })
         .map_err(store_error)?;
-    let evaluation = candidate.evaluation;
     let qualification_evidence = store
-        .put(1, "gendb.verus.qualification-evidence.v2", &json!({"evaluation":evaluation,"assets":candidate.assets,
-            "statement":statement.directory.join("statement.json")}))
+        .put(1, QUALIFICATION_EVIDENCE_KIND, &qualification_evidence_payload(candidate.evaluation, &candidate.assets, &statement.directory.join("statement.json")))
         .map_err(store_error)?;
     let expected: Vec<(&str, &str)> = fresh.iter().map(|f| (f.path.as_str(), f.text.as_str())).collect();
     let composition = |use_: &StorageComposition<'_>| -> Result<(), String> {
@@ -239,7 +251,7 @@ fn fresh_framework(
         "missing_input" => AdmissionError::missing_input(e),
         _ => AdmissionError::tool(e),
     })?;
-    Ok(with_trusted_shim(files, GENDB_QUERY_SHIM_V4_SOURCE))
+    Ok(with_trusted_shim(files, query_entry(&fresh.instance).shim))
 }
 
 /// The interface files of an admitted storage (`stores/<name>/interface/**`), from its stored closure.
@@ -259,20 +271,50 @@ fn interface_files(store: &ObjectStore, storage: &VerusStoragePackageV1) -> Resu
 
 /// The TCB record of query packages over stored data proved with `entry`: the shared items, the v4 runtime, stored
 /// assets, serving lookup (under declared constraints also the lookup by the declaration list), the flat asset host item
-/// `flat_capture_parts` when the package reads a flat asset (`flat`), and the entry's assumptions. For entry v4 over
-/// built assets it is the record written before constraints could be declared.
-pub fn query_v4_tcb_record(entry: QueryEntry, flat: bool) -> Result<VerusTcbV1, AdmissionError> {
+/// `flat_capture_parts` when the package reads a flat asset (`flat`), the runtime crate `runtime` on the pool runtime
+/// (`parallel_runtime`, beside vstd), and the entry's assumptions. For entry v4 over built assets it is the record
+/// written before constraints could be declared.
+pub fn query_v4_tcb_record(entry: QueryEntry, flat: bool, runtime: Option<&RuntimeCrate>) -> Result<VerusTcbV1, AdmissionError> {
     let mut serving = SERVING_TRUSTED_ITEMS_V4.to_vec();
-    if entry == QUERY_ENTRY_V5 {
+    if entry.constrained {
         serving.push(DECLARED_CONSTRAINTS_LOOKUP);
     }
     if flat {
         serving.push(FLAT_CAPTURE_PARTS);
     }
     let mut items = framework_trusted_items();
+    match (entry.runtime, runtime) {
+        (ParallelRuntime::Pool, Some(runtime)) => items.push(parallel_runtime_item(runtime)),
+        (ParallelRuntime::Pool, None) => return Err(AdmissionError::tool("an entry on the pool runtime needs its runtime crate in the TCB record")),
+        (ParallelRuntime::ThreadsPerCall, _) => {}
+    }
     items.extend(v4_host_items(&serving));
     items.extend(entry_assumptions(entry.trusted_assumptions, entry.identity));
     Ok(VerusTcbV1 { items, refusal_rules: serde_json::to_value(VERUS_REFUSAL_RULES).map_err(AdmissionError::tool)? })
+}
+
+/// The TCB item of the runtime crate `gendb_rt` of a package on the pool runtime, beside vstd's: its identity is the
+/// one admission checks the build's imported files against (`gendb_artifacts::verus::check_build_evidence`).
+pub fn parallel_runtime_item(runtime: &RuntimeCrate) -> VerusTrustedItemV1 {
+    VerusTrustedItemV1 {
+        id: records::PARALLEL_RUNTIME_ITEM.into(),
+        item: "gendb_rt (runtime/verus/rt/lib.rs, pool.rs, placement.rs and profile.rs): the process's worker pool behind the contract \
+               text of vstd's spawn and join (join without Err); safe Rust (#![deny(unsafe_code)]) except one allowed unsafe call, the C \
+               library's sched_setaffinity binding a starting pool thread to one physical core (placement.rs, performance \
+               only), and a per-call profile that a host's profile run turns on (profile.rs, performance only); built by the \
+               pinned Verus without --no-cheating \
+               and imported by the query crate with exactly --import gendb_rt=<vir> --extern gendb_rt=<rlib>; its trusted items \
+               (the opaque Handle, handle_predicate, spawn_trusted, join_trusted) are private, so the query crate's \
+               --no-cheating certifies the query crate only, and this crate is trusted like vstd"
+            .into(),
+        identity: runtime.identity(),
+        reason: "runs fork_join's tasks: each exactly once, on a pool thread or on the joining thread (which runs unclaimed \
+                 tasks while it joins), join returns its value after it returned (happens-before) and then no thread holds \
+                 the task; an unwind in a task aborts the process; at most the call's worker count of tasks run at a time \
+                 (the joining thread and up to that count minus one pool threads); the pool keeps only its threads and the \
+                 allocator's free memory between calls"
+            .into(),
+    }
 }
 
 /// Whether any of `assets` was published from a capture's column files (`flat_capture_parts`), by its evidence kind.

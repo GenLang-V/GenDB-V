@@ -40,16 +40,16 @@ pub struct PreparedRecord {
     pub base: Option<PathBuf>,
 }
 
-/// `workload.json` written by the earlier GenDB version (format 1). Its SQL members and per-query demand directories belong to
-/// that version's native path; only the dataset and the two versions are used.
+/// `workload.json` written by the earlier GenDB version (format 1). Its SQL members and per-query demand directories
+/// belong to that version's native path; only the dataset and the two versions are used.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
-struct V7PreparedRecord {
+struct EarlierPreparedRecord {
     #[serde(default)]
     canonical_capture: bool,
     format_version: u32,
-    workload: V7Workload,
+    workload: EarlierWorkload,
     snapshot_identity: String,
     native_capture_identity: String,
     demands: Vec<PathBuf>,
@@ -58,7 +58,7 @@ struct V7PreparedRecord {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
-struct V7Workload {
+struct EarlierWorkload {
     dataset: DatasetSpec,
     queries: Vec<String>,
 }
@@ -66,7 +66,8 @@ struct V7Workload {
 impl PreparedRecord {
     pub(crate) const FORMAT_VERSION: u32 = 2;
 
-    /// Read the record of a prepared root, format 2 or the earlier version's format 1 (whose demand is then empty: unrecorded).
+    /// Read the record of a prepared root, format 2 or the earlier version's format 1 (whose demand is then empty:
+    /// unrecorded).
     pub fn read(root: &Path) -> Result<Self> {
         let path = root.join(RECORD_FILE);
         let bytes = fs::read(&path).map_err(ImportError::file(&path))?;
@@ -74,13 +75,13 @@ impl PreparedRecord {
         match value.get("format_version").and_then(serde_json::Value::as_u64) {
             Some(2) => serde_json::from_value(value).map_err(ImportError::json(&path)),
             Some(1) => {
-                let legacy: V7PreparedRecord = serde_json::from_value(value).map_err(ImportError::json(&path))?;
+                let earlier: EarlierPreparedRecord = serde_json::from_value(value).map_err(ImportError::json(&path))?;
                 Ok(Self {
                     format_version: 1,
-                    dataset: legacy.workload.dataset,
+                    dataset: earlier.workload.dataset,
                     demand: ColumnDemand::default(),
-                    receipt_version: legacy.snapshot_identity,
-                    capture_identity: legacy.native_capture_identity,
+                    receipt_version: earlier.snapshot_identity,
+                    capture_identity: earlier.native_capture_identity,
                     base: None,
                 })
             }

@@ -1,0 +1,5 @@
+{"queries": {"Q14": [
+ {"binding_id": "mid_1995_09", "arguments": ["1995-09-01"]},
+ {"binding_id": "first_1992_01", "arguments": ["1992-01-01"]},
+ {"binding_id": "last_1998_11", "arguments": ["1998-11-01"]}
+]}}

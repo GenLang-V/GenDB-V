@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 21, "trial_bytes": 20000000, "data_bytes": 1500000000,
+ "note": {"weakness": "Customer keys spread over the whole 63-bit range (no dense key range): the counting path needs the key range to be at most about twice the row counts (slots of a direct count array), so it falls back to the serial general path (verified per-row LIKE on character vectors + std hash map), far beyond the call limit.",
+  "where": ["verus/src/agent/mod.rs:count_hist (width > limit -> None)", "verus/src/agent/general.rs:general"],
+  "why": "PRIMARY KEY only promises distinct c_custkey values: keys can be hashes, UUID-derived or otherwise sparse ids, negative or positive. Size: ~11.6M orders over 1.16M customers (1.5 GB) is enough for the serial path to exceed 60 s while DuckDB answers in about a second; the count arrays would not matter at this size, only the key spread does."}}

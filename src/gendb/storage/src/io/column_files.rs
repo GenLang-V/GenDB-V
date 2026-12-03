@@ -4,7 +4,7 @@
 
 use super::archive::{
     ArchiveManifest, ArchiveView, ArchivedTable, fresh_lifecycle_version, read_capture_version, read_metadata,
-    refuse_v7_only_archive, write_new_file,
+    refuse_earlier_version_archive, write_new_file,
 };
 use super::column::{
     ColumnBinding, NATIVE_TYPE_CARDINALITY, NativeColumn, ValueLayout, extent, native_type_tag, utf8_offsets_extent,
@@ -148,7 +148,7 @@ impl SourceColumns {
     /// decoding Arrow. An archive without column files is decoded once instead. Logical tables of a mapping have no
     /// batches. Checks cover lifecycle, declared types and file extents, not values.
     pub fn map_archive(path: &Path) -> Result<Self> {
-        refuse_v7_only_archive(path)?;
+        refuse_earlier_version_archive(path)?;
         if path.join("view.json").exists() {
             return Self::map_view_archive(path);
         }
@@ -456,7 +456,7 @@ impl SourceColumns {
     /// makes ([`Self::map_archive`]: lifecycle and byte order, declared type tag, row count, buffer extents, the
     /// validity extent of a nullable column); a view and an archive without column files are refused.
     pub fn captured_columns(path: &Path) -> Result<Vec<CapturedColumn>> {
-        refuse_v7_only_archive(path)?;
+        refuse_earlier_version_archive(path)?;
         if path.join("view.json").exists() || !path.join(COLUMN_FILES_DIRECTORY).join(COLUMN_FILES_MANIFEST).exists() {
             return Err(StorageIoError::archive(path, "captured column files need an archive with its own column files"));
         }

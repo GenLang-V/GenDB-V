@@ -9,11 +9,14 @@
 //!
 //! Lemmas: `lemma_declared_schema` (the declared columns are the schema's, by compute) and `lemma_stored_relations`
 //! (on a well-formed database of the schema, each stored relation has its table's row count and lies in its declared
-//! column domain). The file is shared byte for byte by the storage crate and every query crate that reads the storage,
-//! so it names nothing of either (no source view, statement or builder).
+//! column domain). The file is shared by the storage crate and every query crate that reads the storage, so it names
+//! nothing of either (no source view, statement or builder). They share it by its identity form
+//! ([`declaration_identity_form`], `gendb_artifacts::verus::identity_form`): byte for byte without the two lemmas'
+//! bodies, which Verus checks in each crate. Both proofs are written in the one layout that reading expects (header
+//! line `pub proof fn ...`, indented statement, the line `{`, indented body, the line `}`).
 
 use super::declared::DeclaredSource;
-use super::source_module::{write_schema_lemma, write_table_declaration, TableNaming};
+use super::source_module::{write_schema_lemma, write_table_declaration, ProofBodies, TableNaming};
 use super::storage_crate::StorageName;
 use gendb_frontend::translator::comment_text;
 use std::fmt::Write as _;
@@ -32,6 +35,17 @@ const IMPORTS: &str = "use vstd::prelude::*;\n\
 /// `declaration.rs` of storage `name` (checked by `DeclaredSource::check_deliverable` against `schema_widths`, the
 /// column count of every table of the schema).
 pub(super) fn declaration_module(name: &StorageName, declaration: &DeclaredSource, schema_widths: &[usize]) -> String {
+    declaration_text(name, declaration, schema_widths, ProofBodies::Written)
+}
+
+/// The identity form of `declaration.rs` of storage `name`, from the declaration alone: the module with the bodies of
+/// its two proofs omitted. The identity form read from a stored module (`gendb_artifacts::verus::identity_form`), of
+/// this or an earlier generator, is this text exactly when its definitions and lemma statements are this generator's.
+pub fn declaration_identity_form(name: &StorageName, declaration: &DeclaredSource, schema_widths: &[usize]) -> String {
+    declaration_text(name, declaration, schema_widths, ProofBodies::Omitted)
+}
+
+fn declaration_text(name: &StorageName, declaration: &DeclaredSource, schema_widths: &[usize], bodies: ProofBodies) -> String {
     let mut o = String::new();
     write_header(&mut o, name, declaration);
     o.push_str(IMPORTS);
@@ -39,8 +53,8 @@ pub(super) fn declaration_module(name: &StorageName, declaration: &DeclaredSourc
         write_table_declaration(&mut o, &STORED_NAMING, j, t);
     }
     write_stored_relations(&mut o, declaration);
-    write_schema_lemma(&mut o, declaration, schema_widths, &STORED_NAMING);
-    write_relations_lemma(&mut o, declaration);
+    write_schema_lemma(&mut o, declaration, schema_widths, &STORED_NAMING, bodies);
+    write_relations_lemma(&mut o, declaration, bodies);
     o.push_str("} // verus!\n");
     o
 }
@@ -72,7 +86,10 @@ fn write_stored_relations(o: &mut String, declaration: &DeclaredSource) {
 }
 
 /// `lemma_stored_relations`: row counts and declared column domains of the stored relations of a well-formed database.
-fn write_relations_lemma(o: &mut String, declaration: &DeclaredSource) {
+/// The lemma joins its facts as terms: `cols_in_table` (from `lemma_declared_schema`) and `rows_in_columns` (from
+/// `lemma_source_in_domain`) are hidden in its body, so the prover does not unfold them for every stored column. (The
+/// body of earlier generators lacked the two `hide` lines; the identity form is the same.)
+fn write_relations_lemma(o: &mut String, declaration: &DeclaredSource, bodies: ProofBodies) {
     o.push_str(
         "/// On a well-formed database of the schema, each stored relation has its table's row count and every value lies\n\
          /// in its declared column (`rows_in_columns`).\n\
@@ -83,10 +100,13 @@ fn write_relations_lemma(o: &mut String, declaration: &DeclaredSource) {
         let _ = writeln!(o, "        stored_relations(db)[{j}].len() == db.tables[stored_table_t{j}() as int].len(),");
         let _ = writeln!(o, "        rows_in_columns(stored_relations(db)[{j}], stored_columns_t{j}()),");
     }
-    o.push_str("{\n    lemma_declared_schema();\n");
-    for j in 0..declaration.tables.len() {
-        let _ = writeln!(o, "    lemma_source_in_domain(db, stored_table_t{j}(), stored_cols_t{j}());");
-        let _ = writeln!(o, "    lemma_proj_all_index(db.tables[stored_table_t{j}() as int], stored_cols_t{j}());");
+    o.push_str("{\n");
+    if bodies == ProofBodies::Written {
+        o.push_str("    hide(cols_in_table);\n    hide(rows_in_columns);\n    lemma_declared_schema();\n");
+        for j in 0..declaration.tables.len() {
+            let _ = writeln!(o, "    lemma_source_in_domain(db, stored_table_t{j}(), stored_cols_t{j}());");
+            let _ = writeln!(o, "    lemma_proj_all_index(db.tables[stored_table_t{j}() as int], stored_cols_t{j}());");
+        }
     }
     o.push_str("}\n\n");
 }

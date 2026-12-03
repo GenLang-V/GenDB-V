@@ -2,7 +2,8 @@
 //! work, prints that module's machine-readable record and maps the outcome to an exit code:
 //!
 //! - `gendb synthesize|preflight|serve|prepare-flat-storage REQUEST RUN_DIR`: one workload run of the public controller,
-//!   see [`workload`];
+//!   see [`workload`]; `gendb prepare-designed-storage REQUEST RUN_DIR`: the admitted designed storages' assets over a
+//!   new capture (`gendb_synthesis::controller::workload_run::designed_preparation`);
 //! - `gendb run FOLDER ...`: a workload folder driven to its results in resumable steps (requests, data, preparation,
 //!   baselines, synthesis), see [`run`]; `serve`, `evaluate`, `import` and `serve-engine` also take a workload folder in
 //!   place of a request (`run::folder_command`);
@@ -19,11 +20,12 @@
 //!   packages and their assets by hard links (`gendb_synthesis::storage::engine_library`); a dry run without `--apply`;
 //! - `gendb serve-engine REQUEST OUT_DIR`: serve SQL statements (or AST bytes) from an engine library's admitted engine
 //!   version (`gendb_synthesis::engine::serving`);
-//! - `gendb engine synthesize|prepare|render-inputs|final-evaluation|re-evaluate REQUEST ...`, `gendb engine
+//! - `gendb engine synthesize|prepare|render-inputs|final-evaluation|aa-race|re-evaluate REQUEST ...`, `gendb engine
 //!   operator-note RUN_DIR BRANCH TEXT` and `gendb engine operator-resume RUN_DIR BRANCH [TEXT]`: the engine run (schema
 //!   line in rounds, general line in branch sessions), the general line's version 0 alone, one round's first-call inputs
-//!   without a provider, the general line's final evaluation of one version, or the operator's records for a branch
-//!   (`gendb_synthesis::engine::rounds`, `gendb_synthesis::engine::final_evaluation`,
+//!   without a provider, the general line's final evaluation of one version, one version's A/A race with its noise
+//!   interval, or the operator's records for a branch (`gendb_synthesis::engine::rounds`,
+//!   `gendb_synthesis::engine::final_evaluation`, `gendb_synthesis::engine::aa_race`,
 //!   `gendb_synthesis::engine::operator_resume`); `synthesize` and `prepare` stop on SIGTERM/SIGINT after every process
 //!   they started (`gendb_runtime::process_stop`);
 //! - `gendb engine export RUN_DIR VERSION OUT` and `gendb engine check-request REQUEST.json`: the source of one admitted
@@ -37,20 +39,33 @@
 //!   (`gendb_synthesis::output::evaluation`);
 //! - `gendb import REQUEST PUBLISHED_DIR RUN_DIR`: the packages of a published run folder admitted into the request's
 //!   library without any author (`gendb_synthesis::controller::workload_run::import`);
+//! - `gendb data-variant FOLDER RECIPE --out OUT`, `gendb validate-constraints FOLDER` and `gendb data-profile FOLDER --out
+//!   RECORD`: a data variant of a workload folder's data written as a new folder, the test of the declared constraints on
+//!   the data, and the data's profile, see [`data`];
+//! - `gendb case build|check|release|retire ...`: the cases of robust code synthesis (an agent's generator run in the
+//!   sandbox, admission on facts, the DuckDB and Umbra baselines, disk upkeep), `gendb case add|retire RUN ...`
+//!   (the operator holds or retires a case of a step run's subject, as the agent's tools do) and `gendb case
+//!   release-assets RUN` (after the run, its case assets and prepared data released), see [`case`];
+//! - `gendb step-report RUN [SUBJECT] [--out DIR]`: the readable records of the step of robust code synthesis
+//!   (`REPORT.md`, `GENERALIZATION.md`) of a step run's subject, written from its JSON records
+//!   (`gendb_synthesis::output::generalization`);
 //! - `gendb rebuild QUERY [HOME [OUT]]`: a published query's full crate (`gendb_synthesis::output::rebuild`);
 //! - `gendb output query HOME REQUEST INDEX SESSION` / `gendb output workload HOME SESSION`: (re)write the output home
 //!   of a closed session (`gendb_synthesis::output`), as the controller does after a session;
-//! - `reclaim-trial-assets`, `benchmark-inputs`, `render-query-inputs`, `render-saved-prompt`, `operator-stop` and
+//! - `reclaim-trial-assets`, `benchmark-inputs`, `render-query-inputs`, `render-storage-inputs`, `render-saved-prompt`, `operator-stop` and
 //!   `build-identity`: see `HELP` (`gendb help`), which lists every command with its arguments.
 //!
 //! GenDB starts the worker and the author tools with this same executable (`std::env::current_exe()`), so there is no
 //! second binary. Exit codes: 0 success, 1 a recorded non-success outcome of `sql` (a refused statement, a failed
-//! proof, a mismatch) or `baseline` (an answer not eligible as a target), 2 a usage error, 3 a failure. The workload routes exit 0 whenever the controller returned its
+//! proof, a mismatch), `baseline` (an answer not eligible as a target), `validate-constraints` (a violated constraint),
+//! `data-variant` (a variant that fails its test) or `case` (a refused case), 2 a usage error, 3 a failure. The workload routes exit 0 whenever the controller returned its
 //! record (its `status` says what happened). The worker keeps its own contract: 0 result written, 1 refusal, 2 usage.
 //! Saved ABI v1/v2 packages, format 1 requests and the pre-refactor commands belong to the earlier GenDB version
 //! (not part of this repository).
 
 mod baseline;
+mod case;
+mod data;
 mod run;
 mod sql;
 mod workload;
@@ -88,13 +103,53 @@ commands:
   author-tools  mcp CONTEXT.json EVIDENCE_DIR   an author's local-tool server (started by GenDB itself)
   reclaim-trial-assets SESSION_DIR LIBRARY [--apply] [--keep ASSET]...   list (with --apply remove) an ended author
                 session's disposable run-local trial assets; never modifies the library
-  evaluate      REQUEST.json BINDINGS.json HOME   serve every named query at every named binding and worker count,
-                1 warm + 3 hot calls per cell under the timing lock; results in HOME/evaluation/ and HOME/records/evaluation/
+  evaluate      REQUEST.json BINDINGS.json HOME [--call-limit-seconds S] [--call-limits FILE] [--keep-answers] [--one-window]
+                serve every named query at every named binding and worker count, 1 warm + 3 hot calls per cell under the
+                timing lock; results in HOME/evaluation/ and HOME/records/evaluation/. With a call limit (one value, or per
+                cell from FILE: {queries: {Q01: {<binding id>: {<workers>: <seconds>}}}} in JSON) the first call over it
+                ends its cell unfinished; --keep-answers writes every distinct served answer in full to
+                HOME/records/evaluation/answers/; --one-window runs every cell back to back in one timing window of the
+                host (default: a window per cell), with the statements prepared before it and the records written after
   import        REQUEST.json PUBLISHED_DIR RUN_DIR   admit the published packages of PUBLISHED_DIR (for example GenDB-V's
                 results/<workload>/<run>/) into the request's library over the request's data, without any author: each
                 request query takes the published query with the same template text; only author files are taken (fixed
                 files generated again), each crate verified whole by Verus, storages built over the data, queries
                 evaluated and qualified; then gendb serve and gendb evaluate run them. A rerun on RUN_DIR resumes
+  data-variant  FOLDER RECIPE.json --out OUT [--scale S] [--config FILE]   a data variant of the folder's data at one
+                scale (the recipe's transformations: row_order, delete_and_append, key_remap, other_scale), written as the
+                new workload folder OUT (schema, queries, bindings, data/<scale>/, variant.json) and tested: every file
+                footer against schema.sql, the declared constraints with DuckDB; exit 1 when the test fails (recorded)
+  validate-constraints FOLDER [--scale S] [--config FILE] [--out RECORD]   test the declared constraints (keys,
+                foreign keys, CHECKs, NOT NULL) on the folder's data at one scale with DuckDB at default settings, one query
+                each (a test, not a proof; gendb run does it once per scale, setting validate_constraints); the record in
+                RECORD (default FOLDER/runs/constraints/<scale>.json); exit 1 when one is violated
+  data-profile  FOLDER --out RECORD [--scale S] [--config FILE] [--facts DATA_FACTS.json] [--no-top-values]   the data
+                profile of the folder's data at one scale (tables, unique keys, foreign keys, each column's top value
+                share; with --facts the column facts of a capture's data-facts.json), one DuckDB job at default settings
+                under the host's shared activity lease, written to RECORD
+  case          build FOLDER CASE [--trial] [--config FILE] | check FOLDER CASE [--scale case|trial] [--no-umbra]
+                [--config FILE] | release CASE REASON | retire CASE REASON   a case of robust code synthesis: its
+                generator (CASE/generator/main.py or an executable CASE/generator/main) run in the sandbox (no network,
+                writes only its run directory, the disk limit case_disk_bytes; wall time, peak memory and output size
+                recorded), --trial twice at trial_bytes and compared, else once at the case size (at most
+                case_data_bytes; a rebuild compared with build.json); check: built by GenDB, schema, size, declared
+                constraints, statements (templates mode: the workload's only), bindings in their domains, non-empty
+                DuckDB answers within the call limit, then the DuckDB and Umbra times; release removes the data
+                (rebuildable), retire ends the case (records kept); exit 1 for a refused case (recorded)
+                add RUN CASE [SUBJECT] | retire RUN NAME REASON [SUBJECT]   the operator holds a checked case folder of the
+                step run RUN for a subject (a template run's query by name; an engine run has one), or ends that hold,
+                as the agent's case_add and case_retire do
+                release-assets RUN [--dry-run] [--links-under DIR]...   after the run RUN (a step run directory or a gendb
+                run work folder; refused while its controller or a session runs): release every storage asset of its
+                library at a case's capture by the library's release record, and remove each case's prepared/; the given
+                data's assets, the packages, the cases' records and data stay; recorded in the run and in each case
+                folder; --dry-run lists it with its bytes (allocated, each file once by inode) and writes nothing;
+                --links-under DIR says where under DIR the released files' other links are
+  step-report   RUN [SUBJECT] [--out DIR]   the step's readable records of a subject of the step run RUN (REPORT.md: the
+                agent's final weakness report and its coverage record; GENERALIZATION.md: the result, each case against
+                DuckDB, Umbra, E0 and the selected version, the given data against E0 with the noise, the spend), written
+                from the JSON records only; SUBJECT a query's name or workload-storage, none for every subject; into each
+                subject's generalization/ folder, or DIR/<subject>/
   rebuild       QUERY [HOME [OUT]]   assemble a published query's full crate (default HOME output/tpch-sf100, OUT
                 ./rebuild-QUERY) from the library's framework files and HOME's author code
   output        query HOME REQUEST.json INDEX SESSION_DIR | workload HOME SESSION_DIR   write the readable output home of a
@@ -106,6 +161,13 @@ commands:
                 bindings, runtime targets and early stop (KEYS: benchmark keys in request order, comma separated)
   render-query-inputs REQUEST.json QUERY OUT_DIR   the inputs of query QUERY's first author call (prompt, context,
                 author contract) through the public controller with a render-only author: no provider, nothing admitted
+  prepare-designed-storage REQUEST.json RUN_DIR   the assets of the admitted storages that the request's statements
+                read, over the capture of the request's data, built by their stored builders into the request's
+                library (no Verus, no query run, no admission); a refused build is recorded and the others go on;
+                record RUN_DIR/designed-storage.json (its prepared_workload serves the set on this data)
+  render-storage-inputs REQUEST.json OUT_DIR   the inputs of the workload storage author's first call (prompt, context,
+                author contract) through the public controller with a render-only author; the run stops before the
+                query sessions: no provider, nothing admitted
   render-saved-prompt SESSION_DIR CALL OUT.md   the prompt of a saved author call (SESSION_DIR/calls/CALL) rendered
                 again by this executable's prompt code from the session's records as they were before that call (for
                 reviewing a prompt change; not what the author received): no provider, nothing admitted
@@ -122,11 +184,17 @@ commands:
                 branch sessions from version 0), the general line's version 0 alone, or the first call's inputs (no
                 provider). SIGTERM or SIGINT to synthesize or prepare stops every process it started, records
                 RUN_DIR/processes/stop-<id>.json and ends it with that signal; relaunching the command resumes the run.
-                final-evaluation REQUEST.json RUN_DIR VERSION [SCALE [WORKLOAD]]: the general line's full protocol (1 warm
-                + 3 hot calls per cell at every worker count, every visible binding, timed variants, a profile) of one
-                admitted version at one scale (default, or SCALE `-`: the run's current one; in a stage run the
-                workload's last), under RUN_DIR/engine/final/; WORKLOAD names a stage run's workload (default: the goal),
-                evaluated in its own library; for reporting only
+                final-evaluation REQUEST.json RUN_DIR VERSION [SCALE [WORKLOAD]] [--official-only]: the general line's
+                full protocol (1 warm + 3 hot calls per cell at every worker count, every visible binding, timed
+                variants, a profile) of one admitted version at one scale (default, or SCALE `-`: the run's current one;
+                in a run of several workloads the workload's last), under RUN_DIR/engine/final/; WORKLOAD names a
+                workload of a run of several workloads, of any role, a check workload too (default: the goal),
+                evaluated in its own library; refused when the scale's baselines miss an official cell;
+                --official-only: the official cells (answers checked) and their score only; for reporting only
+                aa-race REQUEST.json RUN_DIR VERSION [SCALE [WORKLOAD]]: the noise of identical code: VERSION timed
+                against itself in one interleaved race on the workload and scale final-evaluation would take, and the
+                noise interval of its cells (seeded bootstrap, the central 95%), under RUN_DIR/engine/noise/aa-races/;
+                for reports only
                 re-evaluate REQUEST.json RUN_DIR ATTEMPT: with the run's controller stopped, the development evaluation of
                 an attempt judged not better, again: its recorded Verus run and race, the race's suspicious pairs timed
                 again after a quiet host; admitted as the next version when now better; the branch is told by a note
@@ -147,7 +215,8 @@ commands:
   serve-engine  REQUEST.json OUT_DIR   serve SQL statements with one binding each (or AST bytes) from an engine library's
                 selected (or named) engine version at the requested worker counts; echo verdict and AST digest per cell
 
-Exit codes: 0 success, 1 recorded non-success outcome (sql, baseline, engine check-request), 2 usage error, 3 failure.
+Exit codes: 0 success, 1 recorded non-success outcome (sql, baseline, engine check-request, validate-constraints,
+data-variant, case), 2 usage error, 3 failure.
 Saved pre-refactor packages, format 1 requests and commands: the earlier GenDB version (not part of this repository).";
 
 fn main() -> ExitCode {
@@ -175,10 +244,17 @@ fn main() -> ExitCode {
         "exclude-storage" => exclude_storage(rest),
         "evaluate" => evaluate(rest),
         "import" => import(rest),
+        "data-variant" => data::data_variant_command(rest),
+        "validate-constraints" => data::validate_constraints_command(rest),
+        "data-profile" => data::data_profile_command(rest),
+        "case" => case::main(rest),
         "rebuild" => rebuild(rest),
         "output" => output(rest),
+        "step-report" => step_report(rest),
         "benchmark-inputs" => benchmark_inputs(rest),
         "render-query-inputs" => render_query_inputs(rest),
+        "render-storage-inputs" => render_storage_inputs(rest),
+        "prepare-designed-storage" => prepare_designed_storage(rest),
         "render-saved-prompt" => render_saved_prompt(rest),
         "operator-stop" => operator_stop(rest),
         "build-identity" => build_identity(),
@@ -194,6 +270,56 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("gendb: unknown command {word}\n{HELP}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// `gendb prepare-designed-storage REQUEST.json RUN_DIR` (`workload_run::designed_preparation`): prints its record.
+fn prepare_designed_storage(arguments: &[OsString]) -> ExitCode {
+    let [request, run_dir] = arguments else {
+        eprintln!("usage: gendb prepare-designed-storage REQUEST.json RUN_DIR");
+        return ExitCode::from(2);
+    };
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("gendb prepare-designed-storage: this executable: {error}");
+            return ExitCode::from(3);
+        }
+    };
+    match gendb_synthesis::controller::workload_run::designed_preparation::prepare_designed_storage(Path::new(request), Path::new(run_dir), &executable) {
+        Ok(record) => {
+            println!("{}", serde_json::to_string_pretty(&record).expect("JSON values serialize"));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("gendb prepare-designed-storage: {error}");
+            ExitCode::from(3)
+        }
+    }
+}
+
+/// `gendb render-storage-inputs REQUEST.json OUT_DIR` (`workload_run::render`): prints the render record.
+fn render_storage_inputs(arguments: &[OsString]) -> ExitCode {
+    let [request, out] = arguments else {
+        eprintln!("usage: gendb render-storage-inputs REQUEST.json OUT_DIR");
+        return ExitCode::from(2);
+    };
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("gendb render-storage-inputs: this executable: {error}");
+            return ExitCode::from(3);
+        }
+    };
+    match gendb_synthesis::controller::workload_run::render::render_storage_inputs(Path::new(request), Path::new(out), &executable) {
+        Ok(record) => {
+            println!("{}", serde_json::to_string_pretty(&record).expect("JSON values serialize"));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("gendb render-storage-inputs: {error}");
+            ExitCode::from(3)
         }
     }
 }
@@ -410,16 +536,25 @@ fn finish(command: &str, result: Result<serde_json::Value, String>) -> ExitCode 
     }
 }
 
-/// `gendb evaluate REQUEST.json BINDINGS.json HOME` (`gendb_synthesis::output::evaluation::evaluate`).
+/// `gendb evaluate REQUEST.json BINDINGS.json HOME [OPTIONS]` (`gendb_synthesis::output::evaluation::evaluate_with`;
+/// the options: `EvaluationOptions::parse`).
 fn evaluate(arguments: &[OsString]) -> ExitCode {
+    let usage = "usage: gendb evaluate REQUEST.json BINDINGS.json HOME [--call-limit-seconds S] [--call-limits FILE] [--keep-answers] [--one-window]";
     let words: Option<Vec<&str>> = arguments.iter().map(|w| w.to_str()).collect();
-    let Some([request, bindings, home]) = words.as_deref() else {
-        eprintln!("usage: gendb evaluate REQUEST.json BINDINGS.json HOME");
+    let Some([request, bindings, home, options @ ..]) = words.as_deref() else {
+        eprintln!("{usage}");
         return ExitCode::from(2);
+    };
+    let options = match gendb_synthesis::output::evaluation::EvaluationOptions::parse(options) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("gendb evaluate: {error}\n{usage}");
+            return ExitCode::from(2);
+        }
     };
     let result = std::env::current_exe()
         .map_err(|e| format!("this executable: {e}"))
-        .and_then(|exe| gendb_synthesis::output::evaluation::evaluate(Path::new(request), Path::new(bindings), Path::new(home), &exe).map_err(|e| e.to_string()));
+        .and_then(|exe| gendb_synthesis::output::evaluation::evaluate_with(Path::new(request), Path::new(bindings), Path::new(home), &exe, &options).map_err(|e| e.to_string()));
     finish("evaluate", result)
 }
 
@@ -485,6 +620,35 @@ fn output(arguments: &[OsString]) -> ExitCode {
         }
     };
     finish("output", result)
+}
+
+/// `gendb step-report RUN [SUBJECT] [--out DIR]` (`gendb_synthesis::output::generalization::write_run`): the step's
+/// readable records of the named subject of a step run, or of every subject with step records; prints what it wrote.
+fn step_report(arguments: &[OsString]) -> ExitCode {
+    const USAGE: &str = "usage: gendb step-report RUN [SUBJECT] [--out DIR]";
+    let words: Option<Vec<&str>> = arguments.iter().map(|w| w.to_str()).collect();
+    let Some(words) = words else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let (out, positional): (Option<&str>, Vec<&str>) = match words.iter().position(|w| *w == "--out") {
+        Some(at) if at + 1 < words.len() => (Some(words[at + 1]), words.iter().enumerate().filter(|(k, _)| *k != at && *k != at + 1).map(|(_, w)| *w).collect()),
+        Some(_) => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        None => (None, words.clone()),
+    };
+    let (run, subject) = match positional.as_slice() {
+        [run] => (*run, None),
+        [run, subject] => (*run, Some(*subject)),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = gendb_synthesis::output::generalization::write_run(Path::new(run), subject, out.map(Path::new)).map_err(|e| e.to_string());
+    finish("step-report", result)
 }
 
 /// `gendb seed-engine-library SOURCE TARGET [--apply] [PACKAGE]...` (`gendb_synthesis::storage::engine_library`): prints

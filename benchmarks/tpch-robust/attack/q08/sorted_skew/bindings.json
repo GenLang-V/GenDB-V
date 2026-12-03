@@ -1,0 +1,4 @@
+{"queries": {"Q08": [
+ {"binding_id": "heavy", "arguments": ["BRAZIL", "AMERICA", "PROMO BRUSHED COPPER"]},
+ {"binding_id": "other", "arguments": ["GERMANY", "EUROPE", "PROMO BRUSHED COPPER"]},
+ {"binding_id": "rare", "arguments": ["CHINA", "ASIA", "SMALL PLATED TIN"]}]}}

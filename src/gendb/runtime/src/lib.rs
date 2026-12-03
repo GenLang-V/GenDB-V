@@ -13,12 +13,18 @@
 //! - [`identity`]: the build identity every worker request carries;
 //! - [`process_stop`]: the user's stop of a controller process (SIGTERM/SIGINT): every process tree it started is
 //!   stopped and waited for, and the stop recorded, before the controller ends (host code outside every claim).
+//! - [`limited_child`]: a child process under a wall-time limit, its process group killed at the limit (host code
+//!   outside every claim).
+//! - [`parallel_runtime`]: the sources of the parallel runtime crate `gendb_rt` (`verus/rt/`: a worker pool that lives as
+//!   long as the process), which crates of the query entries v6 and v7 import, and its pool's tests.
 //!
 //! `build.rs` exports the compiler settings of this build (`GENDB_BUILD_*`) for the runtime identity.
 
 pub mod abi;
 pub mod answer;
 pub mod identity;
+pub mod limited_child;
+pub mod parallel_runtime;
 pub mod process_stop;
 pub mod serve;
 pub mod worker;

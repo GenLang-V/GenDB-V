@@ -1,0 +1,4 @@
+{"order_keys": "scrambled", "cust_keys": "scrambled", "nation_keys": "scrambled",
+ "shuffle_orders": true, "shuffle_lineitem": true, "shuffle_customer": true,
+ "date_mode": "uniform", "cust_skew": 1.5, "long_orders": 0.001, "extreme_values": 0.01,
+ "orders_per_customer": 10, "bytes_per_order": 560.0}

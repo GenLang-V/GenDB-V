@@ -1,4 +1,4 @@
-// Framework test fixture (integrity constraints, T3; hand-written framework test input, not an author output): appended
+// Framework test fixture (integrity constraints; hand-written framework test input, not an author output): appended
 // to the `verus_storage` builder in a storage crate of the storage entry v2 (the manifest opts in with
 // `uses_declared_constraints`) whose run declares `PRIMARY KEY (id)` on sensor. The lemma reads the entry's
 // precondition `source_witnessed` through a chosen full witness database and SQLSpec's bridge lemma, and transfers the

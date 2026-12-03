@@ -72,7 +72,7 @@ fn live_call(seen: &[Seen], call_dir: &Path) -> bool {
 }
 
 /// Whether a Bash tool call is in flight among processes named `names`: GenDB's Bash guardian (`gendb-author-bash`, its
-/// command name cut to `gendb-author-ba`; it may still wait for the host's activity lease) or the command it runs
+/// command name cut to `gendb-author-ba`; it may still wait for the host's shell lease) or the command it runs
 /// (`python3`).
 fn bash_tool_in_flight<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
     names.any(|name| name.starts_with("gendb-author-ba") || name.starts_with("python"))

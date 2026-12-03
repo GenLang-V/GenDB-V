@@ -12,18 +12,21 @@
 //!    [`verify_modules`] is the one module-scoped diagnostic run and [`compile_unverified`] the one `--no-verify`
 //!    diagnostic build (authors' unverified trials); neither is ever admission evidence, and admission refuses any
 //!    stored build argv carrying either option.
+//!    [`verify_scope`] runs any of the three verification scopes (whole crate, modules, front end) and, when given a
+//!    wall-time limit, kills rust_verify's process group at the limit (outcome `TimeLimit`, class `time_limit`).
 //!
 //! Trust: the installed toolchain ([`VerusToolchain`], checked against the source-controlled pin) and the
 //! immutability of a frozen directory are trusted. Nothing here hashes sources or binaries. The refusal scan is a
 //! lexical check, not a proof. Callers serialize runs that must not overlap (the controller's activity lease).
 //!
 //! Failure classes: every error and non-success outcome maps to one stable class of the author contract
-//! (`refusal`, `proof_failure`, `tool_failure`, `missing_input`) through its `failure_class` method.
+//! (`refusal`, `proof_failure`, `tool_failure`, `time_limit`, `missing_input`) through its `failure_class` method.
 
 mod freeze;
 mod lexer;
 mod refusal;
 mod run;
+mod runtime_crate;
 mod toolchain;
 
 pub use freeze::{freeze_author_crate, freeze_crate, freeze_framework_crate, AuthorRoot, FrameworkSource, FreezeError, FrozenCrate};
@@ -33,7 +36,11 @@ pub use refusal::{
     ALLOWED_VERIFIER_ATTRIBUTES, STATIC_ITEM_RULE, SUPPORTED_DERIVES, SUPPORTED_MACROS, VERUS_REFUSAL_RULES,
 };
 pub use run::{
-    compile_unverified, run_verus, verify_modules, verus_args, CodegenOptions, Diagnostic, RunError, VerificationSummary, VerusInvocation,
-    VerusMode, VerusOptions, VerusOutcome, VerusRun, NO_VERIFY,
+    check_unverified, compile_unverified, run_verus, verify_modules, verify_scope, verus_args, CodegenOptions, Diagnostic, RunError, VerificationSummary,
+    VerifyScope, VerusInvocation, VerusMode, VerusOptions, VerusOutcome, VerusRun, NO_VERIFY,
+};
+pub use runtime_crate::{
+    ensure_runtime_crate, runtime_crate_directory, runtime_import_args, runtime_source_sha256, ParallelRuntime, RuntimeCrate, RuntimeCrateError,
+    PARALLEL_FILE, RUNTIME_HOME_ENV, RUNTIME_RLIB_FILE, RUNTIME_VIR_FILE,
 };
 pub use toolchain::{verus_pin, RustPin, ToolchainError, VerusPin, VerusRelease, VerusToolchain, Z3Pin, VERUS_PIN_JSON};

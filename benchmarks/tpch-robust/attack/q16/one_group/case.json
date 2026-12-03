@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 23, "trial_bytes": 33554432, "data_bytes": 5500000000,
+ "note": {"weakness": "One group holds most joined rows: the count phase splits the work by group-id bucket only, so the distinct count of one large group runs as one task (plus one gather copy of its bucket), serial in the number of its partsupp rows whatever the worker count.",
+  "where": ["verus/src/agent/general.rs:1141", "verus/src/agent/counts.rs:1"],
+  "why": "Group sizes are free: a catalogue dominated by one product line (one brand, type and size) is valid, and a filter can leave few groups. 18M parts with 90% in one group give ~66M partsupp rows to one count task. This size is close to the given database (20M parts), so the serial part is compared at the same scale as there."}}

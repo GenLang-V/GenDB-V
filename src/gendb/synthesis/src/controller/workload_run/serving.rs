@@ -33,7 +33,7 @@ pub fn serve_workload(request: &WorkloadRequest, root: &Path, worker: &Path) -> 
         return Ok(summary);
     }
     let waiting = Instant::now();
-    let _lease = request.host_locks.activity().map_err(WorkloadError::HostLocks)?;
+    let _lease = request.host_locks.long_work().map_err(WorkloadError::HostLocks)?;
     let queue_ns = waiting.elapsed().as_nanos();
     let started = Instant::now();
     let mut result = match PreparedSource::open(prepared, &request.dataset) {

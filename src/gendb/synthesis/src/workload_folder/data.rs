@@ -9,15 +9,28 @@
 //! The data size ([`DataSize`]), in this order: the `storage_budget_bytes` setting (the user's explicit budget), else
 //! `data/<scale>/MANIFEST.json` `original_data_bytes` (the data as `|` text, the measure of the benchmarks), else the
 //! Parquet files' uncompressed size from their footers (a different measure; the record names which one was used).
+//!
+//! [`FileFacts`] is a file's identity without a data scan: its size, its footer's row count and uncompressed size, and
+//! the SHA-256 of the footer bytes. The data tools over DuckDB are the submodules: the declared constraints as they use
+//! them (`constraints`), their test on the data (`constraint_validation`), the data variants (`variant`) and the data
+//! profile (`data_profile`), each a job of the DuckDB helper (`duckdb`).
+
+pub mod constraint_validation;
+pub mod constraints;
+pub mod data_profile;
+pub mod duckdb;
+pub mod variant;
 
 use super::FolderError;
 use super::schema::Schema;
 use arrow::datatypes::DataType;
-use gendb_artifacts::ColType;
+use gendb_artifacts::{ColType, ContentId};
 use gendb_storage::import::DatasetSpec;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The optional record of a scale's original data size.
@@ -138,12 +151,65 @@ pub fn data_size(dir: &Path, dataset: &DatasetSpec, budget_setting: Option<(u64,
     }
     let mut bytes: u64 = 0;
     for path in dataset.tables.iter().flat_map(|t| &t.locations) {
-        let file = std::fs::File::open(path).map_err(|e| FolderError::new("data_missing", format!("{}: {e}", path.display())))?;
-        let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| FolderError::new("data_schema", format!("{}: {e}", path.display())))?;
-        bytes += builder.metadata().row_groups().iter().map(|g| g.total_byte_size().max(0) as u64).sum::<u64>();
+        bytes += FileFacts::read(path)?.uncompressed_bytes;
     }
     if bytes == 0 {
         return Err(FolderError::new("data_size", format!("{}: the Parquet files are empty; set storage_budget_bytes", dir.display())));
     }
     Ok(DataSize { original_data_bytes: bytes, measure: "parquet_uncompressed_bytes", source: dir.to_path_buf() })
+}
+
+/// A Parquet file's identity without reading its data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FileFacts {
+    pub path: PathBuf,
+    /// The file's size.
+    pub bytes: u64,
+    /// The footer's row count.
+    pub rows: u64,
+    /// The footer's uncompressed size of the row groups.
+    pub uncompressed_bytes: u64,
+    /// SHA-256 of the footer (its metadata bytes), hex.
+    pub footer_sha256: String,
+}
+
+impl FileFacts {
+    /// The facts of the Parquet file at `path` (its footer only).
+    pub fn read(path: &Path) -> Result<FileFacts, FolderError> {
+        let io = |e: std::io::Error| FolderError::new("data_missing", format!("{}: {e}", path.display()));
+        let mut file = std::fs::File::open(path).map_err(io)?;
+        let bytes = file.metadata().map_err(io)?.len();
+        // The file ends with the footer, its 4-byte little-endian length and the magic `PAR1`.
+        let mut tail = [0u8; 8];
+        let not_parquet = || FolderError::new("data_schema", format!("{}: not a Parquet file", path.display()));
+        if bytes < 12 {
+            return Err(not_parquet());
+        }
+        file.seek(SeekFrom::End(-8)).map_err(io)?;
+        file.read_exact(&mut tail).map_err(io)?;
+        let length = u64::from(u32::from_le_bytes(tail[..4].try_into().expect("4 bytes")));
+        if &tail[4..] != b"PAR1" || length + 8 > bytes {
+            return Err(not_parquet());
+        }
+        let mut footer = vec![0u8; length as usize];
+        file.seek(SeekFrom::End(-8 - length as i64)).map_err(io)?;
+        file.read_exact(&mut footer).map_err(io)?;
+        file.rewind().map_err(io)?;
+        let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| FolderError::new("data_schema", format!("{}: {e}", path.display())))?;
+        let metadata = builder.metadata();
+        let uncompressed_bytes = metadata.row_groups().iter().map(|g| g.total_byte_size().max(0) as u64).sum();
+        let rows = metadata.file_metadata().num_rows().max(0) as u64;
+        let footer_sha256 = ContentId::from_bytes(Sha256::digest(&footer).into()).to_hex();
+        Ok(FileFacts { path: path.to_path_buf(), bytes, rows, uncompressed_bytes, footer_sha256 })
+    }
+
+    /// The facts of every file of every table of `dataset`, by table name.
+    pub fn of_dataset(dataset: &DatasetSpec) -> Result<BTreeMap<String, Vec<FileFacts>>, FolderError> {
+        let mut out = BTreeMap::new();
+        for table in &dataset.tables {
+            let facts = table.locations.iter().map(|p| FileFacts::read(p)).collect::<Result<Vec<_>, _>>()?;
+            out.insert(table.name.clone(), facts);
+        }
+        Ok(out)
+    }
 }

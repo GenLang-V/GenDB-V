@@ -15,13 +15,17 @@
 //! [`WorkloadFolder::read`] reads and refuses by name ([`FolderError`]); [`WorkloadFolder::check_queries`] translates
 //! every query once with the frontend against the DDL GenDB writes from the request, so an unsupported constraint, a
 //! CHECK outside the supported subset, or an undeclared or unused `$n` is refused before any data work or author call;
-//! [`WorkloadFolder::check_data`] checks every Parquet file's footer against `schema.sql`. `requests` writes the
+//! [`WorkloadFolder::check_data`] checks every Parquet file's footer against `schema.sql`;
+//! `data::constraint_validation` tests the declared constraints on the data with DuckDB, and `data::variant` writes a
+//! data variant of the folder as a new folder. `case` builds, checks and keeps the cases of robust code synthesis (an
+//! agent's generator's databases of the folder's schema; each case is a workload folder too). `requests` writes the
 //! requests and input files of a run's work folder.
 //!
 //! `bindings.json` is `{"queries": {"<name>": [{"binding_id": "v0", "arguments": ["..", ..]}, ..]}}`: per query its
 //! named argument lists (the free parameters' texts in slot order); other fields are kept and ignored. A concrete
 //! statement needs no entry: its one binding is `v0` without arguments.
 
+pub mod case;
 pub mod data;
 pub mod queries;
 pub mod requests;
@@ -32,10 +36,10 @@ pub mod settings;
 mod tests;
 
 use crate::controller::request::WorkloadRequest;
-use gendb_frontend::ast::Translation;
+use gendb_frontend::ast::{TableDef, Translation};
 use gendb_frontend::params;
 use gendb_frontend::parser::SqlParser;
-use gendb_verification::admission::dataset_ddl;
+use gendb_verification::admission::{dataset_ddl, sql_ident};
 use queries::FolderQuery;
 use schema::Schema;
 use serde_json::{Value, json};
@@ -224,30 +228,66 @@ impl WorkloadFolder {
     /// declared parameters, and check the declared constraints against the translation; files go under `scratch`. The
     /// refusal lists every query that fails.
     pub fn check_queries(&self, parser: &SqlParser, scratch: &Path) -> Result<(), FolderError> {
-        let io = |path: &Path, e: std::io::Error| FolderError::new("folder_invalid", format!("{}: {e}", path.display()));
-        std::fs::create_dir_all(scratch).map_err(|e| io(scratch, e))?;
-        let (ddl, _) = dataset_ddl(&self.schema.dataset(&BTreeMap::new()), self.schema.constraints.as_ref());
-        let schema_file = scratch.join(SCHEMA_FILE);
-        std::fs::write(&schema_file, ddl).map_err(|e| io(&schema_file, e))?;
         let mut refusals = vec![];
-        for query in &self.queries {
-            let sql_file = scratch.join(format!("{}.sql", query.name));
-            std::fs::write(&sql_file, &query.sql).map_err(|e| io(&sql_file, e))?;
-            let placeholders: Vec<_> = query.parameters.iter().map(params::ParamRequest::placeholder).collect();
-            let (_, translation) = parser.translate(&schema_file, &sql_file, "postgres", &placeholders).map_err(|e| FolderError::new("frontend_failure", format!("{}: {e}", query.name)))?;
-            let refusal = match translation {
-                Translation::Refused(r) => Some(format!("{} at {} ({})", r.reason, r.path, r.detail)),
-                Translation::Ok(document) => {
-                    let constraints = self.schema.constraints.as_ref().map(|c| c.check_translation(&document.tables)).transpose().err();
-                    constraints.or_else(|| params::declare(&document, &query.parameters).err().map(|e| e.to_string()))
-                }
-            };
-            if let Some(refusal) = refusal {
+        for (query, translation) in self.queries.iter().zip(self.translate_queries(parser, scratch)?) {
+            if let Some(refusal) = self.statement_refusal(query, &translation) {
                 refusals.push(format!("{} ({}): {refusal}", query.name, query.file.display()));
             }
         }
         if refusals.is_empty() { Ok(()) } else { Err(FolderError::new("frontend_refusal", refusals.join("\n"))) }
     }
+
+    /// Why `query`'s `translation` cannot run here: the frontend's refusal, a declared constraint the translation does
+    /// not carry, or a parameter declaration that does not fit the statement (`None`: it can).
+    pub fn statement_refusal(&self, query: &FolderQuery, translation: &Translation) -> Option<String> {
+        match translation {
+            Translation::Refused(r) => Some(format!("{} at {} ({})", r.reason, r.path, r.detail)),
+            Translation::Ok(document) => {
+                let constraints = self.schema.constraints.as_ref().map(|c| c.check_translation(&document.tables)).transpose().err();
+                constraints.or_else(|| params::declare(document, &query.parameters).err().map(|e| e.to_string()))
+            }
+        }
+    }
+
+    /// The frontend's translation of every query (in order) against the DDL GenDB writes from the request, with its
+    /// declared parameters; files go under `scratch`.
+    pub fn translate_queries(&self, parser: &SqlParser, scratch: &Path) -> Result<Vec<Translation>, FolderError> {
+        let schema_file = self.write_ddl(scratch)?;
+        let mut translations = vec![];
+        for query in &self.queries {
+            let placeholders: Vec<_> = query.parameters.iter().map(params::ParamRequest::placeholder).collect();
+            translations.push(translate(parser, &schema_file, &scratch.join(format!("{}.sql", query.name)), &query.sql, &placeholders)?);
+        }
+        Ok(translations)
+    }
+
+    /// The schema as the frontend resolves it: every table with its columns and its declared constraints in
+    /// declaration order (the tables of the translation of a count over the first table); files go under `scratch`.
+    pub fn translate_schema(&self, parser: &SqlParser, scratch: &Path) -> Result<Vec<TableDef>, FolderError> {
+        let schema_file = self.write_ddl(scratch)?;
+        let first = self.schema.tables.first().ok_or_else(|| FolderError::new("schema_syntax", "schema.sql declares no table"))?;
+        let sql = format!("SELECT count(*) FROM {}", sql_ident(&first.name));
+        match translate(parser, &schema_file, &scratch.join("schema-count.sql"), &sql, &[])? {
+            Translation::Ok(document) => Ok(document.tables),
+            Translation::Refused(r) => Err(FolderError::new("frontend_refusal", format!("schema.sql: {} at {} ({})", r.reason, r.path, r.detail))),
+        }
+    }
+
+    /// `scratch/schema.sql`: the DDL GenDB writes from the request (`dataset_ddl`), with the declared constraints.
+    fn write_ddl(&self, scratch: &Path) -> Result<PathBuf, FolderError> {
+        let (ddl, _) = dataset_ddl(&self.schema.dataset(&BTreeMap::new()), self.schema.constraints.as_ref());
+        let schema_file = scratch.join(SCHEMA_FILE);
+        write_text(&schema_file, &ddl)?;
+        Ok(schema_file)
+    }
+}
+
+/// The translation of `sql` (written to `sql_file`) against `schema_file`.
+fn translate(parser: &SqlParser, schema_file: &Path, sql_file: &Path, sql: &str, placeholders: &[params::Placeholder]) -> Result<Translation, FolderError> {
+    write_text(sql_file, sql)?;
+    let name = sql_file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let (_, translation) = parser.translate(schema_file, sql_file, "postgres", placeholders).map_err(|e| FolderError::new("frontend_failure", format!("{name}: {e}")))?;
+    Ok(translation)
 }
 
 /// Write `request` as pretty JSON to `path` (directories created), for `gendb` commands to read.
@@ -257,7 +297,7 @@ pub fn write_request(path: &Path, request: &WorkloadRequest) -> Result<(), Folde
 }
 
 /// Write `text` to `path`, creating its directory.
-fn write_text(path: &Path, text: &str) -> Result<(), FolderError> {
+pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), FolderError> {
     let io = |e: std::io::Error| FolderError::new("folder_invalid", format!("{}: {e}", path.display()));
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(io)?;

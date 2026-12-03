@@ -3,7 +3,8 @@
 //! An admitted storage applies to a run when it represents the same content: its declaration (tables, table ids,
 //! column ordinals, names and SQL types) equals the declaration of the same columns over the run's schema
 //! ([`content_matches`]). Its generated framework text need not be byte-equal: when the framework files of its
-//! dependency closure differ from a fresh generation (another emitter or SQLSpec version, comment changes, ...), the
+//! dependency closure differ from a fresh generation by identity form (`gendb_artifacts::verus::identity_form`: another
+//! emitter or SQLSpec version, comment changes, ...; a changed body of a generated proof alone leaves it current), the
 //! storage is *stale* ([`ClosureState`]) and is re-verified once when first used: its unchanged author files
 //! (interface and builder, from its checked build) are frozen with a fresh generation of the framework files, verified
 //! and compiled whole, published and admitted as a new version of the same name ([`materialize`], then the ordinary
@@ -14,7 +15,7 @@
 use super::freeze::{FrozenStorage, derived_modules, manifest_derivation_of, storage_framework};
 use super::manifest::{DataPolicy, StorageLayout, StorageManifest, StoredTable};
 use crate::query::candidate::CompilerChoice;
-use gendb_artifacts::verus::{self as records, VerusDerivationV1, VerusSourceOwnerV1, VerusStoragePackageV1};
+use gendb_artifacts::verus::{self as records, VerusClosureFileV1, VerusDerivationV1, VerusSourceOwnerV1, VerusStoragePackageV1, has_generated_proofs, same_identity_form};
 use gendb_artifacts::{ContentId, ObjectStore, blob_id};
 use gendb_frontend::ast::TableDef;
 use gendb_verification::admission::AdmissionError;
@@ -54,9 +55,10 @@ pub fn content_matches(schema: &[TableDef], package: &VerusStoragePackageV1) -> 
     Ok(fresh)
 }
 
-/// The closure state of `package` (content already matched, `declaration` its fresh declaration): every
-/// framework-generated closure file (all but its interface files) equals the fresh generation byte for byte.
-pub fn closure_state(schema: &[TableDef], package: &VerusStoragePackageV1, declaration: &DeclaredSource) -> Result<ClosureState, AdmissionError> {
+/// The closure state of `package` in `store` (content already matched, `declaration` its fresh declaration): every
+/// framework-generated closure file (all but its interface files) has the fresh generation's identity form (the same
+/// bytes, except the bodies of generated proofs).
+pub fn closure_state(store: &ObjectStore, schema: &[TableDef], package: &VerusStoragePackageV1, declaration: &DeclaredSource) -> Result<ClosureState, AdmissionError> {
     let name = StorageName::new(&package.name).map_err(AdmissionError::tool)?;
     let fresh = storage_crate_files(schema, &name, declaration, false).map_err(AdmissionError::tool)?;
     let interface = name.interface_prefix();
@@ -64,6 +66,7 @@ pub fn closure_state(schema: &[TableDef], package: &VerusStoragePackageV1, decla
     for file in package.closure.iter().filter(|f| !f.path.starts_with(&interface)) {
         match fresh.iter().find(|f| f.path == file.path) {
             Some(current) if blob_id(current.text.as_bytes()) == file.blob => {}
+            Some(current) if has_generated_proofs(&file.path) && same_identity_form(&file.path, &current.text, &stored_text(store, file)?) => {}
             Some(_) => differing.push(file.path.clone()),
             None => differing.push(format!("{} (no longer generated)", file.path)),
         }
@@ -82,6 +85,12 @@ pub fn closure_state(schema: &[TableDef], package: &VerusStoragePackageV1, decla
     )))
 }
 
+/// The stored text of closure file `file`.
+fn stored_text(store: &ObjectStore, file: &VerusClosureFileV1) -> Result<String, AdmissionError> {
+    let bytes = store.read_blob(file.blob, Some(file.bytes)).map_err(AdmissionError::tool)?;
+    String::from_utf8(bytes).map_err(|e| AdmissionError::tool(format!("closure file {}: {e}", file.path)))
+}
+
 /// The admitted package that re-verifies `package` under the current framework, if one exists: a version of the same
 /// name whose admission evidence names `package` as re-verified and whose closure is current.
 pub fn recorded_reverification(store: &ObjectStore, schema: &[TableDef], package: ContentId, name: &str) -> Result<Option<ContentId>, AdmissionError> {
@@ -97,7 +106,7 @@ pub fn recorded_reverification(store: &ObjectStore, schema: &[TableDef], package
             }
             let newer: VerusStoragePackageV1 = store.read(admission.package).and_then(|o| o.decode()).map_err(AdmissionError::tool)?;
             if let Ok(declaration) = content_matches(schema, &newer)
-                && closure_state(schema, &newer, &declaration)? == ClosureState::Current
+                && closure_state(store, schema, &newer, &declaration)? == ClosureState::Current
             {
                 return Ok(Some(admission.package));
             }

@@ -55,8 +55,8 @@ use crate::controller::layout::RunLayout;
 use crate::controller::ledger::LedgerState;
 use crate::engine::branches::LadderState;
 use crate::engine::profile::{PROFILE_DIRECTORY, PROFILE_FILE, StatementProfile};
-use crate::engine::protocol::{DEFAULT_TIMED_CALLS, hot_calls_text};
-use crate::engine::score::{CellResult, CellStatus};
+use crate::evaluation::cell::{CellResult, CellStatus};
+use crate::evaluation::protocol::{DEFAULT_TIMED_CALLS, hot_calls_text};
 use crate::engine::sessions::{SESSION_FILE, session_directory};
 use crate::engine::tree::{self, VersionTree, node_directory};
 use crate::prompts::data_sections::format::{decimal, dollars, fenced, ms_rounded, number, plain, size};
@@ -270,6 +270,7 @@ fn cell_text(status: &CellStatus) -> String {
     match status {
         CellStatus::Finished { median_ns } => ms_rounded(&serde_json::json!(median_ns)),
         CellStatus::Unchecked { median_ns } => format!("{} unchecked", ms_rounded(&serde_json::json!(median_ns))),
+        CellStatus::AboveBound { bound_ns } => crate::evaluation::cell::above_cliff_text(*bound_ns),
         CellStatus::Unfinished { reason } => reason_text(*reason).to_string(),
     }
 }
@@ -419,7 +420,7 @@ fn evaluation_time_fact(context: &Value, view: &GeneralView) -> String {
     };
     let finished: Vec<u64> = view.head(Head::Branch, context).and_then(|h| view.cells.get(&h)).into_iter().flatten().filter_map(|c| match c.status {
         CellStatus::Finished { median_ns } | CellStatus::Unchecked { median_ns } => Some(median_ns),
-        CellStatus::Unfinished { .. } => None,
+        CellStatus::Unfinished { .. } | CellStatus::AboveBound { .. } => None,
     }).collect();
     // The parent's finished cells run again in the timing; its unfinished ones do not (`performance.json`). Each side of
     // a cell makes the development plan's calls (1 warm + the run's timed hot calls), each about the cell's recorded time.

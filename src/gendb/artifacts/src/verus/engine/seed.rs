@@ -8,7 +8,8 @@
 //!   hard-linked under its own name (its content identity): no byte is read, copied or hashed except the typed records
 //!   walked, which are small. A record of a query package, its admission, key or claim, of an engine, or of an
 //!   append-only stream is never carried (`seed_reaches_query_record`);
-//! - **assets**: every published asset of a seeded package, its part files hard-linked into a new asset directory of
+//! - **assets**: every published asset of a seeded package whose key the caller carries (GenDB carries none at a case's
+//!   capture: `gendb_synthesis::storage::engine_library`), its part files hard-linked into a new asset directory of
 //!   the same library-relative name (`assets/<key id>`), placed and sealed as a fresh build is, then its record appended
 //!   to its key's stream. Part payload is never read, copied or hashed, and nothing is built; the shared inodes make the
 //!   seeded assets count exactly as the source's in an inode-counted budget;
@@ -26,8 +27,8 @@ use super::super::package::{
 };
 use super::super::query_v4::{VERUS_PACKAGE_ADMISSION_V2_KIND, VERUS_QUERY_PACKAGE_V3_KIND, VERUS_SQL_CLAIM_V2_KIND};
 use super::super::storage::{
-    VERUS_STORAGE_ASSET_KIND, VerusStorageAssetV1, VerusStoragePackageV1, lock_storage_asset, locked_storage_asset, resolve_admitted_storage,
-    resolve_storage_asset, storage_asset_directory, storage_stream, storage_versions,
+    VERUS_STORAGE_ASSET_KIND, VerusStorageAssetKeyV1, VerusStorageAssetV1, VerusStoragePackageV1, lock_storage_asset, locked_storage_asset,
+    resolve_admitted_storage, resolve_storage_asset, storage_asset_directory, storage_stream, storage_versions,
 };
 use super::super::{RecordError, rejected};
 use super::{VERUS_ENGINE_ADMISSION_KIND, VERUS_ENGINE_PACKAGE_KIND, engine_versions, refuse_query_packages};
@@ -67,7 +68,7 @@ pub struct SeedStorage {
     pub package: ContentId,
     /// The source admission of the package (its name's newest admission naming it).
     pub admission: ContentId,
-    /// Every published asset of the package: `(asset id, record)`.
+    /// Every published asset of the package that the seed carries: `(asset id, record)`.
     pub assets: Vec<(ContentId, VerusStorageAssetV1)>,
 }
 
@@ -75,6 +76,8 @@ pub struct SeedStorage {
 #[derive(Clone, Debug, Serialize)]
 pub struct SeedPlan {
     pub storages: Vec<SeedStorage>,
+    /// The published assets of the seeded packages that the caller's rule leaves in the source.
+    pub assets_left: u64,
     /// Every object the seeded admissions and assets reach (records and blobs), each once.
     pub objects: BTreeSet<ContentId>,
     /// The seeded assets' part files: count, and bytes counted once per filesystem identity (device, inode), as the
@@ -96,8 +99,9 @@ pub struct SeedOutcome {
 
 /// The seed of the admitted storage packages `packages` of `source`: distinct packages of distinct names, each admitted,
 /// every source of a derived package seeded too; the reachable objects, refusing any query, engine or stream record;
-/// every published asset of each package, with its part files counted by inode. Reads records and file metadata only.
-pub fn plan_seed(source: &ObjectStore, packages: &[ContentId]) -> Result<SeedPlan, RecordError> {
+/// every published asset of each package whose key `carried` accepts, with its part files counted by inode. Reads
+/// records and file metadata only.
+pub fn plan_seed(source: &ObjectStore, packages: &[ContentId], carried: &dyn Fn(&VerusStorageAssetKeyV1) -> bool) -> Result<SeedPlan, RecordError> {
     if packages.is_empty() || packages.iter().collect::<BTreeSet<_>>().len() != packages.len() {
         return Err(rejected("seed_packages: name at least one storage package, each once"));
     }
@@ -126,11 +130,17 @@ pub fn plan_seed(source: &ObjectStore, packages: &[ContentId]) -> Result<SeedPla
             }
         }
     }
+    let mut assets_left = 0;
     for object in source.list_kind(VERUS_STORAGE_ASSET_KIND)? {
         let asset: VerusStorageAssetV1 = object.decode()?;
         let Some(storage) = storages.iter_mut().find(|s| s.package == asset.key.storage_package) else { continue };
-        if resolve_storage_asset(source, &asset.key)?.map(|(published, _)| published) == Some(object.id) {
+        if resolve_storage_asset(source, &asset.key)?.map(|(published, _)| published) != Some(object.id) {
+            continue;
+        }
+        if carried(&asset.key) {
             storage.assets.push((object.id, asset));
+        } else {
+            assets_left += 1;
         }
     }
     let roots: Vec<ContentId> = storages.iter().flat_map(|s| std::iter::once(s.admission).chain(s.assets.iter().map(|(id, _)| *id))).collect();
@@ -144,7 +154,7 @@ pub fn plan_seed(source: &ObjectStore, packages: &[ContentId]) -> Result<SeedPla
             }
         }
     }
-    Ok(SeedPlan { storages, objects, part_files, part_bytes_by_inode })
+    Ok(SeedPlan { storages, assets_left, objects, part_files, part_bytes_by_inode })
 }
 
 /// Every object reachable from `roots` through the 64-hex identities in typed records' payloads that name objects of

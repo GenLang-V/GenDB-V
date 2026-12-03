@@ -7,7 +7,8 @@ PostgreSQL's answers as canonical, typed evidence; compares a candidate answer
 every result comes from the real server through ``psql``.
 
 Cluster: ``<work-dir>/cluster/{data,sock,server.log}``; C locale, UTF8, UTC,
-ISO dates, no TCP listener, unix socket and TMPDIR inside the work dir. Only the
+ISO dates, no TCP listener, unix socket and TMPDIR inside the work dir (the socket
+in the user's runtime directory when its path is too long). Only the
 server started from ``<work-dir>/cluster/data`` is ever started or stopped.
 
 Fixture format (JSON, documented in ``fixtures/pg_reference/README.md``)::
@@ -46,7 +47,7 @@ Candidate statuses (``compare``): ``rows`` with ``rows``; ``sql_error`` with a
 5-character ``sqlstate`` or an ``error_kind`` from ``ERROR_KINDS`` (compared
 with PostgreSQL's SQLSTATE exactly); ``unsupported`` / ``capacity`` /
 ``refused`` are framework refusals and always a mismatch, never a SQL error.
-Any other status (including the former generic ``error``) is a harness failure.
+Any other status (including a generic ``error``) is a harness failure.
 
 Canonical values keep PostgreSQL's text except: integers normalised through
 ``int``; numerics through ``Decimal`` keeping the scale (``1.50`` != ``1.5``);
@@ -54,7 +55,7 @@ Canonical values keep PostgreSQL's text except: integers normalised through
 A case may declare ``value_only_columns`` (numeric output columns): there the
 scale is dropped (``1.0`` == ``1.00`` == ``1``). Only for columns whose displayed
 scale is a plan-dependent representative (GROUP BY / DISTINCT / MIN / MAX over
-equal values of different scales, reference choice R1); it is recorded in the
+equal values of different scales); it is recorded in the
 evidence and applied to both sides.
 
 Exit statuses (``run``): 0 every case matched its declared ``expect``;
@@ -66,6 +67,7 @@ where an error was expected); 4 harness failure (cluster, psql, fixture, parse).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -106,13 +108,29 @@ class SqlError:
 # ---------------------------------------------------------------- cluster
 
 
+SOCKET_PATH_MAX = 107  # PostgreSQL's limit on a Unix-domain socket path, in bytes
+
+
+def _socket_dir(root: Path) -> Path:
+    """The cluster's private socket directory: ``root/sock`` when its socket path fits PostgreSQL's limit; otherwise a
+    directory named by a hash of ``root`` in the user's runtime directory (``$XDG_RUNTIME_DIR``, else ``/run/user/<uid>``),
+    the standard place for a user's sockets. The name is a function of ``root``, so every call for one cluster agrees."""
+    inside = root / "sock"
+    if len(str(inside / f".s.PGSQL.{PORT}").encode()) <= SOCKET_PATH_MAX:
+        return inside
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+    return runtime / f"gendb-pg-{digest}"
+
+
 class PgCluster:
-    """A private PostgreSQL cluster under ``work_dir/cluster``; use as a context manager."""
+    """A private PostgreSQL cluster under ``work_dir/cluster`` (its socket directory as ``_socket_dir`` says); use as a
+    context manager."""
 
     def __init__(self, work_dir: Path = DEFAULT_WORK_DIR):
         self.root = Path(work_dir).resolve() / "cluster"
         self.data = self.root / "data"
-        self.sock = self.root / "sock"
+        self.sock = _socket_dir(self.root)
         self.tmp = self.root / "tmp"
         self.log = self.root / "server.log"
 

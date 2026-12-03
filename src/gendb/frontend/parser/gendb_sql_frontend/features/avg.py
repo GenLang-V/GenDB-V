@@ -5,7 +5,7 @@ NULLs are ignored and no non-NULL input gives NULL; otherwise the exact sum divi
 scale depends on the sum and the count: static scale bound 1000, ``dscale_exact=False``, always nullable.  The
 argument must be int4, int8 or numeric; PostgreSQL has no ``avg(unknown)`` resolution for an untyped literal
 (``function avg(unknown) is not unique``), so it is refused.  PostgreSQL's int4 transition adds in int64 without an
-overflow check (deviation D3, only at 2^32 rows or more); the Verus meaning is exact.
+overflow check (a deviation only at 2^32 rows or more); the Verus meaning is exact.
 """
 
 from __future__ import annotations

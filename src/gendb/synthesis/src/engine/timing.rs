@@ -8,209 +8,34 @@
 //!   the runner's record states); its time is only compared with its template's in the [`VariantRatioReport`], which is
 //!   a report with no threshold.
 //!
-//! This module owns the cell order, the timing lease per cell, the call counts, reading each cell's timing from its
-//! record, the matrices and the ratio report. A gating matrix ends at its first failing cell ([`run_matrix`]); the
-//! official timing of an admitted version records each failing cell and goes on ([`run_matrix_recording_failures`]). It does not own:
-//! - **the engine call.** A cell runs through [`EngineCellRunner`], which Stage 2 wires to the worker child of the
-//!   fixed entry `abi_engine_query` over the engine's storage assets. The runner returns the cell record of
-//!   `gendb_verification::admission::execution` (`status`, `warm_wall_ns`, `hot_wall_ns`, `median_hot_wall_ns`, the
-//!   saved-answer comparison), so the median and the answer check are that code's, not a second implementation here;
-//! - **the AST bytes.** Each statement is translated and encoded before the matrix runs; translation and encoding are
-//!   untimed and recorded by the caller;
-//! - **the lease.** The caller passes the host's exclusive timing lease (`HostLocks::timing`) as `timing_lease`, as for
-//!   `QuerySession::evaluate_submission` and `trial`. It is held for exactly one cell (one child), so no other timing or
-//!   build overlaps a cell, and other work may run between cells. The host's load averages ([`LoadAverage`],
-//!   `/proc/loadavg`) are read once the lease is held and recorded with the cell.
+//! This module owns the matrices, their call counts (`evaluation::protocol`) and the ratio report. A gating matrix ends
+//! at its first failing cell ([`run_matrix`]); the official timing of an admitted version records each failing cell and
+//! goes on ([`run_matrix_recording_failures`]). Each cell is one child through the engine's cell runner, timed by
+//! `evaluation::runner::time_cells` (the cell order, the timing lease per cell, the load average, reading each cell's
+//! record, unfinished cells); the AST bytes of each statement are translated and encoded before the matrix runs, untimed
+//! and recorded by the caller. Timings are wall time of the engine call in the child (planning
+//! included); nothing here is a performance claim. A recording matrix keeps an unfinished cell in
+//! [`EngineMatrix::unfinished`]; [`EngineMatrix::cell_results`] gives every official cell's status for
+//! `evaluation::score`.
 //!
-//! Timings are wall time of the engine call in the child (planning included); nothing here is a performance claim.
-//!
-//! **Unfinished cells**: when the runner applies per-call limits, a cell whose call
-//! was stopped at a limit (or whose child failed) comes back as a record carrying `unfinished`
-//! (`gendb_runtime::worker::Unfinished`) with the observations before the stopped call. [`read_cell`] reads it as an
-//! [`UnfinishedCell`]; a gating matrix ends there like at a failing cell, and a recording matrix keeps it in
-//! [`EngineMatrix::unfinished`] and goes on. [`EngineMatrix::cell_results`] gives every official cell's status for
-//! `super::score`, and [`CellTiming::status`] decides a timed cell's status against the call limit.
-//!
-//! **The general line's plans** (`super::protocol`): its timings run official cells at the plan's call count
+//! **The general line's plans** (`evaluation::protocol`): its timings run official cells at the plan's call count
 //! ([`run_official_recording_failures`]: 1 warm + `engine.timed_calls` hot in development, by default 3 as in the final
-//! evaluation), and its
-//! development evaluation checks variants for their answers only ([`check_answers`]: one call per statement, no time
-//! read).
+//! evaluation), and its development evaluation checks variants for their answers only ([`check_answers`]: one call per
+//! statement, no time read).
 
-use super::score::{CellResult, CellStatus, ScoreError};
-use super::totals::{EngineMedian, EngineMedians, TotalsError};
+use super::totals::{EngineMedian, EngineMedians};
+use crate::evaluation::baselines::TotalsError;
+use crate::evaluation::cell::{CellResult, CellStatus};
+use crate::evaluation::protocol::{OFFICIAL_CALLS, VARIANT_CALLS};
+use crate::evaluation::runner::{CellPlan, CellRequest, CellRunner, CellTiming, FailedCell, LoadAverage, TimedStatement, UnfinishedCell, VariantOf, read_load_average, time_cells};
+use crate::evaluation::score::ScoreError;
 use gendb_runtime::worker::{Unfinished, UnfinishedReason};
 use gendb_verification::admission::AdmissionError;
-use gendb_verification::admission::execution::TIMED_REPETITIONS;
 use gendb_verification::admission::validation::checked_cell_status;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
-
-/// Calls per official cell: 1 warm, then 3 hot (the evaluations' protocol; the saved baselines used the same).
-pub const OFFICIAL_CALLS: u32 = TIMED_REPETITIONS;
-/// Calls per variant cell: 1 warm, then 1 hot.
-pub const VARIANT_CALLS: u32 = 2;
-
-/// A variant's identity: its manifest id (`Q07-from_permutation`) and transformation kind.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VariantOf {
-    pub id: String,
-    pub kind: String,
-}
-
-/// One statement of a matrix: a template, or one of its variants, at one binding, with its encoded engine AST.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EngineStatement {
-    /// The template's name (`Q01`..`Q22`); a variant names its template.
-    pub template: String,
-    pub variant: Option<VariantOf>,
-    /// The binding's name (`v0`).
-    pub binding: String,
-    /// The engine AST bytes of the statement with the binding substituted (encoded before timing).
-    pub ast: Vec<u8>,
-}
-
-impl EngineStatement {
-    /// The statement's name in records and evidence paths: the template, or the variant id.
-    pub fn name(&self) -> &str {
-        self.variant.as_ref().map_or(self.template.as_str(), |v| v.id.as_str())
-    }
-}
-
-/// One cell to run: `calls` sequential calls (the first warm) of `statement` at `workers` workers.
-#[derive(Clone, Copy, Debug)]
-pub struct CellRequest<'a> {
-    pub statement: &'a EngineStatement,
-    pub workers: usize,
-    pub calls: u32,
-}
-
-/// Runs one matrix cell in one fresh worker child. Wired in Stage 2 to the engine entry's worker request.
-pub trait EngineCellRunner {
-    /// Run `cell` with evidence under `work` (a new directory), compare every answer with the saved answers of
-    /// `cell.statement`'s template at its binding, and return the cell record of `admission::execution`: at least
-    /// `status`, `warm_wall_ns`, `hot_wall_ns` (the hot calls in order) and `median_hot_wall_ns`. An answer the claim
-    /// does not allow, a failed child or a refused statement is an `Err`.
-    fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError>;
-}
-
-/// The timing of one cell, read from its record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CellTiming {
-    pub template: String,
-    pub variant: Option<VariantOf>,
-    pub binding: String,
-    pub workers: usize,
-    /// The record's comparison status (`saved_answers_agree`, `exact`, ...).
-    pub status: String,
-    /// Whether the answer was checked (`admission::validation::checked_cell_status`).
-    pub checked: bool,
-    pub warm_ns: u64,
-    pub hot_ns: Vec<u64>,
-    pub median_ns: u64,
-    /// The runner's full cell record (comparison details, dispatch, usage).
-    pub record: Value,
-    /// The host's load averages when the cell's lease was taken (absent in records written before they were kept, and
-    /// where a comparison records them per pair).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub load_average: Option<LoadAverage>,
-}
-
-impl CellTiming {
-    /// The cell's status for the score: finished when its answers were checked and every call (warm and hot) ended
-    /// within `call_limit_ns` (when given; a call the watchdog let finish just past the limit is over it), unchecked
-    /// when every call ended within the limit but no answer was compared.
-    pub fn status(&self, call_limit_ns: Option<u64>) -> CellStatus {
-        let within = |ns: u64| call_limit_ns.is_none_or(|limit| ns <= limit);
-        if !(within(self.warm_ns) && self.hot_ns.iter().all(|&ns| within(ns))) {
-            return CellStatus::Unfinished { reason: UnfinishedReason::OverTimeLimit };
-        }
-        match self.checked {
-            true => CellStatus::Finished { median_ns: self.median_ns },
-            false => CellStatus::Unchecked { median_ns: self.median_ns },
-        }
-    }
-
-    /// Read the timing of `cell` from the runner's record; a record without its timings is a tool failure.
-    fn from_record(cell: CellRequest<'_>, record: Value) -> Result<Self, AdmissionError> {
-        let what = format!("cell {} at {} workers", cell.statement.name(), cell.workers);
-        let number = |field: &str| record[field].as_u64().ok_or_else(|| AdmissionError::tool(format!("{what}: record without {field}")));
-        let hot_ns: Vec<u64> = record["hot_wall_ns"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
-        if hot_ns.len() != cell.calls.saturating_sub(1) as usize {
-            return Err(AdmissionError::tool(format!("{what}: {} hot calls recorded, {} expected", hot_ns.len(), cell.calls.saturating_sub(1))));
-        }
-        Ok(Self {
-            template: cell.statement.template.clone(),
-            variant: cell.statement.variant.clone(),
-            binding: cell.statement.binding.clone(),
-            workers: cell.workers,
-            status: record["status"].as_str().unwrap_or_default().to_string(),
-            checked: checked_cell_status(&record["status"]),
-            warm_ns: number("warm_wall_ns")?,
-            median_ns: number("median_hot_wall_ns")?,
-            hot_ns,
-            record,
-            load_average: None,
-        })
-    }
-}
-
-/// A cell whose call did not finish: the stop (or child failure) as the worker reported it, and the calls before it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct UnfinishedCell {
-    pub template: String,
-    pub variant: Option<VariantOf>,
-    pub binding: String,
-    pub workers: usize,
-    pub reason: UnfinishedReason,
-    /// The worker's report: the stopped call (statement, repetition, elapsed time, limit, memory) or the child failure.
-    pub unfinished: Unfinished,
-    /// The calls that finished before the stop (the first is the warm call).
-    pub warm_ns: Option<u64>,
-    pub hot_ns: Vec<u64>,
-    /// The runner's full cell record.
-    pub record: Value,
-    /// The host's load averages when the cell's lease was taken (see [`CellTiming::load_average`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub load_average: Option<LoadAverage>,
-}
-
-impl UnfinishedCell {
-    fn from_record(cell: CellRequest<'_>, record: Value) -> Result<Self, AdmissionError> {
-        let unfinished: Unfinished = serde_json::from_value(record["unfinished"].clone())
-            .map_err(|e| AdmissionError::tool(format!("cell {} at {} workers: unreadable unfinished record: {e}", cell.statement.name(), cell.workers)))?;
-        Ok(Self {
-            template: cell.statement.template.clone(),
-            variant: cell.statement.variant.clone(),
-            binding: cell.statement.binding.clone(),
-            workers: cell.workers,
-            reason: unfinished.reason(),
-            unfinished,
-            warm_ns: record["warm_wall_ns"].as_u64(),
-            hot_ns: record["hot_wall_ns"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(),
-            record,
-            load_average: None,
-        })
-    }
-}
-
-/// One cell's record as read: timed (every call ended), or unfinished.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CellRecord {
-    Timed(CellTiming),
-    Unfinished(UnfinishedCell),
-}
-
-/// Read the runner's record of `cell`: [`CellRecord::Unfinished`] when it carries `unfinished`, else its timings (a
-/// record without them is a tool failure).
-pub fn read_cell(cell: CellRequest<'_>, record: Value) -> Result<CellRecord, AdmissionError> {
-    match record.get("unfinished").is_some_and(|u| !u.is_null()) {
-        true => UnfinishedCell::from_record(cell, record).map(CellRecord::Unfinished),
-        false => CellTiming::from_record(cell, record).map(CellRecord::Timed),
-    }
-}
 
 /// Which matrix: the official template matrix or the variant matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,43 +71,6 @@ pub struct EngineMatrix {
     pub unfinished: Vec<UnfinishedCell>,
 }
 
-/// One cell whose runner returned an error (a failed or bounded child, an answer the saved answers do not allow, an
-/// unequal echo, a missing input), with that error's failure class and message.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FailedCell {
-    pub template: String,
-    pub variant: Option<VariantOf>,
-    pub binding: String,
-    pub workers: usize,
-    pub class: String,
-    pub error: String,
-    /// The host's load averages when the cell's lease was taken.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub load_average: Option<LoadAverage>,
-}
-
-/// The host's load averages (`/proc/loadavg`): 1, 5 and 15 minutes, and the raw line (descriptive; recorded with
-/// every timing, as the work rules require).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LoadAverage {
-    pub one_minute: f64,
-    pub five_minutes: f64,
-    pub fifteen_minutes: f64,
-    pub line: String,
-}
-
-/// The load averages of this host now, or `None` when `/proc/loadavg` is unreadable.
-pub fn read_load_average() -> Option<LoadAverage> {
-    parse_load_average(&std::fs::read_to_string("/proc/loadavg").ok()?)
-}
-
-/// The load averages of a `/proc/loadavg` line.
-pub fn parse_load_average(line: &str) -> Option<LoadAverage> {
-    let mut words = line.split_whitespace();
-    let mut next = || words.next()?.parse::<f64>().ok();
-    Some(LoadAverage { one_minute: next()?, five_minutes: next()?, fifteen_minutes: next()?, line: line.trim().to_string() })
-}
-
 impl EngineMatrix {
     /// The official matrix's template medians at `binding`, for the totals. Variant cells are not medians of the
     /// timing protocol and are refused.
@@ -302,7 +90,7 @@ impl EngineMatrix {
         self.cells.iter().filter(|c| !c.checked).collect()
     }
 
-    /// Every official cell's status for the score (`super::score::score`), timed cells judged against
+    /// Every official cell's status for the score (`evaluation::score::score`), timed cells judged against
     /// `call_limit_ns` ([`CellTiming::status`]). A matrix with a failed cell has no score: a failure is an error to
     /// review (a refused answer, a tool failure), not a cell state.
     pub fn cell_results(&self, call_limit_ns: Option<u64>) -> Result<Vec<CellResult>, ScoreError> {
@@ -322,9 +110,9 @@ impl EngineMatrix {
 /// w<workers>/`, each holding the timing lease. The first failing or unfinished cell ends the matrix with its error
 /// (an unfinished cell as an `execution_failure` naming its reason).
 pub fn run_matrix<Lease>(
-    runner: &impl EngineCellRunner,
+    runner: &impl CellRunner,
     kind: MatrixKind,
-    statements: &[EngineStatement],
+    statements: &[TimedStatement],
     workers: &[usize],
     work: &Path,
     timing_lease: impl Fn() -> Result<Lease, String>,
@@ -336,9 +124,9 @@ pub fn run_matrix<Lease>(
 /// [`EngineMatrix::unfinished`], and the matrix goes on (the official timing of an admitted engine version: timing
 /// records, it does not gate). A failed timing lease or a record without its timings still ends the matrix.
 pub fn run_matrix_recording_failures<Lease>(
-    runner: &impl EngineCellRunner,
+    runner: &impl CellRunner,
     kind: MatrixKind,
-    statements: &[EngineStatement],
+    statements: &[TimedStatement],
     workers: &[usize],
     work: &Path,
     timing_lease: impl Fn() -> Result<Lease, String>,
@@ -349,8 +137,8 @@ pub fn run_matrix_recording_failures<Lease>(
 /// [`run_matrix_recording_failures`] of official statements with `calls` calls per cell (the first warm): the general
 /// line's timings at its plan's call count (`super::protocol::EvaluationPlan::cell_calls`).
 pub fn run_official_recording_failures<Lease>(
-    runner: &impl EngineCellRunner,
-    statements: &[EngineStatement],
+    runner: &impl CellRunner,
+    statements: &[TimedStatement],
     workers: &[usize],
     calls: u32,
     work: &Path,
@@ -359,61 +147,24 @@ pub fn run_official_recording_failures<Lease>(
     run_cells(runner, MatrixKind::Official, statements, workers, calls, work, timing_lease, true)
 }
 
+/// The matrix of `kind` over `statements` (each of that kind: templates in the official matrix, variants in the variant
+/// matrix): the cells timed alone (`evaluation::runner::time_cells`), recording failures or ending at the first.
 #[allow(clippy::too_many_arguments)]
 fn run_cells<Lease>(
-    runner: &impl EngineCellRunner,
+    runner: &impl CellRunner,
     kind: MatrixKind,
-    statements: &[EngineStatement],
+    statements: &[TimedStatement],
     workers: &[usize],
     calls: u32,
     work: &Path,
     timing_lease: impl Fn() -> Result<Lease, String>,
     record_failures: bool,
 ) -> Result<EngineMatrix, AdmissionError> {
-    if calls < 2 {
-        return Err(AdmissionError::tool(format!("a timed cell needs a warm and at least one hot call, not {calls} calls")));
+    if let Some(statement) = statements.iter().find(|s| (kind == MatrixKind::Official) != s.variant.is_none()) {
+        return Err(AdmissionError::tool(format!("statement {} does not belong in the {kind:?} matrix", statement.name())));
     }
-    let mut cells = Vec::with_capacity(statements.len() * workers.len());
-    let mut failed = vec![];
-    let mut unfinished = vec![];
-    for statement in statements {
-        if (kind == MatrixKind::Official) != statement.variant.is_none() {
-            return Err(AdmissionError::tool(format!("statement {} does not belong in the {kind:?} matrix", statement.name())));
-        }
-        for &w in workers {
-            let cell = CellRequest { statement, workers: w, calls };
-            let (result, load_average) = {
-                let _lease = timing_lease().map_err(AdmissionError::tool)?;
-                let load_average = read_load_average();
-                (runner.run_cell(cell, &work.join(statement.name()).join(format!("w{w}"))), load_average)
-            };
-            match result {
-                Ok(record) => match read_cell(cell, record)? {
-                    CellRecord::Timed(timing) => cells.push(CellTiming { load_average, ..timing }),
-                    CellRecord::Unfinished(stopped) if record_failures => unfinished.push(UnfinishedCell { load_average, ..stopped }),
-                    CellRecord::Unfinished(stopped) => {
-                        return Err(AdmissionError::execution(format!(
-                            "cell {} at {w} workers did not finish ({:?}); evidence {}",
-                            statement.name(),
-                            stopped.reason,
-                            work.join(statement.name()).join(format!("w{w}")).display()
-                        )));
-                    }
-                },
-                Err(e) if record_failures => failed.push(FailedCell {
-                    template: statement.template.clone(),
-                    variant: statement.variant.clone(),
-                    binding: statement.binding.clone(),
-                    workers: w,
-                    class: e.class.to_string(),
-                    error: e.message,
-                    load_average,
-                }),
-                Err(e) => return Err(e),
-            }
-        }
-    }
-    Ok(EngineMatrix { kind, calls_per_cell: calls, workers: workers.to_vec(), cells, failed, unfinished })
+    let timed = time_cells(runner, statements, workers, CellPlan::OneChild { calls, bounds: None }, work, timing_lease, record_failures)?;
+    Ok(EngineMatrix { kind, calls_per_cell: calls, workers: workers.to_vec(), cells: timed.cells, failed: timed.failed, unfinished: timed.unfinished })
 }
 
 /// One statement's answer check ([`check_answers`]): one call in a fresh child, its answer compared with the saved
@@ -442,15 +193,15 @@ pub struct AnswerCell {
 /// runner error (an answer the saved answers do not allow, a failed child, a refused statement) ends the check with
 /// that error; a call over a limit is recorded unfinished and the check goes on.
 pub fn check_answers<Lease>(
-    runner: &impl EngineCellRunner,
-    statements: &[EngineStatement],
+    runner: &impl CellRunner,
+    statements: &[TimedStatement],
     workers: usize,
     work: &Path,
     timing_lease: impl Fn() -> Result<Lease, String>,
 ) -> Result<Vec<AnswerCell>, AdmissionError> {
     let mut cells = Vec::with_capacity(statements.len());
     for statement in statements {
-        let cell = CellRequest { statement, workers, calls: 1 };
+        let cell = CellRequest::new(statement, workers, 1);
         let (record, load_average) = {
             let _lease = timing_lease().map_err(AdmissionError::tool)?;
             let load_average = read_load_average();
@@ -562,7 +313,7 @@ mod tests {
         status: &'static str,
     }
 
-    impl EngineCellRunner for Canned {
+    impl CellRunner for Canned {
         fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError> {
             self.log.borrow_mut().push(format!("{} w{} c{} leases={} {}", cell.statement.name(), cell.workers, cell.calls, self.leases.borrow(), work.display()));
             let hot = (self.hot)(cell.statement.name(), cell.workers, cell.calls - 1);
@@ -579,8 +330,8 @@ mod tests {
         }
     }
 
-    fn statement(template: &str, variant: Option<&str>) -> EngineStatement {
-        EngineStatement {
+    fn statement(template: &str, variant: Option<&str>) -> TimedStatement {
+        TimedStatement {
             template: template.into(),
             variant: variant.map(|kind| VariantOf { id: format!("{template}-{kind}"), kind: kind.into() }),
             binding: "v0".into(),
@@ -592,7 +343,7 @@ mod tests {
         Canned { log: RefCell::new(vec![]), leases: RefCell::new(0), hot, status }
     }
 
-    fn run(r: &Canned, kind: MatrixKind, statements: &[EngineStatement]) -> Result<EngineMatrix, AdmissionError> {
+    fn run(r: &Canned, kind: MatrixKind, statements: &[TimedStatement]) -> Result<EngineMatrix, AdmissionError> {
         run_matrix(r, kind, statements, &[1, 32], Path::new("work"), || {
             *r.leases.borrow_mut() += 1;
             Ok::<_, String>(Lease(&r.leases))
@@ -650,7 +401,7 @@ mod tests {
     #[test]
     fn failed_cells_are_recorded_when_asked() {
         struct FailsAt32(Canned);
-        impl EngineCellRunner for FailsAt32 {
+        impl CellRunner for FailsAt32 {
             fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError> {
                 if cell.statement.template == "Q02" && cell.workers == 32 {
                     return Err(AdmissionError::execution("the child exceeded its bound"));
@@ -668,13 +419,14 @@ mod tests {
         assert!(run_matrix(&r, MatrixKind::Official, &statements, &[1, 32], Path::new("work"), || Ok::<_, String>(())).is_err());
     }
 
-    /// The general line's development timing: official cells at the default 4 calls, 1 warm + 3 hot, the median hot
-    /// call the cell's time; a timed cell needs a hot call. The answer check makes one call per statement and reads no time: an
-    /// agreeing answer is checked, an unfinished call or an uncompared answer is not, and a refused answer ends it.
+    /// The general line's development timing: official cells at the default 4 calls,
+    /// 1 warm + 3 hot, the median hot call the cell's time; a timed cell needs a hot call. The answer check makes one
+    /// call per statement and reads no time: an agreeing answer is checked, an unfinished call or an uncompared answer
+    /// is not, and a refused answer ends it.
     #[test]
     fn development_cells_and_answer_checks() {
         let r = runner(|_, w, hot| vec![10 * w as u64; hot as usize], "saved_answers_agree");
-        let calls = crate::engine::protocol::development(crate::engine::protocol::DEFAULT_TIMED_CALLS).cell_calls;
+        let calls = crate::evaluation::protocol::development(crate::evaluation::protocol::DEFAULT_TIMED_CALLS).cell_calls;
         let matrix = run_official_recording_failures(&r, &[statement("Q01", None)], &[1, 32], calls, Path::new("work"), || Ok::<_, String>(())).unwrap();
         assert_eq!(*r.log.borrow(), ["Q01 w1 c4 leases=0 work/Q01/w1", "Q01 w32 c4 leases=0 work/Q01/w32"]);
         assert_eq!((matrix.calls_per_cell, matrix.cells[1].hot_ns.clone(), matrix.cells[1].median_ns), (4, vec![320; 3], 320));
@@ -682,7 +434,7 @@ mod tests {
         assert!(run_official_recording_failures(&r, &[statement("Q01", None)], &[1], 1, Path::new("work"), || Ok::<_, String>(())).is_err(), "no hot call");
 
         struct OneCall(RefCell<Vec<String>>);
-        impl EngineCellRunner for OneCall {
+        impl CellRunner for OneCall {
             fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError> {
                 self.0.borrow_mut().push(format!("{} c{} {}", cell.statement.name(), cell.calls, work.display()));
                 let unanswered = serde_json::json!({"warm_wall_ns":null,"hot_wall_ns":[],"median_hot_wall_ns":null});
@@ -711,22 +463,13 @@ mod tests {
         assert!(refused.message.contains("rows disagree"), "{refused}");
     }
 
-    #[test]
-    fn load_average_parses() {
-        let load = parse_load_average("7.83 9.96 10.91 7/37349 507601\n").unwrap();
-        assert_eq!((load.one_minute, load.five_minutes, load.fifteen_minutes), (7.83, 9.96, 10.91));
-        assert_eq!(load.line, "7.83 9.96 10.91 7/37349 507601");
-        assert!(parse_load_average("x 1 2").is_none());
-        assert!(read_load_average().is_some(), "this host has /proc/loadavg");
-    }
-
     /// A record carrying `unfinished` (a call stopped at a limit): a recording matrix keeps it with its reason and the
     /// calls before the stop and goes on; a gating matrix ends there; the scored statuses are finished, unfinished, or
     /// over the limit for a timed cell whose call ran past it; a matrix with a failed cell has no score.
     #[test]
     fn unfinished_cells_are_recorded_and_scored() {
         struct StopsQ02(Canned);
-        impl EngineCellRunner for StopsQ02 {
+        impl CellRunner for StopsQ02 {
             fn run_cell(&self, cell: CellRequest<'_>, work: &Path) -> Result<Value, AdmissionError> {
                 if cell.statement.template != "Q02" {
                     return self.0.run_cell(cell, work);

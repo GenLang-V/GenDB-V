@@ -1,7 +1,9 @@
 //! One `rust_verify --no-cheating` invocation over a frozen crate, and the classification of its outcome.
 
 use super::freeze::FrozenCrate;
+use super::runtime_crate::{ensure_runtime_crate, runtime_crate_directory, runtime_import_args, ParallelRuntime};
 use super::toolchain::VerusToolchain;
+use gendb_runtime::limited_child::output_within;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -10,7 +12,7 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// rustc code generation settings passed through Verus (the author's compiler choice, validated here).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -95,6 +97,9 @@ pub enum VerusOutcome {
     /// [`compile_unverified`] only: the crate compiled with `--no-verify` and the library exists. No proof obligation
     /// was checked; never evidence (admission refuses a build argv naming `--no-verify`).
     CompiledUnverified,
+    /// [`check_unverified`] only: the source passed Verus's front end with `--no-verify` (no proof obligation checked, no
+    /// code generated); never evidence.
+    SourceChecked,
     /// Verus reported failed proof obligations (`errors > 0`).
     ProofFailure,
     /// Verus or rustc refused the source without a failed proof obligation (`--no-cheating`, unsupported feature,
@@ -102,16 +107,20 @@ pub enum VerusOutcome {
     Rejected,
     /// The tool itself failed (could not start, signal, internal error, or output inconsistent with a success).
     ToolFailure,
+    /// [`verify_scope`] with a wall-time limit only: the run had not ended at the limit, so rust_verify and every process
+    /// of its group (its Z3 processes) were killed. No verification result; what it printed until then is kept.
+    TimeLimit,
 }
 
 impl VerusOutcome {
     /// The author-contract failure class of a non-success outcome; `None` for `Verified` and `Compiled`.
     pub fn failure_class(self) -> Option<&'static str> {
         match self {
-            Self::Verified | Self::Compiled | Self::CompiledUnverified => None,
+            Self::Verified | Self::Compiled | Self::CompiledUnverified | Self::SourceChecked => None,
             Self::ProofFailure => Some("proof_failure"),
             Self::Rejected => Some("refusal"),
             Self::ToolFailure => Some("tool_failure"),
+            Self::TimeLimit => Some("time_limit"),
         }
     }
 }
@@ -160,6 +169,8 @@ pub enum RunError {
     InvalidModuleScope { message: String },
     /// The run's output directory exists already or cannot be created.
     OutputDirectory { path: PathBuf, message: String },
+    /// The crate is on the pool runtime and the runtime crate could not be built (`runtime_crate`).
+    RuntimeCrate { message: String },
 }
 
 impl RunError {
@@ -167,7 +178,7 @@ impl RunError {
     pub fn failure_class(&self) -> &'static str {
         match self {
             Self::InvalidModuleScope { .. } => "missing_input",
-            Self::InvalidOptions { .. } | Self::OutputDirectory { .. } => "tool_failure",
+            Self::InvalidOptions { .. } | Self::OutputDirectory { .. } | Self::RuntimeCrate { .. } => "tool_failure",
         }
     }
 }
@@ -175,7 +186,7 @@ impl RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidOptions { message } | Self::InvalidModuleScope { message } => f.write_str(message),
+            Self::InvalidOptions { message } | Self::InvalidModuleScope { message } | Self::RuntimeCrate { message } => f.write_str(message),
             Self::OutputDirectory { path, message } => write!(f, "{}: {message}", path.display()),
         }
     }
@@ -186,9 +197,12 @@ impl std::error::Error for RunError {}
 /// Crate names that would shadow a standard or Verus crate.
 const RESERVED_CRATE_NAMES: [&str; 7] = ["vstd", "verus_builtin", "verus_builtin_macros", "verus_state_machines_macros", "core", "std", "alloc"];
 
-/// Exact argv of one whole-crate run. Both modes use the same arguments; compiling appends `--compile -o <library>`.
-/// There is no option that skips or narrows verification here: [`verify_modules`] and [`compile_unverified`] append
-/// theirs to this argv, and neither run is ever evidence.
+/// Exact argv of one whole-crate run. Both modes use the same arguments; compiling appends `--compile -o <library>`. A
+/// crate on the pool runtime (`frozen.runtime`, read from its `gendb_entry/parallel.rs`) also imports the runtime crate
+/// (`runtime_import_args`: `--import gendb_rt=.. --extern gendb_rt=..`, before `--compile`); every other crate's argv is
+/// exactly as before the pool (`saved_q6_build_argv_is_reproduced`). There is no option that skips or narrows
+/// verification here: [`verify_modules`] and [`compile_unverified`] append theirs to this argv, and neither run is ever
+/// evidence.
 pub fn verus_args(frozen: &FrozenCrate, options: &VerusOptions, mode: VerusMode, out_dir: &Path) -> Result<Vec<String>, RunError> {
     let name = &options.crate_name;
     let valid_name = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
@@ -216,6 +230,9 @@ pub fn verus_args(frozen: &FrozenCrate, options: &VerusOptions, mode: VerusMode,
     if let Some(threads) = options.num_threads {
         args.extend(["--num-threads".into(), threads.max(1).to_string()]);
     }
+    if frozen.runtime == ParallelRuntime::Pool {
+        args.extend(runtime_import_args(&runtime_crate_directory()));
+    }
     if mode == VerusMode::VerifyAndCompile {
         args.extend(["--compile".into(), "-o".into(), options.library_path(out_dir).display().to_string()]);
     }
@@ -225,7 +242,31 @@ pub fn verus_args(frozen: &FrozenCrate, options: &VerusOptions, mode: VerusMode,
 /// One whole-crate Verus invocation over `frozen`: the evidence-grade run. `out_dir` must not exist; it becomes
 /// the working directory, the temporary directory and the library location.
 pub fn run_verus(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, mode: VerusMode, out_dir: &Path) -> Result<VerusRun, RunError> {
-    invoke(toolchain, frozen, options, mode, &[], out_dir)
+    invoke(toolchain, frozen, options, mode, &[], out_dir, None)
+}
+
+/// What one verification run (no library) covers: [`verify_scope`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyScope<'a> {
+    /// The whole crate, as [`run_verus`] verifies it in [`VerusMode::Verify`] (the evidence-grade run).
+    WholeCrate,
+    /// Only these crate modules and their descendants ([`verify_modules`]; diagnostic).
+    Modules(&'a [String]),
+    /// Verus's front end alone ([`check_unverified`]; diagnostic).
+    FrontEnd,
+}
+
+/// One verification run of `scope` over `frozen`, classified as [`run_verus`] (mode `Verify`), [`verify_modules`] or
+/// [`check_unverified`] classifies it, under the wall-time limit `limit` when one is given: rust_verify then leads a
+/// process group of its own (`gendb_runtime::limited_child`), and when it has not ended at the limit that group (it and
+/// its Z3 processes) is killed and the outcome is [`VerusOutcome::TimeLimit`]. Without a limit it is exactly the run
+/// of the function named for its scope.
+pub fn verify_scope(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, scope: VerifyScope<'_>, out_dir: &Path, limit: Option<Duration>) -> Result<VerusRun, RunError> {
+    match scope {
+        VerifyScope::WholeCrate => invoke(toolchain, frozen, options, VerusMode::Verify, &[], out_dir, limit),
+        VerifyScope::Modules(modules) => modules_run(toolchain, frozen, options, modules, out_dir, limit),
+        VerifyScope::FrontEnd => front_end_run(toolchain, frozen, options, out_dir, limit),
+    }
 }
 
 /// Diagnostic verification of only the given crate modules (and their descendants): the argv of a whole-crate
@@ -233,6 +274,10 @@ pub fn run_verus(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &Ver
 /// and admission refuses any stored argv carrying a partial-verification option. A successful scoped run is
 /// reported as `Verified` with a detail naming the scope; every other outcome is classified as for [`run_verus`].
 pub fn verify_modules(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, modules: &[String], out_dir: &Path) -> Result<VerusRun, RunError> {
+    modules_run(toolchain, frozen, options, modules, out_dir, None)
+}
+
+fn modules_run(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, modules: &[String], out_dir: &Path, limit: Option<Duration>) -> Result<VerusRun, RunError> {
     if modules.is_empty() {
         return Err(RunError::InvalidModuleScope { message: "verify_modules needs at least one module".into() });
     }
@@ -245,9 +290,11 @@ pub fn verify_modules(toolchain: &VerusToolchain, frozen: &FrozenCrate, options:
         }
         scope_args.extend(["--verify-module".to_string(), module.clone()]);
     }
-    let mut run = invoke(toolchain, frozen, options, VerusMode::Verify, &scope_args, out_dir)?;
-    // The whole-crate classification treats a partial report as a tool failure; here it is the expected success.
+    let mut run = invoke(toolchain, frozen, options, VerusMode::Verify, &scope_args, out_dir, limit)?;
+    // The whole-crate classification treats a partial report as a tool failure; here it is the expected success. A run
+    // stopped at its limit stays stopped.
     if let (Some(0), None, Some(v)) = (run.exit_code, run.signal, run.verification.as_ref())
+        && run.outcome != VerusOutcome::TimeLimit
         && !v.is_verifying_entire_crate
         && v.success
         && v.errors == 0
@@ -271,11 +318,34 @@ pub const NO_VERIFY: &str = "--no-verify";
 /// (type, mode, lifetime or a `--no-cheating` refusal; the first error names it); `ToolFailure` otherwise (signal,
 /// panic, no library). The verification summary, if Verus printed one, stays in the record verbatim.
 pub fn compile_unverified(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, out_dir: &Path) -> Result<VerusRun, RunError> {
-    let mut run = invoke(toolchain, frozen, options, VerusMode::VerifyAndCompile, &[NO_VERIFY.to_string()], out_dir)?;
+    let mut run = invoke(toolchain, frozen, options, VerusMode::VerifyAndCompile, &[NO_VERIFY.to_string()], out_dir, None)?;
     let library = options.library_path(&run.invocation.cwd);
     let (outcome, detail) = classify_unverified(run.exit_code, run.signal, &run.diagnostics, &run.stderr, library.is_file());
     run.artifact = (outcome == VerusOutcome::CompiledUnverified).then_some(library);
     (run.outcome, run.detail) = (outcome, detail);
+    Ok(run)
+}
+
+/// Diagnostic check of the whole crate's source WITHOUT proof checking or code generation: the argv of a whole-crate
+/// verification plus `--no-verify` (Verus's front end: parsing, names, types, modes, lifetimes and the `--no-cheating`
+/// rules; no proof, no library). Never evidence: it finds a compile error in seconds, before a run that checks proofs or
+/// builds a library. Outcome: `SourceChecked` when rust_verify exits 0 with no error; `Rejected` with the first error;
+/// `ToolFailure` otherwise (as [`compile_unverified`] classifies).
+pub fn check_unverified(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, out_dir: &Path) -> Result<VerusRun, RunError> {
+    front_end_run(toolchain, frozen, options, out_dir, None)
+}
+
+fn front_end_run(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, out_dir: &Path, limit: Option<Duration>) -> Result<VerusRun, RunError> {
+    let mut run = invoke(toolchain, frozen, options, VerusMode::Verify, &[NO_VERIFY.to_string()], out_dir, limit)?;
+    if run.outcome == VerusOutcome::TimeLimit {
+        return Ok(run);
+    }
+    // No library is asked for: a clean exit is the check's success.
+    let (outcome, detail) = match classify_unverified(run.exit_code, run.signal, &run.diagnostics, &run.stderr, true) {
+        (VerusOutcome::CompiledUnverified, _) => (VerusOutcome::SourceChecked, "the source passed Verus's front end with --no-verify: NO proof obligation was checked, no code was generated (diagnostic only)".to_string()),
+        other => other,
+    };
+    (run.outcome, run.detail, run.artifact) = (outcome, detail, None);
     Ok(run)
 }
 
@@ -296,10 +366,22 @@ fn classify_unverified(exit_code: Option<i32>, signal: Option<i32>, diagnostics:
     }
 }
 
-fn invoke(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptions, mode: VerusMode, scope_args: &[String], out_dir: &Path) -> Result<VerusRun, RunError> {
+/// One rust_verify run; with `limit`, under that wall-time limit ([`verify_scope`]).
+fn invoke(
+    toolchain: &VerusToolchain,
+    frozen: &FrozenCrate,
+    options: &VerusOptions,
+    mode: VerusMode,
+    scope_args: &[String],
+    out_dir: &Path,
+    limit: Option<Duration>,
+) -> Result<VerusRun, RunError> {
     let directory_error = |message: String| RunError::OutputDirectory { path: out_dir.to_owned(), message };
     if out_dir.exists() {
         return Err(directory_error("already exists; each run uses a fresh output directory".into()));
+    }
+    if frozen.runtime == ParallelRuntime::Pool {
+        ensure_runtime_crate(toolchain).map_err(|e| RunError::RuntimeCrate { message: e.to_string() })?;
     }
     fs::create_dir_all(out_dir).map_err(|e| directory_error(e.to_string()))?;
     let out_dir = out_dir.canonicalize().map_err(|e| directory_error(e.to_string()))?;
@@ -310,14 +392,21 @@ fn invoke(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptio
         cwd: out_dir.clone(),
     };
     // The user's stop (`gendb_runtime::process_stop`): no run starts once the controller is stopping, and a run it
-    // ends is never classified (the thread parks); `rust_verify` stays in the controller's process group and gets
-    // SIGTERM when the controller dies.
+    // ends is never classified (the thread parks); `rust_verify` gets SIGTERM when the controller dies. Without a limit
+    // it stays in the controller's process group; with one it leads its own (an owned group), which is killed at the
+    // limit.
     gendb_runtime::process_stop::park_if_stopping();
     let start = Instant::now();
     let mut command = Command::new(&invocation.program);
     command.args(&invocation.args).env_clear().envs(&invocation.env).current_dir(&invocation.cwd);
     gendb_runtime::process_stop::die_with_controller(&mut command, libc::SIGTERM);
-    let output = command.output();
+    let (output, over_limit) = match limit {
+        None => (command.output(), false),
+        Some(limit) => match output_within(&mut command, limit, "rust_verify under a wall-time limit (its process group)") {
+            Ok(limited) => (Ok(limited.output), limited.over_limit),
+            Err(e) => (Err(e), false),
+        },
+    };
     gendb_runtime::process_stop::park_if_stopping();
     let wall_ns = start.elapsed().as_nanos() as u64;
     let output = match output {
@@ -337,7 +426,10 @@ fn invoke(toolchain: &VerusToolchain, frozen: &FrozenCrate, options: &VerusOptio
     let library = options.library_path(&out_dir);
     let library_written = mode == VerusMode::VerifyAndCompile && library.is_file();
     let (exit_code, signal) = (output.status.code(), output.status.signal());
-    let (outcome, detail) = classify(mode, exit_code, signal, verification.as_ref(), &diagnostics, &stderr, library_written);
+    let (outcome, detail) = match limit.filter(|_| over_limit) {
+        Some(limit) => (VerusOutcome::TimeLimit, format!("stopped at the wall-time limit of {} s after {:.1} s: rust_verify and every process of its group were killed; no verification result", limit.as_secs_f64(), wall_ns as f64 / 1e9)),
+        None => classify(mode, exit_code, signal, verification.as_ref(), &diagnostics, &stderr, library_written),
+    };
     Ok(VerusRun {
         mode, invocation, exit_code, signal, wall_ns, stdout, stderr, verification, diagnostics,
         artifact: (outcome == VerusOutcome::Compiled).then_some(library), outcome, detail,
@@ -447,7 +539,10 @@ mod tests {
         assert_eq!(classify(Verify, Some(1), None, None, &[diag("error", "aborting due to 1 previous error")], "", false).0, ToolFailure);
         assert_eq!(classify(Verify, Some(101), None, None, &refused, "thread 'rustc' panicked at x", false).0, ToolFailure);
         assert_eq!(classify(Verify, None, Some(9), None, &[], "", false).0, ToolFailure);
-        assert_eq!([Verified, Compiled, ProofFailure, Rejected, ToolFailure].map(VerusOutcome::failure_class), [None, None, Some("proof_failure"), Some("refusal"), Some("tool_failure")]);
+        assert_eq!(
+            [Verified, Compiled, ProofFailure, Rejected, ToolFailure, TimeLimit].map(VerusOutcome::failure_class),
+            [None, None, Some("proof_failure"), Some("refusal"), Some("tool_failure"), Some("time_limit")]
+        );
     }
 
     #[test]
@@ -500,6 +595,24 @@ mod tests {
         assert_eq!(&c[v.len()..], &["--compile".to_string(), "-o".into(), "/o/libq.so".into()]);
         o.crate_name = "vstd".into();
         assert!(matches!(verus_args(&frozen, &o, VerusMode::Verify, Path::new("/o")), Err(RunError::InvalidOptions { .. })));
+    }
+
+    /// A crate on the pool runtime imports the runtime crate, before `--compile`, and nothing else changes; a crate on
+    /// one thread per task has exactly the argv it had before the pool.
+    #[test]
+    fn a_crate_on_the_pool_imports_the_runtime_crate_and_no_other_does() {
+        let o = VerusOptions { crate_name: "gendb_query".into(), codegen: CodegenOptions { opt_level: 3, target_cpu: None }, num_threads: Some(8) };
+        let threads = FrozenCrate::from_recorded("/f".into(), vec![], vec![]);
+        let mut pool = threads.clone();
+        pool.runtime = ParallelRuntime::Pool;
+        for mode in [VerusMode::Verify, VerusMode::VerifyAndCompile] {
+            let before = verus_args(&threads, &o, mode, Path::new("/o")).unwrap();
+            let after = verus_args(&pool, &o, mode, Path::new("/o")).unwrap();
+            let at = before.iter().position(|a| a == "--compile").unwrap_or(before.len());
+            let import = runtime_import_args(&runtime_crate_directory());
+            assert_eq!(after, [&before[..at], &import[..], &before[at..]].concat(), "{mode:?}");
+            assert!(!before.iter().any(|a| a.contains("gendb_rt")));
+        }
     }
 
     /// The argv of a saved, admitted Q6 build (its `local-jobs/0001-c1-compile/verus/run.json`):

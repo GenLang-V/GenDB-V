@@ -9,9 +9,10 @@ use super::arguments::StatementArgument;
 use super::call::{WireCollector, call_build_entry, call_derived_build_entry, decoded_call, measure_call, new_call_record, range_buffer};
 use super::error::AbiError;
 use super::loader::LoadedLibrary;
-use super::outcome::{CallOutcome, StorageRequestCounts};
+use super::outcome::{CallOutcome, PoolPhase, PoolProfile, StorageRequestCounts};
 use super::records::{
-    ArgumentDescriptor, BuildEntryFn, DerivedBuildEntryFn, LAYOUT_V4_SYMBOL, PartDescriptor, REQUEST_COUNT_WORDS, STORAGE_BUILD_SYMBOL,
+    ArgumentDescriptor, BuildEntryFn, DerivedBuildEntryFn, LAYOUT_V4_SYMBOL, POOL_PREPARE_SYMBOL, POOL_PROFILE_CALL_WORDS, POOL_PROFILE_MAX_PHASES,
+    POOL_PROFILE_PHASE_WORDS, POOL_PROFILE_SYMBOL, POOL_PROFILE_TAKE_SYMBOL, PartDescriptor, PoolProfileTakeFn, REQUEST_COUNT_WORDS, STORAGE_BUILD_SYMBOL,
     STORAGE_DERIVED_BUILD_SYMBOL, STORAGE_QUERY_SYMBOL, StorageQueryEntryFn, StorageQueryInputs, StorageQueryRecord, StorageUseDescriptor,
     expected_layout_v4,
 };
@@ -118,6 +119,56 @@ impl StorageQueryLibrary {
 
     pub fn path(&self) -> &Path {
         &self.library.path
+    }
+
+    /// For a library on the pool runtime (`gendb_rt`; its shim exports [`POOL_PREPARE_SYMBOL`], query entries v6 and v7
+    /// built with that symbol): have its pool read its placement now, from the CPUs the calling thread may use, and
+    /// return true. False, with nothing called, for libraries of query entries v4 and v5 (fresh threads per task) and
+    /// pool libraries built before the symbol.
+    pub fn prepare_pool(&self) -> bool {
+        let Ok(prepare) = self.library.symbol(POOL_PREPARE_SYMBOL) else { return false };
+        // SAFETY: the symbol is the pool shim's `extern "C" fn() -> u32`, which only reads the system's CPUs and nodes.
+        let prepare = unsafe { std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn() -> u32>(prepare) };
+        unsafe { prepare() >= 1 }
+    }
+
+    /// For a library on the pool runtime whose shim exports the profile ([`POOL_PROFILE_SYMBOL`]): record the
+    /// pool's per-call profile from the next call on (`on`), or no longer, and return true. False, with nothing called,
+    /// for every other library.
+    pub fn set_pool_profile(&self, on: bool) -> bool {
+        let Ok(profile) = self.library.symbol(POOL_PROFILE_SYMBOL) else { return false };
+        // SAFETY: the symbol is the pool shim's `extern "C" fn(u32) -> u32`, which only sets the pool's profile flag.
+        let profile = unsafe { std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(u32) -> u32>(profile) };
+        unsafe { profile(u32::from(on)) >= 1 }
+    }
+
+    /// The pool's profile of the last call, taken (`None` when the library has no profile, [`Self::set_pool_profile`]):
+    /// at most [`POOL_PROFILE_MAX_PHASES`] phases, the rest counted in `phases_not_recorded`.
+    pub fn take_pool_profile(&self) -> Option<PoolProfile> {
+        let take = self.library.symbol(POOL_PROFILE_TAKE_SYMBOL).ok()?;
+        // SAFETY: the symbol is the pool shim's `gendb_pool_profile_take` (`PoolProfileTakeFn`).
+        let take = unsafe { std::mem::transmute::<*mut std::ffi::c_void, PoolProfileTakeFn>(take) };
+        let mut call = [0u64; POOL_PROFILE_CALL_WORDS];
+        let mut words = vec![0u64; POOL_PROFILE_MAX_PHASES * POOL_PROFILE_PHASE_WORDS];
+        // SAFETY: `call` has the call's words and `words` room for `POOL_PROFILE_MAX_PHASES` phases; the shim writes
+        // no more than that capacity.
+        let recorded = unsafe { take(call.as_mut_ptr(), words.as_mut_ptr(), POOL_PROFILE_MAX_PHASES as u64) };
+        let written = usize::try_from(recorded).unwrap_or(usize::MAX).min(POOL_PROFILE_MAX_PHASES);
+        let phases = words
+            .chunks_exact(POOL_PROFILE_PHASE_WORDS)
+            .take(written)
+            .map(|w| PoolPhase {
+                start_ns: w[0],
+                wall_ns: w[1],
+                tasks: w[2],
+                task_ns: w[3],
+                task_max_ns: w[4],
+                first_start_ns: w[5],
+                pool_threads: w[6],
+                calling_thread_tasks: w[7],
+            })
+            .collect();
+        Some(PoolProfile { call_ns: call[0], phases, phases_not_recorded: call[1] + (recorded - written as u64) })
     }
 
     /// Run the query entry over `uses` (the mapped part list of each storage use, in the query's declared use order)

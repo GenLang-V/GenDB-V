@@ -7,6 +7,8 @@
 //! Trust: the Parquet importer (decoders, filesystem, lifecycle stamps standing for unchanged files) and the capture's
 //! row correspondence are trusted, not verified; see `parquet` and `preparation`. Nothing is hashed or rescanned to
 //! identify data: captures carry assigned lifecycle versions, checked with declared schemas, ordinals and file extents.
+//! A labelled import (`import_labelled`) records a caller's saved content label instead of a stamp; that label is
+//! trusted as saved, never checked against the files.
 //!
 //! - [`dataset`]: declared tables, columns, locations and source versions.
 //! - [`demand`]: column demand and statement projections, bound to the declaration.
@@ -31,6 +33,6 @@ pub use dataset::{DataFormat, DatasetSpec, SourceVersion, TableSpec};
 pub use demand::{ColumnDemand, Projection, declaration_projection};
 pub use error::{ImportError, Result};
 pub use facts::{ColumnFacts, DATA_FACTS_FILE, DataFacts};
-pub use preparation::{PreparationMethod, PreparationReport, PreparationRequest, prepare_source};
+pub use preparation::{PreparationMethod, PreparationReport, PreparationRequest, import_labelled, prepare_source};
 pub use prepared::{PreparedRecord, PreparedSource};
 pub use reference::{REFERENCE_TARGET_PARTITIONS, SqlReference};

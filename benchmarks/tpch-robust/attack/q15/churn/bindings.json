@@ -1,0 +1,5 @@
+{"queries": {"Q15": [
+  {"binding_id": "mid", "arguments": ["2011-04-01"]},
+  {"binding_id": "edge", "arguments": ["2013-11-15"]},
+  {"binding_id": "leap", "arguments": ["2012-02-29"]}
+]}}

@@ -1,0 +1,5 @@
+{"queries": {"Q02": [
+  {"binding_id": "p0", "arguments": ["15", "%BRASS", "EUROPE"]},
+  {"binding_id": "p1", "arguments": ["30", "%STEEL", "ASIA"]},
+  {"binding_id": "p2", "arguments": ["7", "%COPPER", "AFRICA"]}
+]}}

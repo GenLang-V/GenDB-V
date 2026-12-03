@@ -41,6 +41,7 @@ use gendb_artifacts::ObjectStore;
 use gendb_storage::import::PreparedSource;
 use gendb_verification::admission::AdmissionError;
 use gendb_verification::obligations::{DeclaredSource, query_statement_check_files};
+use gendb_verification::verus::ParallelRuntime;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -70,6 +71,8 @@ pub struct StorageBriefInputs<'a> {
     pub data_allowance: Option<u64>,
     /// The user's stored-data policy.
     pub storage_policy: &'a StoredDataPolicy,
+    /// A run with cases (`generalization::StepRole`): the session's case facts; the case tools are offered.
+    pub cases: Option<&'a Value>,
 }
 
 /// Generate the workload workspace and contract bundle; returns the prepared context.
@@ -110,22 +113,35 @@ pub fn write_workload_contract(workspace_root: &Path, inputs: &StorageBriefInput
     write(&c("obligations.json"), &json!({"format_version":1,"storage":common::storage_obligations(&fixed),"query":common::query_obligations(&fixed),
         "note":"your storages are proved against the storage obligations; query authors prove the SQL claims over them using only what `represents` and your readers' ensures state"}))?;
     write(&c("registry.json"), &common::registry_index(constrained))?;
-    common::write_proof_library(&contract, &reference, &library)?;
-    write(&c("parallel.json"), &common::parallel(&first.worker_counts))?;
+    common::write_proof_library(&contract, &reference, &library, ParallelRuntime::ThreadsPerCall)?;
+    write(&c("parallel.json"), &common::parallel(&first.worker_counts, ParallelRuntime::ThreadsPerCall))?;
     write(&c("performance.json"), &performance(&statements, &first.worker_counts))?;
     write(&c("rules.json"), &common::rules())?;
     write(&c("toolchain.json"), &common::toolchain_file(&root, &root.join("diagnostic-queries/0/verus"))?)?;
     write(&c("failure-classes.json"), &common::failure_classes())?;
     let sessions: Vec<&QuerySession> = inputs.statements.iter().map(|s| s.as_ref()).collect();
-    write(&c("tools.json"), &common::tools_file(AuthorRole::WorkloadStorage, &sessions, &first.worker_counts, false))?;
+    write(&c("tools.json"), &common::tools_file(AuthorRole::WorkloadStorage, &sessions, &first.worker_counts, false, inputs.cases.is_some()))?;
     write(&c("validation.json"), &common::validation(AuthorRole::WorkloadStorage, &sessions))?;
     write(&c("accounting.json"), &common::accounting(inputs.limits))?;
-    write(&c("index.json"), &index(&root, &contract, inputs, constrained))?;
     let mut context = context(&root, &contract, inputs, &statements, &search_index);
     context["storage_budget"] = common::storage_budget(inputs.store, inputs.capture, &first.statement().instance.doc.tables, inputs.storage_policy, inputs.data_allowance, &c("storage-budget.json"))?;
     if constrained {
         context["integrity_constraints"] = common::constraints_fact(first.statement(), &contract.join("integrity-constraints.json"));
     }
+    if let Some(cases) = inputs.cases {
+        // The case facts the policy and the prompt read, and the author's folder of case sources (and the step's report).
+        fs::create_dir_all(root.join(crate::generalization::case_tools::WORKSPACE_CASES)).map_err(AdmissionError::tool)?;
+        context["cases"] = cases.clone();
+        context["files"]["cases"] = json!(root.join(crate::generalization::case_tools::WORKSPACE_CASES));
+        if cases["step"] == true {
+            context["files"]["weakness_report"] = json!(root.join(crate::generalization::report::REPORT_FILE));
+        }
+    }
+    // The reference files of this session's kind (`prompts::assembly`), named in the index as `guides`.
+    let kind = crate::prompts::assembly::Kind::of(&context, crate::prompts::assembly::Subject::Storage);
+    let mut index_file = index(&root, &contract, inputs, constrained);
+    index_file["guides"] = crate::prompts::assembly::write_guides(&contract, &kind).map_err(AdmissionError::tool)?;
+    write(&c("index.json"), &index_file)?;
     Ok(context)
 }
 
@@ -186,7 +202,8 @@ fn statement_objective(session: &QuerySession, targets: &[RuntimeTarget]) -> Val
 
 /// What the statements' query authors will be measured on, and how a diagnostic query is timed (`performance.json`).
 fn performance(statements: &[Value], worker_counts: &[usize]) -> Value {
-    let protocol = common::measurement_protocol(worker_counts);
+    // A storage author's diagnostic query crates are query crates of the run's query entry (the pool runtime).
+    let protocol = common::measurement_protocol(worker_counts, ParallelRuntime::Pool);
     json!({"format_version":1,
         "statements":statements.iter().map(|s| json!({"index":s["index"],"objective":s["objective"]})).collect::<Vec<_>>(),
         "query_objectives":{PERFORMANCE_OBJECTIVE:format!("its query author submits exact verified candidates until the user's guards and the lowest score wins: {SCORE_RULE}"),
@@ -226,8 +243,8 @@ fn union_demand(demands: &[(usize, &DeclaredSource)], capture: &PreparedSource) 
         "meaning":"a statement can be served by storages that together store every column and table it demands; one storage may serve several statements. row_count_only_for: statements that enumerate the table without reading a column (they need its row count only). captured: false means the first storage that stores the column imports it once (data.json capture_extension)"})
 }
 
-/// The data facts (`common::data_facts`) with the source data facts computed at import (only this role gets them), the host
-/// and the user's storage budget.
+/// The data facts (`common::data_facts`) with the source data facts computed at import (only this role gets them),
+/// the host and the user's storage budget.
 fn data_facts(inputs: &StorageBriefInputs, schema: &[gendb_frontend::ast::TableDef]) -> Value {
     let mut facts = common::data_facts(inputs.capture, schema);
     facts["source_facts"] = common::source_data_facts(inputs.capture);
@@ -260,7 +277,7 @@ fn task(root: &Path, contract: &Path, examples: &Value, policy: &StoredDataPolic
         "you_choose":format!("{}; which columns and tables each storage stores, how many storages; every specification, lemma and proof", storage_choices(policy.kind())),
         "storage_policy":"stored-data.json storage_policy: what stored parts may hold under this run's policy; under physical_only each column's values are stored once and each manifest declares data_policy per part ({part, table, kind, columns, why})",
         "choice":STORAGE_CHOICE_TEXT,
-        "complete_lossless_storage":"every column of every table is stored at least once by the storages you submit together (under storage_policy physical_only exactly once: one base_payload copy per column): columns the workload uses in layouts optimized for execution, the others compressed for space; all lossless, proved and counted in the storage budget, so the original source data can be deleted. The framework checks that the submitted storages together cover every column of every table",
+        "complete_lossless_storage":"every column of every table is stored at least once by the serving storages after your submission: the storages you submit together with the admitted storages that stay serving (none in a first synthesis; under storage_policy physical_only exactly once: one base_payload copy per column): columns the workload uses in layouts optimized for execution, the others compressed for space; all lossless, proved and counted in the storage budget, so the original source data can be deleted. The framework checks that the submitted storages together with the usable admitted storages cover every column of every table",
         "one_submission":"the first submission whose storages all verify and build is admitted and ENDS this session: there is no later submission to improve it. Compare your candidate layouts with the tools (local jobs are unlimited diagnostics and never count as submissions) and submit only the storages you chose",
         "workflow":["read the statements (workload.json and each statement's files), union-demand.json and data.json; decide which tables and columns each storage stores and how",
             "write candidate storages under storages/ (a verus-storage.json and its crate each); storage_check writes the framework files, storage_verify checks the proof while you work",
@@ -327,8 +344,9 @@ fn context(root: &Path, contract: &Path, inputs: &StorageBriefInputs, statements
             "toolchain":contract.join("toolchain.json"),"submission_example":root.join("verus-storages-example.json"),
             "full_context":root.parent().map(|p| p.join("context.json"))},
         "local_tools":{"transport":"typed stdio MCP sibling","server":tools::SERVER_NAME,"mcp_context":root.join(tools::CONTEXT_FILE),
-            "required_tools":tools::required_tools(),"actions":ToolAction::ALL.iter().map(|a| a.name()).collect::<Vec<_>>()},
-        "output":"Return CandidateSubmission whose candidate_manifest is a verus-storages.json inside this workspace; files.author_contract maps every input"})
+            "required_tools":tools::required_tools_of(false, inputs.cases.is_some()),"actions":tools::offered_actions(false, inputs.cases.is_some()).iter().map(|a| a.name()).collect::<Vec<_>>()},
+        "output":"Return CandidateSubmission whose candidate_manifest is a verus-storages.json inside this workspace; files.author_contract maps every input",
+        "validation":{"kind":if inputs.statements.first().is_some_and(|s| s.preflight.validation.formal) { "formal_proofs" } else { "tests_and_references" }}})
 }
 
 #[cfg(test)]

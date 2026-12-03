@@ -45,7 +45,7 @@ gendb import benchmarks/sec-edgar results/sec-edgar-sf3/gendb-v-agent-designed-s
 gendb serve benchmarks/sec-edgar --out $HOME/sec-import
 ```
 
-The published results are in [`results/sec-edgar-sf3/`](../../results/sec-edgar-sf3/README.md).
+The published results are in [`results/sec-edgar-sf3/`](../../results/sec-edgar-sf3/README.md). DuckDB and Umbra run on the same data with one [command](../../results/sec-edgar-sf3/duckdb-umbra-baselines/README.md#run-it).
 
 ## Bindings
 

@@ -322,6 +322,7 @@ proof fn lemma_bounds_at(m: M, bo: Seq<usize>, bl: Seq<usize>, n: int, o0: int, 
 }
 
 /// The fast path over the co-clustered layout, with at most `workers` threads.
+#[verifier::rlimit(100)]
 pub fn run_fast(c: Cols, workers: usize, dispatch: &mut Dispatch, Ghost(m): Ghost<M>, Ghost(p): Ghost<QP>)
     -> (r: Result<RunOut, WorkerFailure>)
     requires

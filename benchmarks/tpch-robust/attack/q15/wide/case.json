@@ -1,0 +1,11 @@
+{
+  "format": "gendb.case.v1",
+  "seed": 15003,
+  "trial_bytes": 30000000,
+  "data_bytes": 3100000000,
+  "note": {
+    "weakness": "A quarter whose revenue leaves 64 bits: one supplier's SUM above i64 (huge prices), one below i64 (credit lines), or two suppliers tied above i64. The fast path declines on any i64 overflow and the exact general path is quadratic in the number of groups (a linear key search per qualifying row), so with ~300K groups the call does not finish at any worker count.",
+    "where": ["verus/src/agent/scan.rs:596 add_keyed (SUM leaves i64)", "verus/src/agent/general.rs:38 find_key (quadratic)", "verus/src/agent/mod.rs:121 general_path"],
+    "why": "numeric(15,2) allows prices up to +-9,999,999,999,999.99 and no CHECK bounds price: currencies with small units, very large contracts and credit notes occur; a quarter's SUM per supplier then passes 9.2e14. 25M lines and 300K dense suppliers keep the general path's group search far beyond the call limit and the slot table (2.4-4.8 MB) and gathered columns beyond the private caches, as on the given database; the shape is otherwise dbgen-like so the extreme lines are the only difference."
+  }
+}

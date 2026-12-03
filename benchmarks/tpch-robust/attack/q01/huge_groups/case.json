@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 23,
+ "trial_bytes": 40000000,
+ "data_bytes": 3000000000,
+ "note": {
+  "weakness": "About 10^6 (l_returnflag, l_linestatus) groups (returnflag one of 500000 words), in random row order: the per-group work (merging the range tables, ordering, building the result) is large, and the result has a million rows.",
+  "where": [
+   "verus/src/agent/part.rs:1",
+   "verus/src/agent/chunk.rs:1",
+   "verus/src/agent/sort.rs:451"
+  ],
+  "why": "Both group columns are free text; nothing bounds the number of groups (an order or batch code stored as the return flag). The selected version sorts all groups and builds every result row on the calling thread after the parallel merge: serial work of groups x log(groups). 31M rows (~3 GB) give ~10^6 groups of ~30 rows, so every range table holds most groups; ~2x10^7 groups (tried first) is beyond what DuckDB answers within the call limit."
+ }
+}

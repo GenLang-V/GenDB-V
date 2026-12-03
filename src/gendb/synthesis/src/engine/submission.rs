@@ -690,7 +690,7 @@ fn freeze(context: &EngineFreeze<'_>, form: CrateForm<'_>, frozen_dir: &Path, su
     if let Some(w) = &workload {
         declared.extend(w.module_files.iter().map(|m| ModuleDeclaration { file: format!("{WORKLOAD_MODULE}/{}", m.file), ..m.clone() }));
     }
-    let mut modules = declared_agent_modules(&declared, &krate)?;
+    let mut modules = declared_agent_modules(&declared, &krate, &submission.candidate_manifest.display().to_string())?;
     modules.extend(uses.iter().flat_map(|u| u.modules.clone()));
     let module_report = workload_module_report(&engine_files);
     let member = match (&workload, storages) {
@@ -966,7 +966,7 @@ impl EngineBuilds {
             return Ok(EngineBuild { library: library.clone(), record: record.clone(), reused: true });
         }
         let (run, library) = compile::compile(locks, &krate, CrateKind::Engine, &engine.compiler, out)?;
-        let items = declared_items(&engine.agent_modules(), &krate, CrateKind::Engine, run["stdout"].as_str().unwrap_or_default())?;
+        let items = declared_items(&engine.agent_modules(), &krate, CrateKind::Engine, run["stdout"].as_str().unwrap_or_default(), MANIFEST_FILE)?;
         let record = json!({"verification":run["verification"],"wall_ns":run["wall_ns"],"argv":run["argv"],"library":library,"items":items,"record":out.join("run.json"),
             "outcome":run["outcome"],"detail":run["detail"]});
         self.verified.insert(key.1.clone(), json!({"verification":run["verification"],"record":out.join("run.json")}));
@@ -990,7 +990,7 @@ impl EngineBuilds {
         if !verified_whole || library.parent() != Some(out) || !library.is_file() {
             return Err(AdmissionError::tool(format!("{}: not a recorded whole-crate Verus run with 0 errors and its library in {}", record_file.display(), out.display())));
         }
-        let items = declared_items(&engine.agent_modules(), &krate, CrateKind::Engine, run["stdout"].as_str().unwrap_or_default())?;
+        let items = declared_items(&engine.agent_modules(), &krate, CrateKind::Engine, run["stdout"].as_str().unwrap_or_default(), MANIFEST_FILE)?;
         let record = json!({"verification":run["verification"],"wall_ns":run["wall_ns"],"argv":run["argv"],"library":library,"items":items,"record":record_file,
             "outcome":run["outcome"],"detail":run["detail"],"recorded":"the Verus run of this frozen crate's first evaluation, read back; Verus was not run again"});
         self.verified.insert(key.1.clone(), json!({"verification":run["verification"],"record":record_file}));

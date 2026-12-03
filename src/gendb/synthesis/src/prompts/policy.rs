@@ -2,22 +2,19 @@
 //! the early stop of a correctness objective. [`VerifiedQueryPolicy`] decides for a query session,
 //! [`StoragePolicy`] for the workload storage session.
 //!
-//! Every prompt is structured Markdown (`prompts::sections`): key paths and scope rules first, then the task, the goal
-//! (what a submission must be), how to work, the evaluation, inputs, tools, the submission and the process appendix,
-//! then the call's data (`prompts::data_sections`, rendered from the views prepared here): CURRENT FACTS AND PATHS (the
-//! prepared context, the targets and every submission's official result), HANDOFF FROM EARLIER ATTEMPTS (a fresh
-//! session: the record paths, the local trial log and the author's NOTES.md), LEDGER (`LedgerState::author_view`) and
-//! LATEST FEEDBACK (the latest call and its evaluation). Everything else the author needs is a file mapped by
+//! Every prompt is structured Markdown: the instruction sections of the session's kind that go into the prompt
+//! (`prompts::assembly`), then the call's data (`prompts::data_sections`, rendered from the views prepared here): CURRENT
+//! FACTS (the paths, the prepared context, the targets and every submission's official result), HANDOFF FROM EARLIER
+//! CALLS (a fresh call: the record paths, the local trial log and the author's NOTES.md), LEDGER
+//! (`LedgerState::author_view`) and LATEST FEEDBACK (the latest call and its evaluation). Everything else the author needs is a file mapped by
 //! `files.author_contract`; nothing here is specific to a query or a dataset.
 
+use super::assembly::{self, Kind, Subject};
 use super::data_sections::{self, AuthorKind, DataViews};
-use super::sections;
+use super::generalization::StepSections;
 use crate::controller::benchmark_inputs::TargetSource;
 use crate::controller::ledger::framework_failure;
-use crate::controller::limits::count_guard_text;
 use crate::controller::{PromptInput, RolePolicy, StopReason, Trial, qualification_order};
-use crate::storage::flat::FIXED_FLAT;
-use crate::storage::policy::{PHYSICAL_ONLY, UNRESTRICTED, storage_choices};
 use gendb_verification::admission::bindings::CONCRETE_BINDING;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,9 +48,9 @@ pub const IMPLEMENTATION_PROVENANCE_TEXT: &str = "Reusable implementations are e
 pub const CORRECTNESS_RULE: &str = "Verus checks the whole frozen crate with 0 errors and the compiled library meets the checks of the run's validation policy at every configured worker count (validation.json: tests_and_references compares exactly with independent references at every admission binding and runs the generated tiny cases; formal_proofs runs the benchmark bindings on the full data and requires agreement with the saved answers of other engines where given)";
 
 /// How exact verified submissions of the execution-time objective are ranked (`query::evaluation` computes `score_ns`).
-pub const SCORE_RULE: &str = "score_ns = the geometric mean of the exact hot medians over the whole benchmark matrix: every benchmark binding at every configured worker count, each cell weighing equally (so every binding and every worker count weighs equally, and a given relative speedup counts the same at a fast and at a slow cell); lower is better; no score unless every cell was measured. A concrete statement has one benchmark binding";
+pub const SCORE_RULE: &str = "score_ns = the geometric mean of the exact hot medians on the given database (one sample of the valid databases, where GenDB measures) over the whole benchmark matrix: every benchmark binding at every configured worker count, each cell weighing equally (so every binding and every worker count weighs equally, and a given relative speedup counts the same at a fast and at a slow cell); lower is better; no score unless every cell was measured. A concrete statement has one benchmark binding";
 
-pub const PERFORMANCE_RULE: &str = "every submission must first be an exact verified candidate (whole-crate Verus --no-cheating with 0 errors, then the checks of the run's validation policy at every configured worker count, validation.json; anything else is recorded and never promoted). The same submission is measured at every benchmark binding (a concrete statement's one binding, or the user's named bindings of a template: samples of the parameter domain, not the proof domain) and every configured worker count. Among exact verified submissions the lowest score_ns wins, where score_ns = the geometric mean of the exact hot medians over that whole matrix; one submission is selected for all cells (never a per-binding or per-worker-count winner). User-supplied runtime targets, per benchmark binding and worker count, are search guidance with their recorded provenance and timing scope, not a same-window comparison. The run continues until the user's submission or cost guard, or ends earlier by the user's early stop when one is set (early_stop, with its rule); the exact verified submission with the lowest score_ns is qualified and served, and its final hot runtime is measured again at every benchmark binding and worker count in timing windows of its own. A slower or failed submission is recorded and does not replace a faster one";
+pub const PERFORMANCE_RULE: &str = "every submission must first be an exact verified candidate (whole-crate Verus --no-cheating with 0 errors, then the checks of the run's validation policy at every configured worker count, validation.json; anything else is recorded and never promoted). The same submission is measured at every benchmark binding (a concrete statement's one binding, or the user's named bindings of a template: samples of the parameter domain, not the proof domain) and every configured worker count, on the given database (a sample of the valid databases, not the object of the optimization). Among exact verified submissions the lowest score_ns wins, where score_ns = the geometric mean of the exact hot medians over that whole matrix; one submission is selected for all cells (never a per-binding or per-worker-count winner). User-supplied runtime targets, per benchmark binding and worker count, are search guidance with their recorded provenance and timing scope, not a same-window comparison. The run continues until the user's submission or cost guard, or ends earlier by the user's early stop when one is set (early_stop, with its rule); the exact verified submission with the lowest score_ns is qualified and served, and its final hot runtime is measured again at every benchmark binding and worker count in timing windows of its own. A slower or failed submission is recorded and does not replace a faster one";
 
 /// A user-supplied runtime target of the execution-time objective at one benchmark binding and worker count: search
 /// guidance with its provenance, never a same-window comparison (no win over the system that produced it is claimed
@@ -165,7 +162,7 @@ impl RolePolicy for VerifiedQueryPolicy {
     }
 
     /// The correctness objective needs one exact verified candidate; the execution-time objective stops early only by
-    /// the user's `early_stop` rule. Either stops before the next author call.
+    /// the user's `early_stop` rule. Each stops before the next author call.
     fn search_stop(&self, context: &Value, trials: &[Trial]) -> Option<StopReason> {
         match Objective::of(context) {
             Objective::Correctness => trials.iter().any(Trial::eligible).then_some(StopReason::FirstEligibleCandidate),
@@ -174,54 +171,7 @@ impl RolePolicy for VerifiedQueryPolicy {
     }
 }
 
-/// The speedup factor of the early-stop bar the prompt states: the user's `early_stop.min_speedup` of this objective
-/// (for the workload role, of its first statement that sets one); 5 when none is set.
-fn bar_factor(context: &Value) -> u64 {
-    let of = |objective: &Value| objective["early_stop"]["min_speedup"].as_u64();
-    of(&context["objective"])
-        .or_else(|| context["statements"].as_array().into_iter().flatten().find_map(|s| of(&s["objective"])))
-        .unwrap_or(5)
-}
-
-/// `text` with the bar placeholders replaced by the factor of `context` (`5x`, `1/5`).
-fn with_bar(text: String, context: &Value) -> String {
-    let factor = bar_factor(context);
-    text.replace(sections::BAR_FRACTION, &format!("1/{factor}")).replace(sections::BAR, &format!("{factor}x"))
-}
-
-/// The role sections both prompts share in their "How to work" text.
-fn how_to_work(template: &str, common_dir: &str) -> String {
-    template
-        .replace("@PROOF_ADVICE@", sections::PROOF_ADVICE)
-        .replace("@REUSE_ADVICE@", &sections::REUSE_ADVICE.replace("@COMMON_DIR@", common_dir))
-        .replace("@PARALLEL_ADVICE@", sections::PARALLEL_ADVICE)
-        .replace("@CHECK_ECONOMY@", sections::CHECK_ECONOMY)
-}
-
-/// A query role section with its objective-dependent phrases (`sections::QUERY_OBJECTIVE_PHRASES`) for `objective`.
-fn for_objective(section: &str, objective: Objective) -> String {
-    sections::QUERY_OBJECTIVE_PHRASES.iter().fold(section.to_string(), |text, &(placeholder, execution_time, correctness)| {
-        text.replace(placeholder, match objective {
-            Objective::Performance => execution_time,
-            Objective::Correctness => correctness,
-        })
-    })
-}
-
-/// The key paths at the top of a prompt: every `files` entry of the prepared context and this prompt's saved copy, then
-/// the scope rules.
-fn key_paths(context: &Value, prompt_file: &Path) -> String {
-    let mut lines = vec!["# Key paths and scope".to_string(), String::new()];
-    for (name, path) in context["files"].as_object().into_iter().flatten().filter(|(_, path)| !path.is_null()) {
-        lines.push(format!("- `{name}`: {}", path.as_str().map_or_else(|| path.to_string(), str::to_string)));
-    }
-    lines.push(format!("- `this_prompt`: {} (this complete prompt, saved before the call; reread it there)", prompt_file.display()));
-    lines.push(String::new());
-    lines.push(sections::SCOPE_RULES.to_string());
-    lines.join("\n")
-}
-
-/// Every submission's official result as the next attempt reads it: counted or not (a framework failure is not), the
+/// Every submission's official result as the next call reads it: counted or not (a framework failure is not), the
 /// status, the first line of its error, the score, an unchanged resubmission's original, and per benchmark cell of
 /// `cells` the official exact median and whether it is at or below the early-stop bar (target / `factor`). A continuing
 /// session's incumbent (iteration 0) also carries its provenance (`incumbent`), its directory and whether its
@@ -244,6 +194,16 @@ pub fn submission_results(trials: &[Trial], cells: &[(String, u64)], targets: &[
                 "failure_class":e["failure_class"],"error_first_line":e["error"].as_str().map(|error| error.lines().next().unwrap_or_default()),
                 "score_ns":e["score_ns"],"duplicate_of_iteration":e["duplicate_of_iteration"],"cells":cells});
             if trial.candidate.get("incumbent").is_some() {
+                // The incumbent's proof and whether its answers agree in every measured cell (CURRENT FACTS, Incumbent).
+                let measured = e["measurements"].as_array().filter(|m| !m.is_empty());
+                result["verus"] = e["verus"].clone();
+                result["answers_agree"] = json!(measured.map(|m| m.iter().all(|c| gendb_verification::admission::validation::checked_cell_status(&c["status"]))));
+                // No measured cell compared with saved answers (`not_compared`: an evaluation without references, such as an
+                // import's under `formal_proofs`): not a disagreement.
+                result["answers_not_compared"] = json!(measured.is_some_and(|m| m.iter().all(|c| c["status"] == "not_compared")));
+                // Why cells agree only partly: whose saved answer differs, and how (CURRENT FACTS, Incumbent).
+                let cells: Vec<&Value> = e["real_data"]["cells"].as_array().into_iter().flatten().collect();
+                result["answers_partly"] = json!(super::data_sections::partial_agreement(&cells));
                 result["incumbent"] = trial.candidate["incumbent"].clone();
                 result["directory"] = json!(trial.directory);
                 result["render_only"] = json!(e.get(crate::controller::run::RENDER_ONLY_FIELD).is_some());
@@ -256,6 +216,13 @@ pub fn submission_results(trials: &[Trial], cells: &[(String, u64)], targets: &[
 
 /// The complete prompt of one query author call.
 pub fn author_prompt(input: &PromptInput) -> String {
+    author_prompt_with(&VerifiedQueryPolicy, input, &StepSections::default())
+}
+
+/// The complete prompt of one query author call with the phase of `step` (`generalization::StepRole`; the default:
+/// initial synthesis without cases): the kind's instruction sections that go into the prompt (`prompts::assembly`), then
+/// the data sections; `decisions` gives the objective status the data sections show.
+pub fn author_prompt_with(decisions: &impl RolePolicy, input: &PromptInput, step: &StepSections) -> String {
     let context = input.context;
     let objective = Objective::of(context);
     let trials = evaluated_trials(input.feedback);
@@ -270,43 +237,13 @@ pub fn author_prompt(input: &PromptInput) -> String {
         context,
         targets: &targets,
         submissions: &submission_results(&trials, &cells, &runtime_targets, factor),
-        objective: &objective_status(context, &trials),
+        objective: &decisions.objective_status(context, &trials),
         handoff: input.handoff,
         ledger: input.ledger,
         latest: &latest_delta(input.feedback, &trials),
     });
-    let goal = match (objective, reference_system(&runtime_targets)) {
-        (Objective::Performance, None) => sections::QUERY_GOAL.replace("@TARGET@", sections::GOAL_TARGET),
-        (Objective::Performance, Some(system)) => sections::QUERY_GOAL.replace("@TARGET@", &sections::GOAL_TARGET_SYSTEM.replace("@SYSTEM@", system)),
-        (Objective::Correctness, _) => sections::CORRECTNESS_QUERY_GOAL.to_string(),
-    };
-    let policy = if context["storage_policy"]["kind"] == PHYSICAL_ONLY { sections::PHYSICAL_ONLY_POLICY } else { "" };
-    // Under fixed_flat the stored data is fixed: its own task, storage, ownership, way of working and tool sections.
-    let flat = context["storage_policy"]["kind"] == FIXED_FLAT;
-    let pick = |default: &'static str, fixed_flat: &'static str| if flat { fixed_flat } else { default };
-    // The correctness objective has its own evaluation and way of working (no targets, selection or measuring advice).
-    let (evaluation, way_of_working) = match objective {
-        Objective::Performance => (sections::QUERY_EVALUATION, pick(sections::QUERY_HOW_TO_WORK, sections::FLAT_QUERY_HOW_TO_WORK)),
-        Objective::Correctness => (sections::CORRECTNESS_QUERY_EVALUATION, sections::CORRECTNESS_QUERY_HOW_TO_WORK),
-    };
-    let parts = [
-        key_paths(context, input.prompt_file),
-        format!("GenDB owns evaluation and is requesting submission {}/{}.", input.submission, count_guard_text(input.limits.max_iterations)),
-        pick(sections::QUERY_TASK, sections::FLAT_QUERY_TASK).to_string(),
-        goal,
-        for_objective(pick(sections::QUERY_STORAGE, sections::FIXED_FLAT_STORAGE), objective),
-        pick(sections::QUERY_FIXED, sections::FLAT_QUERY_FIXED).to_string(),
-        policy.to_string(),
-        evaluation.replace(sections::CORRECTNESS_GATE, sections::QUERY_CORRECTNESS_GATE),
-        sections::ATTEMPTS.to_string(),
-        how_to_work(way_of_working, "`src/agent/common/`"),
-        for_objective(sections::QUERY_INPUTS, objective),
-        for_objective(pick(sections::QUERY_TOOLS, sections::FLAT_QUERY_TOOLS), objective),
-        sections::submission("verus-query.json"),
-        sections::PROCESSES_APPENDIX.to_string(),
-        data,
-    ];
-    with_bar(parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("\n\n"), context)
+    let kind = Kind { phase: step.phase, ..Kind::of(context, Subject::Query) };
+    format!("{}\n\n{data}", assembly::render(&kind).prompt_text())
 }
 
 /// The user's runtime targets recorded in a context (`runtime_targets`); none when absent.
@@ -366,7 +303,9 @@ pub(super) fn latest_delta(feedback: &[Value], trials: &[Trial]) -> Value {
     });
     // Before the first call of a continuing session the only event is the incumbent (iteration 0, no call).
     let incumbent = trial.is_some_and(|trial| trial.candidate.get("incumbent").is_some()) && call.is_null();
-    json!({"iteration":iteration,"call":call,"author_outcome":latest("author_outcome"),
+    // What an interruption of that call lost (`controller::role::interruption`): of the latest call only.
+    let interrupted = feedback.iter().rev().find(|event| event["call"] == call && event["author_outcome"].is_string()).map_or(Value::Null, |event| event["interrupted"].clone());
+    json!({"iteration":iteration,"call":call,"author_outcome":latest("author_outcome"),"interrupted":interrupted,
         "local_jobs":jobs_of_call.map(|event| event["local_jobs"].clone()),"session_local_jobs":session_jobs.map(|event| event["session_local_jobs"].clone()),
         "evaluation":evaluation,"incumbent":incumbent})
 }
@@ -415,6 +354,14 @@ fn storage_view(evaluation: &Value) -> Value {
     json!({"assets":assets,"meaning":"build_wall_ns is the asset's recorded one-time build; this evaluation paid it only where asset_reused is false. storage_bytes: the stored parts"})
 }
 
+/// The given data's benchmark matrix of the submission `selected` against the user's runtime targets, without an
+/// early stop (`execution_time_status`): the matrix a wrapping role's objective shows for the version it selects (the
+/// step of robust code synthesis, `generalization::StepPolicy`).
+pub fn selected_matrix(context: &Value, selected: Option<&Trial>) -> Value {
+    let targets: Vec<RuntimeTarget> = serde_json::from_value(context["runtime_targets"].clone()).unwrap_or_default();
+    execution_time_status(&benchmark_cells(context), &targets, selected, None)["matrix"].clone()
+}
+
 /// The objective over the session's trials. Correctness: met at the first eligible trial. Execution time: the
 /// benchmark matrix of the submission the session selects, against the user's runtime targets when supplied
 /// (`execution_time_status`).
@@ -422,7 +369,8 @@ pub fn objective_status(context: &Value, trials: &[Trial]) -> Value {
     match Objective::of(context) {
         Objective::Performance => {
             let targets: Vec<RuntimeTarget> = serde_json::from_value(context["runtime_targets"].clone()).unwrap_or_default();
-            let mut objective = execution_time_status(&benchmark_cells(context), &targets, trials, configured_early_stop(context));
+            let selected = qualification_order(trials).first().copied();
+            let mut objective = execution_time_status(&benchmark_cells(context), &targets, selected, configured_early_stop(context));
             objective["kind"] = json!(PERFORMANCE_OBJECTIVE);
             objective["exact_verified_iterations"] = json!(trials.iter().filter(|t| t.eligible()).map(|t| t.iteration).collect::<Vec<_>>());
             let best = trials.iter().filter(|t| t.eligible() && t.score_ns().is_finite()).min_by(|a, b| a.score_ns().total_cmp(&b.score_ns()));
@@ -452,7 +400,8 @@ fn benchmark_cells(context: &Value) -> Vec<(String, u64)> {
     bindings.iter().flat_map(|b| workers.iter().map(move |&w| (b.clone(), w))).collect()
 }
 
-/// The benchmark matrix of the submission the session selects (the first in `qualification_order`: lowest score_ns):
+/// The benchmark matrix of the submission the session selects (`selected`: the first in `qualification_order`, lowest
+/// score_ns, or the step's selection):
 /// per cell its exact hot median, and the user's target when one is supplied. Without targets the status is `open`
 /// (optimize until the user's guards; an unchanged resubmission ends the search); with targets it is `met` when the
 /// selected submission is exact and below the target at every targeted cell, else `unmet`. With the user's early stop,
@@ -460,8 +409,7 @@ fn benchmark_cells(context: &Value) -> Vec<(String, u64)> {
 /// condition `median * min_speedup <= target` in whole ns) and whether the selected median meets it
 /// (`early_stop_met`), separate from the 1x `met`. Medians of different submissions never combine; historical and saved
 /// medians never count; the final measurement of the served package is the recorded result.
-fn execution_time_status(cells: &[(String, u64)], targets: &[RuntimeTarget], trials: &[Trial], early_stop: Option<EarlyStop>) -> Value {
-    let selected = qualification_order(trials).first().copied();
+fn execution_time_status(cells: &[(String, u64)], targets: &[RuntimeTarget], selected: Option<&Trial>, early_stop: Option<EarlyStop>) -> Value {
     let target_at = |binding: &str, workers: u64| targets.iter().find(|t| t.binding_name() == binding && t.workers as u64 == workers);
     let mut all_met = true;
     let matrix: Vec<Value> = cells
@@ -568,6 +516,13 @@ fn framework_repair(evaluation: &Value) -> Option<&'static str> {
 
 /// The complete prompt of one workload storage author call.
 pub fn storage_author_prompt(input: &PromptInput) -> String {
+    storage_author_prompt_with(&StoragePolicy, input, &StepSections::default())
+}
+
+/// The complete prompt of one workload storage author call with the phase of `step` (`generalization::StepRole`; the
+/// default: initial synthesis): the kind's instruction sections that go into the prompt (`prompts::assembly`), then the
+/// data sections; `decisions` gives the objective status the data sections show.
+pub fn storage_author_prompt_with(decisions: &impl RolePolicy, input: &PromptInput, step: &StepSections) -> String {
     let context = input.context;
     let trials = evaluated_trials(input.feedback);
     let by_statement: Vec<Vec<Value>> = context["statements"]
@@ -581,43 +536,13 @@ pub fn storage_author_prompt(input: &PromptInput) -> String {
         context,
         targets: &json!({"by_statement":by_statement}),
         submissions: &submission_results(&trials, &[], &[], None),
-        objective: &storage_objective_status(&trials),
+        objective: &decisions.objective_status(context, &trials),
         handoff: input.handoff,
         ledger: input.ledger,
         latest: &latest_delta(input.feedback, &trials),
     });
-    let choices = storage_choices(context["storage_policy"]["kind"].as_str().unwrap_or(UNRESTRICTED));
-    let policy = if context["storage_policy"]["kind"] == PHYSICAL_ONLY {
-        sections::PHYSICAL_ONLY_POLICY.to_string()
-    } else {
-        format!("# Storage policy: unrestricted\n\nYou may choose {choices}; every choice must be proved against the fixed storage obligation.")
-    };
-    let parts = [
-        key_paths(context, input.prompt_file),
-        format!("GenDB owns evaluation and is requesting submission {}/{}.", input.submission, count_guard_text(input.limits.max_iterations)),
-        sections::WORKLOAD_TASK.to_string(),
-        sections::WORKLOAD_GOAL.replace("@TARGET@", &workload_goal_target(context)),
-        sections::WORKLOAD_FIXED.to_string(),
-        policy,
-        sections::WORKLOAD_EVALUATION.to_string(),
-        sections::ATTEMPTS.to_string(),
-        how_to_work(sections::WORKLOAD_HOW_TO_WORK, "the storage crate's `src/builder/common/` (builder code) or `src/stores/<name>/interface/common/` (reader code)"),
-        sections::WORKLOAD_INPUTS.to_string(),
-        sections::WORKLOAD_TOOLS.to_string(),
-        sections::submission("verus-storages.json"),
-        sections::PROCESSES_APPENDIX.to_string(),
-        data,
-    ];
-    with_bar(parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("\n\n"), context)
-}
-
-/// The workload goal's target sentence: the one reference system every statement's targets name, else DuckDB and Umbra.
-fn workload_goal_target(context: &Value) -> String {
-    let targets: Vec<RuntimeTarget> = context["statements"].as_array().into_iter().flatten().flat_map(|s| runtime_targets(&s["objective"]["runtime_targets"])).collect();
-    match reference_system(&targets) {
-        Some(system) => sections::WORKLOAD_GOAL_TARGET_SYSTEM.replace("@SYSTEM@", system),
-        None => sections::WORKLOAD_GOAL_TARGET.to_string(),
-    }
+    let kind = Kind { phase: step.phase, ..Kind::of(context, Subject::Storage) };
+    format!("{}\n\n{data}", assembly::render(&kind).prompt_text())
 }
 
 /// The storage objective over the session's trials: met at the first eligible (verified, built) trial.
@@ -627,10 +552,11 @@ pub fn storage_objective_status(trials: &[Trial]) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::controller::ledger::TrialStatus;
     use crate::controller::limits::tests::limits;
+    use crate::storage::policy::PHYSICAL_ONLY;
 
     /// A call's saved prompt as the controller names it.
     const PROMPT: &str = "/run/queries/query-0000/calls/0002/prompt.txt";
@@ -656,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_time_objective_compares_the_selected_submission_with_owner_targets_or_stays_open() {
+    fn execution_time_objective_compares_the_selected_submission_with_user_targets_or_stays_open() {
         let context = json!({"objective":{"kind":PERFORMANCE_OBJECTIVE},"hardware":{"threads":[1]},"runtime_targets":targets()});
         let slow = trial(1, json!({"eligible":true,"measurements":[{"workers":1,"status":"exact","median_ns":1500}]}));
         let status = objective_status(&context, std::slice::from_ref(&slow));
@@ -757,10 +683,9 @@ mod tests {
         assert!(objective_status(&legacy, std::slice::from_ref(&fast))["matrix"][0].get("early_stop_max_ns").is_none(), "no early stop, no per-cell bound");
 
         let limits = limits();
-        let prompt = |context: &Value| author_prompt(&PromptInput { context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        assert!(prompt(&full).contains("at most 1/5 of the target in every cell") && prompt(&full).contains("submit promptly"));
-        assert!(prompt(&full).contains("| Binding | Workers | Target ms | Set by | 5x bar ms | Selected meets bar |"), "the early-stop bar per cell is a current fact");
-        assert!(prompt(&full).contains("| statement | 1 | 0.001 | - | 0.000 | - |"), "{}", prompt(&full));
+        let prompt = author_prompt(&PromptInput { context: &full, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
+        assert!(prompt.contains("4. **Early stop.** When the selected submission is at least 5x faster than the target in every cell"), "{prompt}");
+        assert!(prompt.contains("| Binding | Workers | Target | 5x bar |") && prompt.contains("| statement | 1 | 0.001 | 0 |"), "the early-stop bar per cell is a current fact: {prompt}");
     }
 
     #[test]
@@ -770,131 +695,6 @@ mod tests {
         let trials = [failed, trial(2, json!({"eligible":true,"status":"verified_built"}))];
         assert_eq!(StoragePolicy.search_stop(&json!({}), &trials), Some(StopReason::FirstEligibleCandidate));
         assert_eq!(storage_objective_status(&trials)["iteration"], 2);
-        let limits = limits();
-        let prompt = storage_author_prompt(&PromptInput { context: &json!({"scope":"verus_workload_storage"}), feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        assert!(prompt.contains("storage_register") && prompt.contains("verus-storages.json") && prompt.contains("Complete lossless storage"));
-        assert!(prompt.contains("First passing submission ends the session") && prompt.contains("diagnostic quer"));
-        assert!(prompt.contains(PROMPT), "the storage author can reread this prompt too");
-        assert!(prompt.contains("Storage policy: unrestricted"), "unrestricted keeps the historical choices");
-        assert!(prompt.contains("the fastest of DuckDB and Umbra for each statement"), "targets without a system: both engines");
-        let duckdb_only = json!({"scope":"verus_workload_storage","statements":[{"index":0,"sql":"SELECT 1","objective":{"runtime_targets":[{"workers":1,"median_ns":5,
-            "system":"DuckDB","provenance":"/w/targets.json Q1 v0 1 threads: DuckDB (0.000005) ms, DuckDB 1.5.6","timing_scope":"hot median"}]}}]});
-        let single = storage_author_prompt(&PromptInput { context: &duckdb_only, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        assert!(single.contains("run **faster than DuckDB**") && !single.contains("the fastest of DuckDB and Umbra"), "one engine's targets: that engine");
-        let physical = json!({"scope":"verus_workload_storage","storage_policy":{"kind":PHYSICAL_ONLY}});
-        let restricted = storage_author_prompt(&PromptInput { context: &physical, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        let restricted_query = author_prompt(&PromptInput { context: &physical, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        for text in [&restricted, &restricted_query] {
-            assert!(text.contains("Storage policy: physical_only") && text.contains("data_policy") && !text.contains("pre-aggregates"), "{text}");
-            assert!(text.contains("Co-clustering") && text.contains("Cross-table row locators") && text.contains("Run offsets and row counts"), "both roles read the own-table boundary");
-            assert!(text.contains("base_payload") && text.contains("Covering indexes") && text.contains("storage_payload_duplicate") && !text.contains("optionally carrying copies"), "both roles read the one-copy rule");
-        }
-        let query = author_prompt(&PromptInput { context: &json!({"scope":"verus_query_over_stored_data"}), feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        for section in [sections::CHECK_ECONOMY, sections::PROCESSES_APPENDIX, sections::SCOPE_RULES, sections::ATTEMPTS] {
-            assert!(prompt.contains(section) && query.contains(section), "both roles carry the shared sections");
-        }
-        for text in [&prompt, &query] {
-            assert!(!text.contains("recipe") && !text.contains("as little time") && !text.contains("persistent Claude session"), "rejected wording");
-            assert!(text.contains("verus --profile") && text.contains("Do not raise rlimit") && text.contains("NOTES.md"));
-        }
-        for text in [&prompt, &query] {
-            assert!(!["</invoke>", "<invoke", "<parameter", "</content>"].iter().any(|markup| text.contains(markup)), "no tool markup in author prompts");
-        }
-        // Declared integrity constraints are a current fact of both roles exactly when the context carries them.
-        assert!(!prompt.contains("## Integrity constraints") && !query.contains("## Integrity constraints"));
-        let declared = |scope: &str| json!({"scope":scope,"integrity_constraints":{"trust":"user_declared","declarations":[{"table":"t","sql":"PRIMARY KEY (k)"}],"details":"integrity-constraints.json"}});
-        let constrained_storage = storage_author_prompt(&PromptInput { context: &declared("verus_workload_storage"), feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        let constrained_query = author_prompt(&PromptInput { context: &declared("verus_query_over_stored_data"), feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        for text in [&constrained_storage, &constrained_query] {
-            assert!(text.contains("## Integrity constraints") && text.contains("- t: PRIMARY KEY (k)"), "{text}");
-        }
-    }
-
-    #[test]
-    fn prompt_states_the_submission_rule_and_the_latest_evaluation() {
-        let context = json!({"scope":"verus_query","sql":"SELECT 1","objective":{"kind":CORRECTNESS_OBJECTIVE},"files":{"author_contract":"/w/contract/verus/index.json"}});
-        let evaluated = json!(trial(1, json!({"eligible":false,"status":"proof_failure","failure_class":"proof_failure","error":"proof_failure: Verus"})));
-        let feedback = [json!({"iteration":1,"attempt":0,"author_outcome":"success","provider_reported_cost_usd":"0.5","tokens":{}}), evaluated];
-        let limits = limits();
-        let prompt = author_prompt(&PromptInput { context: &context, feedback: &feedback, iteration: 2, submission: 2, limits: &limits, ledger: &json!({"spent_usd":"0.5"}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        assert!(prompt.contains(crate::controller::author::CANDIDATE_MANIFEST_RULE) && prompt.contains("absolute inside that workspace"));
-        assert!(prompt.contains("/w/contract/verus/index.json") && prompt.contains("first exact verified submission"));
-        assert!(prompt.contains("fixed link definitions") && prompt.contains("Readability"));
-        let latest = prompt.split("# LATEST FEEDBACK\n").nth(1).unwrap();
-        assert!(prompt.contains("## Official results\n\n- Submission 1: proof_failure (counted); proof_failure: proof_failure: Verus.\n\nObjective: not met yet"), "{prompt}");
-        assert!(latest.contains("## Latest call: the latest call, ended with submission 1") && latest.contains("## Submission 1: proof_failure"), "{latest}");
-        assert!(latest.contains("- Failure: proof_failure:\n\n```text\nproof_failure: Verus\n```"), "{latest}");
-        assert!(!prompt.contains("```json"), "no raw JSON block in the data sections");
-        assert!(prompt.contains(&format!("`this_prompt`: {PROMPT}")), "the author can reread this prompt");
-    }
-
-    /// Under the correctness objective the prompt asks for the simplest correct implementation and states no
-    /// execution-time rule or advice (selection, targets, early stop, measuring first, the trial's bar,
-    /// `performance.json`), under either storage policy; the execution-time prompt keeps them. No placeholder is left.
-    #[test]
-    fn correctness_prompt_asks_for_the_simplest_implementation_without_execution_time_rules() {
-        let limits = limits();
-        let prompt = |context: &Value| author_prompt(&PromptInput { context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        let context = |objective: &str, storage_policy: Value| json!({"scope":"verus_query_over_stored_data","sql":"SELECT 1","objective":{"kind":objective},
-            "hardware":{"threads":[1]},"observed_hardware":{"cpu_features":"sse4_2 avx2"},"storage_policy":storage_policy});
-        let execution_time = ["Measure first", "lowest `score_ns` wins", "Runtime targets", "**Early stop.**", "of the target", "5x", "One `trial` times",
-            "add parallelism", "where it is faster", "Fast path plus general path", "First measure your query", "performance.json", "until your submissions run out"];
-        for storage_policy in [crate::storage::flat::author_view(), json!({"kind":PHYSICAL_ONLY})] {
-            let correctness = prompt(&context(CORRECTNESS_OBJECTIVE, storage_policy.clone()));
-            for text in execution_time {
-                assert!(!correctness.contains(text), "{text}: {correctness}");
-            }
-            assert!(correctness.contains("Write the **simplest correct implementation**: straightforward code and proofs a reader can follow. Do no performance work"), "{correctness}");
-            assert!(correctness.contains("unless the query or its proof needs them") && !correctness.contains("src/agent/common/"), "no advice to write general modules");
-            assert!(correctness.contains(sections::QUERY_CORRECTNESS_GATE) && correctness.contains("- **Admission.** The first submission that passes the gate is qualified and served"));
-            assert!(correctness.contains("The times are recorded but select nothing") && correctness.contains("a second consecutive unchanged resubmission ends the run"));
-            assert!(correctness.contains(sections::PROOF_ADVICE) && correctness.contains(sections::CHECK_ECONOMY));
-            // The correctness Reuse paragraph is the first part of the shared one, word for word.
-            let reuse = correctness.split("**Reuse.**").nth(1).and_then(|rest| rest.split("\n\n").next()).unwrap_or_default();
-            assert!(reuse.contains("Search the index of all admitted code") && sections::REUSE_ADVICE.starts_with(&format!("**Reuse.**{reuse}")), "{reuse}");
-            assert!(correctness.contains("reports per cell: median, min and max.") && correctness.contains("`files.author_contract` `hardware.observed.cpu_features`"));
-            let speed = prompt(&context(PERFORMANCE_OBJECTIVE, storage_policy.clone()));
-            for text in ["Measure first, prove later", "lowest `score_ns` wins", "**Early stop.**", "reports per cell: target, 5x bar, median, min and max, met.",
-                "**`performance.json`** holds the measurement protocol", "`performance.json` `observed_hardware.cpu_features`"] {
-                assert!(speed.contains(text), "{text}: {speed}");
-            }
-            if storage_policy["kind"] == PHYSICAL_ONLY {
-                assert!(correctness.contains("- **Start from the shared storage** (") && speed.contains("- **First measure your query on the shared storage** ("));
-            }
-            for text in [&correctness, &speed] {
-                assert!(!text.contains('@'), "no placeholder is left: {text}");
-            }
-        }
-    }
-
-    /// Targets that name one system put that system in the goal and the Set by column without the DuckDB/Umbra
-    /// wording; a continuing session's incumbent (iteration 0) has its own section, column and line, and is named when
-    /// it is the selected candidate.
-    #[test]
-    fn system_targets_and_the_incumbent_are_named_in_the_prompt() {
-        let target = |workers: u64| json!({"workers":workers,"median_ns":1_000_000,"system":"ReferenceDB","timing_scope":"engine call at GenDB's boundary + pool join",
-            "provenance":"ReferenceDB engine, boundary + join, from /s/per_cell_tables.md"});
-        let context = json!({"scope":"verus_query","sql":"SELECT 1","objective":{"kind":PERFORMANCE_OBJECTIVE,"early_stop":{"min_speedup":1}},
-            "hardware":{"threads":[1, 32]},"runtime_targets":[target(1), target(32)],"files":{"author_contract":"/w/contract/verus/index.json"}});
-        let mut incumbent = trial(0, json!({"eligible":true,"status":"verified","score_ns":1_500_000,
-            "measurements":[{"workers":1,"status":"exact","median_ns":3_000_000},{"workers":32,"status":"exact","median_ns":750_000}]}));
-        incumbent.call_id = 0;
-        incumbent.directory = Some("/run/queries/query-0001/iterations/0000".into());
-        incumbent.candidate = json!({"candidate_manifest":"verus-query.json","rationale":"r","data_access_analysis":"d",
-            "incumbent":{"record":"/run/queries/query-0001/iterations/0000/incumbent.json","source_session":"/earlier/queries/query-0017",
-                "provenance":{"source_iteration":1,"manifest":"/run/queries/query-0001/author/verus-query.json","source_notes":"/run/queries/query-0001/iterations/0000/NOTES.md"}}});
-        let feedback = [json!(incumbent)];
-        let limits = limits();
-        let prompt = author_prompt(&PromptInput { context: &context, feedback: &feedback, iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file: Path::new(PROMPT), handoff: &Value::Null });
-        assert!(prompt.contains("**faster than ReferenceDB in every cell**") && prompt.contains("ReferenceDB's measured times"), "{prompt}");
-        assert!(!prompt.contains("DuckDB") && !prompt.contains("Umbra") && !prompt.contains("both engines"), "{prompt}");
-        assert!(prompt.contains("| ReferenceDB |") && prompt.contains("Targets: ReferenceDB engine, boundary + join, from /s/per_cell_tables.md"), "{prompt}");
-        assert!(prompt.contains("## Incumbent\n\nThis session continues from the package admitted by an earlier session (`/earlier/queries/query-0017`, its submission 1)"), "{prompt}");
-        assert!(prompt.contains("Incumbent ms") && prompt.contains("- Incumbent: verified (not a submission); score 1.500 ms"), "{prompt}");
-        assert!(prompt.contains("Early stop (the goal): not met. The incumbent (selected: lowest score, 1.500 ms) is at or below the 1x bar in 1 of 2 cells"), "{prompt}");
-        let latest = prompt.split("# LATEST FEEDBACK\n").nth(1).unwrap();
-        assert!(latest.contains("No earlier call in this session. The incumbent's evaluation") && latest.contains("## Incumbent: verified"), "{latest}");
-        assert!(latest.contains("Exact and verified: yes; not a submission; score 1.500 ms") && !latest.contains("Submission 0"), "{latest}");
     }
 
     #[test]
@@ -927,17 +727,39 @@ mod tests {
         assert_eq!((asset["build_wall_ns"].as_u64(), asset["asset_reused"].as_bool()), (Some(43458461606), Some(true)));
     }
 
-    /// Render both prompts over representative contexts (a template query with targets and early stop; the workload
-    /// author; a fresh second attempt with its handoff; the flat query under both objectives) into
-    /// `$GENDB_RENDER_PROMPTS/*.md` for review. Writes files only.
-    #[test]
-    #[ignore = "renders the prompts for review: GENDB_RENDER_PROMPTS=<dir>; -- --ignored"]
-    fn render_prompts_for_review() {
-        let dir = std::path::PathBuf::from(std::env::var("GENDB_RENDER_PROMPTS").expect("GENDB_RENDER_PROMPTS"));
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A given data's profile as the step's facts show it (`generalization::profiles::facts_view`), for the renders: a
+    /// few tables, keys and foreign keys of a TPC-H-shaped database, and `columns` (the query session's).
+    pub(crate) fn render_profile(columns: Value) -> Value {
+        let table = |t: &str, rows: u64, share: f64| json!({"table":t,"rows":rows,"rows_over_largest":share});
+        let key = |t: &str, c: &str, rows: u64, density: f64| json!({"table":t,"columns":[c],"primary":true,"rows":rows,"range_density":density,"rows_in_key_order":true,"ascending_pair_share":1.0,"ascending_runs":1});
+        json!({"given":{"file":"/run/generalization/profiles/given-tpch.json","dataset":"given",
+            "tables":[table("lineitem", 600_037_902, 1.0), table("orders", 150_000_000, 0.25), table("customer", 15_000_000, 0.025)],
+            "keys":[key("orders", "o_orderkey", 150_000_000, 0.25), key("customer", "c_custkey", 15_000_000, 1.0),
+                {"table":"lineitem","columns":["l_orderkey","l_linenumber"],"primary":true,"rows":600_037_902u64,"range_density":null,"rows_in_key_order":true,"ascending_pair_share":1.0,"ascending_runs":1}],
+            "foreign_keys":[{"child":"lineitem","columns":["l_orderkey"],"parent":"orders","rows_ratio":4.0,"null_share":0.0,"children_per_parent":{"min":1,"median":4.0,"max":7},
+                    "parents_without_child_share":0.0,"top_parent_share":1.17e-8,"value_runs_over_distinct":1.0},
+                {"child":"orders","columns":["o_custkey"],"parent":"customer","rows_ratio":10.0,"null_share":0.0,"children_per_parent":{"min":0,"median":9.0,"max":41},
+                    "parents_without_child_share":0.333,"top_parent_share":2.73e-7,"value_runs_over_distinct":10.0}],
+            "columns":columns,"top_values":{"computed":true},"column_facts":{"file":"/capture/data-facts.json","format_version":1}}})
+    }
+
+    /// One render of a session kind: its name, its prompt, and the kind (its reference files: `assembly::render`).
+    pub(crate) struct KindRender {
+        pub name: &'static str,
+        pub prompt: String,
+        pub kind: Kind,
+    }
+
+    /// The prompts of every template session kind over representative contexts (initial synthesis of a query over
+    /// designed storage, its second author call with a handoff, over plain arrays under both objectives and with the case
+    /// tools; the storage author; the step's query session over plain arrays, its second author call, over designed
+    /// storage, and the step's storage session).
+    pub(crate) fn kind_renders() -> Vec<KindRender> {
+        let mut out: Vec<KindRender> = vec![];
+        let mut push = |name: &'static str, prompt: String, context: &Value, subject: Subject| out.push(KindRender { name, prompt, kind: Kind::of(context, subject) });
         let ws = "/run/queries/query-0004/author";
         let target = |binding: &str, workers: u64, ns: u64| json!({"binding":binding,"workers":workers,"median_ns":ns,
-            "provenance":"results/tpch-sf100/duckdb-umbra-baselines/targets.json Q05 v0: the faster of DuckDB and Umbra","timing_scope":"median of 3 hot runs after 1 warm run"});
+            "provenance":"output/tpch-sf100/baselines/targets.json Q05 v0: the faster of DuckDB and Umbra","timing_scope":"median of 3 hot runs after 1 warm run"});
         let mut targets = vec![];
         for b in ["v0", "v1", "v2"] { for (w, ns) in [(1, 9_000_000_000u64), (32, 420_000_000), (64, 380_000_000)] { targets.push(target(b, w, ns)); } }
         let files = json!({"workspace":ws,"author_contract":format!("{ws}/contract/verus/index.json"),"crate":format!("{ws}/verus"),"agent_module_root":format!("{ws}/verus/src/agent/mod.rs"),
@@ -950,14 +772,14 @@ mod tests {
             "hardware":{"threads":[1, 32, 64]},"observed_hardware":{"logical_cpus":128,"crash_dumps":"coredump_filter 0"},"files":files,
             "local_tools":{"actions":["storage_check","storage_verify","storage_compile","storage_build","storage_register","check","verify","compile","trial","profile"]},
             "output":"Return CandidateSubmission whose candidate_manifest is a verus-query.json inside this workspace; files.author_contract maps every input",
-            "storage_policy":{"kind":PHYSICAL_ONLY},"runtime_targets":targets,
+            "storage_policy":{"kind":PHYSICAL_ONLY},"runtime_targets":targets,"validation":{"kind":"formal_proofs"},
             "storage_budget":{"budget_bytes":100_000_000_000u64,"used_bytes":61_000_000_000u64,"left_bytes":39_000_000_000u64,"used_by":[{"name":"lineitem_by_order","storage_bytes":41_000_000_000u64}]},
             "performance":{"free_bytes_at_prepare":300_000_000_000u64,"evaluation_timing":"1 warm + 3 hot ...","worker_counts":[1, 32, 64],"worker_count_meaning":"the maximum a call may use, not a requirement"},
             "integrity_constraints":{"trust":"user_declared","declarations":[{"table":"orders","sql":"PRIMARY KEY (o_orderkey)"}],"details":"integrity-constraints.json"}});
         let limits = crate::controller::Limits { max_iterations: 3, ..limits() };
         let prompt_file = Path::new("/run/queries/query-0004/calls/0001/prompt.txt");
         let first = author_prompt(&PromptInput { context: &query_context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({"submissions":{"used":0,"limit":3}}), prompt_file, handoff: &Value::Null });
-        std::fs::write(dir.join("query-first-attempt.md"), &first).unwrap();
+        push("init_query_designed", first, &query_context, Subject::Query);
         let cells = |m: u64| json!([{"binding":"v0","workers":1,"status":"exact","median_ns":m},{"binding":"v0","workers":32,"status":"exact","median_ns":m / 20},{"binding":"v0","workers":64,"status":"exact","median_ns":m / 22}]);
         let evaluated = json!(trial(1, json!({"eligible":true,"status":"verified_exact","score_ns":400_000_000u64,"measurements":cells(2_400_000_000)})));
         let handoff = json!({"local_trials":[{"call":"0001","job_id":7,"job":"0007-t7","action":"trial","status":"completed","crate_version":"3fa2c19be0d1","verified":false,
@@ -967,29 +789,252 @@ mod tests {
             "paths":{"workspace":ws,"earlier_prompts":"/run/queries/query-0004/calls","submission_records":"/run/queries/query-0004/iterations"}});
         let second = author_prompt(&PromptInput { context: &query_context, feedback: &[evaluated], iteration: 2, submission: 2, limits: &limits, ledger: &json!({"submissions":{"used":1,"limit":3}}),
             prompt_file: Path::new("/run/queries/query-0004/calls/0002/prompt.txt"), handoff: &handoff });
-        std::fs::write(dir.join("query-second-attempt.md"), &second).unwrap();
+        push("init_query_designed-second-call", second, &query_context, Subject::Query);
         // The same query under storage_policy fixed_flat: the author's inputs as the brief writes them (flat storages
         // only, no storage tools, no new-storages directory).
         let mut flat_context = query_context.clone();
         flat_context["storage_policy"] = crate::storage::flat::author_view();
-        flat_context["local_tools"]["actions"] = json!(crate::tools::offered_actions(true).iter().map(|a| a.name()).collect::<Vec<_>>());
+        flat_context["local_tools"]["actions"] = json!(crate::tools::offered_actions(true, false).iter().map(|a| a.name()).collect::<Vec<_>>());
         flat_context["files"]["new_storages"] = Value::Null;
         flat_context["storage_budget"] = json!({"budget_bytes":null,"used_bytes":158_618_806_633u64,"left_bytes":null,
             "used_by":[{"name":"flat_lineitem","storage_bytes":115_678_477_059u64}]});
         let flat = author_prompt(&PromptInput { context: &flat_context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({"submissions":{"used":0,"limit":3}}), prompt_file, handoff: &Value::Null });
-        std::fs::write(dir.join("query-fixed-flat-first-attempt.md"), &flat).unwrap();
+        push("init_query_flat", flat, &flat_context, Subject::Query);
         // The same flat query under the correctness objective: no targets and no performance.json.
         let mut correctness_context = flat_context.clone();
         correctness_context["objective"] = json!({"kind":CORRECTNESS_OBJECTIVE});
         correctness_context["runtime_targets"] = json!([]);
         correctness_context["files"]["performance"] = Value::Null;
         let correctness = author_prompt(&PromptInput { context: &correctness_context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({"submissions":{"used":0,"limit":3}}), prompt_file, handoff: &Value::Null });
-        std::fs::write(dir.join("query-fixed-flat-correctness-first-attempt.md"), &correctness).unwrap();
+        push("init_query_flat-correctness", correctness, &correctness_context, Subject::Query);
         let mut workload_context = query_context.clone();
         workload_context["scope"] = json!("verus_workload_storage");
         workload_context["statements"] = json!([{"index":0,"sql":"SELECT ... (Q1)","parameters":[],"objective":{"kind":PERFORMANCE_OBJECTIVE,"runtime_targets":"..."}}]);
         workload_context["files"] = json!({"workspace":"/run/workload-storage/session/author","author_contract":"/run/workload-storage/session/author/contract/storage/index.json","notes":"/run/workload-storage/session/author/NOTES.md","search_index":"/run/workload-storage/session/author/search-index.json"});
         let workload = storage_author_prompt(&PromptInput { context: &workload_context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file, handoff: &Value::Null });
-        std::fs::write(dir.join("workload-first-attempt.md"), &workload).unwrap();
+        push("init_storage", workload, &workload_context, Subject::Storage);
+        // The step of robust code synthesis on the flat query (Q18 of a plain-array run): the incumbent E0 evaluated and
+        // timed on one held case, the noise measured, no report yet.
+        let mut step_context = flat_context.clone();
+        step_context["objective"].as_object_mut().unwrap().remove("early_stop");
+        step_context["files"]["cases"] = json!(format!("{ws}/cases"));
+        step_context["files"]["weakness_report"] = json!(format!("{ws}/REPORT.json"));
+        let case_cell = |workers: u64, median_ns: u64, target_ns: u64| json!({"template":"Q18","binding":"c0","workers":workers,"cell":{"status":"finished","median_ns":median_ns},"target_ns":target_ns});
+        let case_cells = |m: [u64; 3]| json!([case_cell(1, m[0], 1_800_000_000), case_cell(32, m[1], 150_000_000), case_cell(64, m[2], 160_000_000)]);
+        step_context["cases"] = json!({"step":true,"scored":true,"subject":"Q18","statements":["Q18"],"aggregate":"geometric","limits":{"data_bytes":9_500_000_000u64,"disk_bytes":60_000_000_000u64,"call_limit_seconds":60},
+            "disk":{"cases_root":"/run/generalization/cases","used_bytes":13_100_000_000u64,"assets_bytes":0,"limit_bytes":60_000_000_000u64},
+            "noise":{"interval":{"low":0.97,"high":1.031},"observed_ratio":1.004,"cells":9,"record":"/run/queries/query-0000/generalization/noise.json"},
+            "members":[{"name":"sparse_keys","folder":"/run/generalization/cases/q18-sparse_keys","note":{"weakness":"order keys sparse and lines unsorted","where":["agent/lookup.rs:40"],"why":"keys and file order are a load's facts"},
+                "data_bytes":9_100_000_000u64,"generator":{"wall_seconds":171.2,"peak_group_rss_bytes":9_800_000_000u64,"output_file_bytes":3_400_000_000u64},
+                "cells":[{"binding":"c0","workers":1,"duckdb_ns":4_100_000_000u64,"umbra_ns":1_800_000_000u64,"target_ns":1_800_000_000u64},
+                    {"binding":"c0","workers":32,"duckdb_ns":230_000_000,"umbra_ns":150_000_000,"target_ns":150_000_000},{"binding":"c0","workers":64,"duckdb_ns":190_000_000,"umbra_ns":160_000_000,"target_ns":160_000_000}],
+                "timings":{"0":{"status":"timed","cells":case_cells([5_200_000_000, 410_000_000, 380_000_000])}}}],
+            "other_cases":[{"name":"skewed_parts","own":true,"folder":"/run/generalization/cases/q18-skewed_parts","trial":"reproducible","built":false,"check_trial":"admitted","check_case":null,"released":false,"retired":false,"held_by":[]}],
+            "versions":[{"number":0,"label":"0000","iteration":0,"name":"the incumbent","column":"Incumbent","step":null}],
+            "reports":{},"run_reports":[],"paths":{"schema":format!("{ws}/cases/schema.sql"),"tables":format!("{ws}/cases/tables.json")}});
+        // E0's cells on the given data from its race against itself (its measurement there, `measurements`).
+        let given_cell = |binding: &str, workers: u64, median_ns: u64, target_ns: u64| json!({"template":"Q18","binding":binding,"workers":workers,"cell":{"status":"finished","median_ns":median_ns},"target_ns":target_ns});
+        let e0_given: Vec<Value> = ["v0", "v1", "v2"].iter().flat_map(|b| [given_cell(b, 1, 2_400_000_000, 9_000_000_000), given_cell(b, 32, 120_000_000, 420_000_000), given_cell(b, 64, 109_000_000, 380_000_000)]).collect();
+        step_context["cases"]["versions"][0]["given"] = json!([{"dataset":"given","status":"timed","cells":e0_given,"race":"/run/queries/query-0000/generalization/noise-timing/race.json",
+            "window":{"start_unix_ms":1_794_600_000_000u64,"end_unix_ms":1_794_600_090_000u64}}]);
+        step_context["cases"]["members"][0]["data_profile"] = json!("/run/generalization/cases/q18-sparse_keys/data-profile.json");
+        step_context["cases"]["data_profile"] = render_profile(json!([
+            {"table":"orders","column":"o_orderkey","nulls":0,"distinct_estimate":149_000_000u64,"min":"1","max":"600000000","top_value_share":6.7e-9,"sorted":"ascending","ascending_runs":1,"value_runs":null},
+            {"table":"orders","column":"o_totalprice","nulls":0,"distinct_estimate":34_000_000u64,"min":"811.73","max":"591036.15","top_value_share":2.0e-7,"sorted":"unsorted","ascending_runs":75_000_000u64,"value_runs":null},
+            {"table":"lineitem","column":"l_quantity","nulls":0,"distinct_estimate":50,"min":"1.00","max":"50.00","top_value_share":0.02,"sorted":"unsorted","ascending_runs":294_000_000u64,"value_runs":null}]));
+        let step_incumbent = {
+            let mut incumbent = trial(0, json!({"eligible":true,"status":"verified","score_ns":400_000_000u64,"measurements":cells(2_400_000_000)}));
+            incumbent.call_id = 0;
+            incumbent.directory = Some("/run/queries/query-0000/iterations/0000".into());
+            incumbent.candidate = json!({"candidate_manifest":"verus-query.json","rationale":"r","data_access_analysis":"d",
+                "incumbent":{"record":"/run/queries/query-0000/iterations/0000/incumbent.json","source_session":"/earlier/runs/q-all/queries/query-0017",
+                    "provenance":{"source_iteration":1,"manifest":"/run/queries/query-0000/author/verus-query.json","source_notes":"/run/queries/query-0000/iterations/0000/NOTES.md"}}});
+            json!(incumbent)
+        };
+        let step = crate::generalization::StepPolicy::new(VerifiedQueryPolicy).author_prompt(&PromptInput { context: &step_context, feedback: &[step_incumbent.clone()], iteration: 1, submission: 1, limits: &limits, ledger: &json!({"submissions":{"used":0,"limit":"unset"}}), prompt_file, handoff: &Value::Null });
+        push("step_query_flat", step, &step_context, Subject::Query);
+        let submitted = json!(trial(1, json!({"eligible":true,"status":"verified_exact","score_ns":380_000_000u64,"measurements":cells(2_300_000_000)})));
+        let step_second = crate::generalization::StepPolicy::new(VerifiedQueryPolicy).author_prompt(&PromptInput { context: &step_context, feedback: &[step_incumbent.clone(), submitted],
+            iteration: 2, submission: 2, limits: &limits, ledger: &json!({"submissions":{"used":1,"limit":"unset"}}), prompt_file: Path::new("/run/queries/query-0000/calls/0002/prompt.txt"), handoff: &handoff });
+        push("step_query_flat-second-call", step_second, &step_context, Subject::Query);
+        // Initial synthesis with the case tools (information only).
+        let mut informed_context = flat_context.clone();
+        informed_context["files"]["cases"] = json!(format!("{ws}/cases"));
+        informed_context["cases"] = json!({"step":false,"scored":true,"subject":"Q05","statements":["Q05"],"aggregate":"geometric","limits":step_context["cases"]["limits"],
+            "disk":{"cases_root":"/run/generalization/cases","used_bytes":0,"assets_bytes":0},"members":[],"other_cases":[],"reports":{},"run_reports":[],"noise":null});
+        let informed = crate::generalization::StepPolicy::new(VerifiedQueryPolicy).author_prompt(&PromptInput { context: &informed_context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({"submissions":{"used":0,"limit":3}}), prompt_file, handoff: &Value::Null });
+        push("init_query_flat-case-tools", informed, &informed_context, Subject::Query);
+        // The step over designed storage: first the workload storage session of the step (no timed score; one case held
+        // with every statement's baselines), then a query session that sees the storage session's case and its report.
+        let mut storage_step_context = workload_context.clone();
+        storage_step_context["statements"] = json!([{"index":0,"sql":"SELECT ... (Q18)","parameters":[],"objective":{"kind":PERFORMANCE_OBJECTIVE,"runtime_targets":"..."}},
+            {"index":1,"sql":"SELECT ... (Q3)","parameters":[],"objective":{"kind":PERFORMANCE_OBJECTIVE,"runtime_targets":"..."}}]);
+        storage_step_context["files"]["cases"] = json!("/run/workload-storage/session/author/cases");
+        storage_step_context["files"]["weakness_report"] = json!("/run/workload-storage/session/author/REPORT.json");
+        let shared_case = "/run/generalization/cases/workload-storage-wide_orders";
+        let storage_cell = |query: &str, workers: u64, umbra: u64| json!({"query":query,"binding":"c0","workers":workers,"duckdb_ns":umbra * 2,"umbra_ns":umbra,"umbra_status":"timed","target_ns":umbra});
+        storage_step_context["cases"] = json!({"step":true,"scored":false,"subject":"workload storage","statements":["Q18","Q3"],"aggregate":"geometric","limits":step_context["cases"]["limits"],
+            "disk":{"cases_root":"/run/generalization/cases","used_bytes":31_000_000_000u64,"assets_bytes":8_200_000_000u64,"limit_bytes":60_000_000_000u64},"noise":null,
+            "members":[{"name":"wide_orders","folder":shared_case,"note":{"weakness":"orders with thousands of lines and unclustered keys","where":["storages/orders_by_key/crate/src/builder/mod.rs:88"],"why":"fan-out and file order are a load's facts"},
+                "data_bytes":9_000_000_000u64,"generator":{"wall_seconds":150.0,"peak_group_rss_bytes":8_000_000_000u64,"output_file_bytes":3_300_000_000u64},
+                "cells":[storage_cell("Q18", 1, 1_700_000_000), storage_cell("Q18", 64, 150_000_000), storage_cell("Q3", 1, 900_000_000), storage_cell("Q3", 64, 80_000_000)],"timings":{}}],
+            "other_cases":[],"reports":{},"run_reports":[],"paths":{"schema":"/run/workload-storage/session/author/cases/schema.sql","tables":"/run/workload-storage/session/author/cases/tables.json"},
+            "data_profile":render_profile(json!([]))});
+        let storage_step = crate::generalization::StepPolicy::new(StoragePolicy).author_prompt(&PromptInput { context: &storage_step_context, feedback: &[], iteration: 1, submission: 1, limits: &limits, ledger: &json!({}), prompt_file, handoff: &Value::Null });
+        push("step_storage", storage_step, &storage_step_context, Subject::Storage);
+        let mut designed_step_context = step_context.clone();
+        designed_step_context["storage_policy"] = query_context["storage_policy"].clone();
+        designed_step_context["local_tools"] = query_context["local_tools"].clone();
+        designed_step_context["files"]["new_storages"] = query_context["files"]["new_storages"].clone();
+        designed_step_context["storage_budget"] = query_context["storage_budget"].clone();
+        designed_step_context["cases"]["disk"]["assets_bytes"] = json!(8_200_000_000u64);
+        designed_step_context["cases"]["other_cases"] = json!([{"name":"workload-storage-wide_orders","own":false,"folder":shared_case,"trial":"reproducible","built":true,"check_trial":"admitted",
+            "check_case":"admitted","released":true,"retired":false,"held_by":["workload-storage/session"],"note":storage_step_context["cases"]["members"][0]["note"],"statements":["Q18","Q3"],
+            "cells":[storage_cell("Q18", 1, 1_700_000_000), storage_cell("Q18", 64, 150_000_000)]}]);
+        designed_step_context["cases"]["run_reports"] = json!([{"session":"workload-storage/session","iteration":1,"status":"valid","open":2,"fixed":1,"beyond_cases":0,"file":"/run/workload-storage/session/iterations/0001/weakness-report.json"}]);
+        let designed_step = crate::generalization::StepPolicy::new(VerifiedQueryPolicy).author_prompt(&PromptInput { context: &designed_step_context, feedback: &[step_incumbent], iteration: 1, submission: 1, limits: &limits, ledger: &json!({"submissions":{"used":0,"limit":"unset"}}), prompt_file, handoff: &Value::Null });
+        push("step_query_designed", designed_step, &designed_step_context, Subject::Query);
+        drop(push);
+        out
+    }
+
+    /// The instruction part of a prompt: everything before CURRENT FACTS.
+    fn instructions_of(prompt: &str) -> &str {
+        &prompt[..prompt.find("\n# CURRENT FACTS").unwrap_or(prompt.len())]
+    }
+
+    /// The slots left in a text (`@NAME@`, `@=NAME@`).
+    fn unfilled(text: &str) -> Vec<String> {
+        let mut left = vec![];
+        for (i, _) in text.match_indices('@') {
+            let rest = text[i + 1..].trim_start_matches('=');
+            let len = rest.find(|c: char| !(c.is_ascii_uppercase() || c == '_')).unwrap_or(rest.len());
+            if len > 0 && rest[len..].starts_with('@') {
+                left.push(rest[..len].to_string());
+            }
+        }
+        left
+    }
+
+    /// Every kind renders complete (no slot left in its prompt or in a reference file) and holds only text that is true
+    /// for it: no storage tool or budget over plain arrays, no incumbent, case or report of the step in initial
+    /// synthesis, no early stop in the step, no word "attempt".
+    #[test]
+    fn every_kind_renders_complete_and_true() {
+        for render in kind_renders() {
+            let rendered = assembly::render(&render.kind);
+            for (name, text) in [("prompt".to_string(), render.prompt.clone())].into_iter().chain(rendered.references.clone()) {
+                assert!(unfilled(&text).is_empty(), "{} {name}: {:?}", render.name, unfilled(&text));
+                assert!(!text.to_lowercase().contains("attempt"), "{} {name} says attempt", render.name);
+            }
+            let instructions = instructions_of(&render.prompt);
+            if render.kind.storage_policy == crate::storage::flat::FIXED_FLAT {
+                for word in ["storage budget", "`storage_build`", "storage.md", "storage-policy.md"] {
+                    assert!(!render.prompt.contains(word), "{}: {word}", render.name);
+                }
+            }
+            if render.kind.phase != assembly::Phase::Step {
+                for word in ["**incumbent**", "weakness_report", "# Method", "REPORT.json"] {
+                    assert!(!render.prompt.contains(word), "{}: {word}", render.name);
+                }
+            } else {
+                assert!(!instructions.contains("Early stop") && !instructions.contains("early stop"), "{}", render.name);
+            }
+            if render.kind.phase == assembly::Phase::Initial {
+                assert!(!render.prompt.contains("case_add") && !rendered.references.iter().any(|(file, _)| file == "cases.md"), "{}", render.name);
+            }
+        }
+    }
+
+    /// The contract files that a template kind's brief writes, and the files outside the contract that a text names.
+    const KNOWN_FILES: [&str; 46] = ["index.json", "task.json", "validation.json", "final-claim.json", "sql-meaning.json", "annotated-ast.txt", "demand.json", "storages.json",
+        "stored-data.json", "data.json", "obligations.json", "parameters.json", "domains.json", "output.json", "tests.json", "tools.json", "toolchain.json", "rules.json",
+        "registry.json", "parallel.json", "failure-classes.json", "accounting.json", "performance.json", "integrity-constraints.json", "storage-budget.json", "workload.json",
+        "union-demand.json", "NOTES.md", "TREE.md", "FINDINGS.md", "ENGINE_MAP.md", "REPORT.json", "verus-query.json", "verus-engine.json", "verus-storages.json",
+        "verus-storage.json", "schema.sql", "tables.json", "evaluation.json", "bindings.json", "case.json", "main.py", "mod.rs", "direct-verus.sh", "lib.rs", "storage-authoring.md"];
+
+    /// Cross references: every file that a prompt or a reference file names is a reference file of that kind or a known
+    /// file; every section that a prompt names is a section of it; every `CURRENT FACTS, X` of the instructions names a
+    /// facts section of the render.
+    #[test]
+    fn every_named_section_and_file_exists_for_the_kind() {
+        let named_file = |text: &str| -> Vec<String> {
+            text.split('`').skip(1).step_by(2).filter(|w| (w.ends_with(".md") || w.ends_with(".json")) && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')).map(str::to_string).collect()
+        };
+        for render in kind_renders() {
+            let rendered = assembly::render(&render.kind);
+            let references: Vec<&str> = rendered.references.iter().map(|(file, _)| file.as_str()).collect();
+            for (name, text) in [("prompt".to_string(), render.prompt.clone())].into_iter().chain(rendered.references.clone()) {
+                for file in named_file(&text) {
+                    assert!(references.contains(&file.as_str()) || KNOWN_FILES.contains(&file.as_str()), "{} {name} names `{file}`", render.name);
+                }
+            }
+            let instructions = instructions_of(&render.prompt);
+            for section in ["How GenDB decides", "Method", "Goal", "Limits", "Where to read"] {
+                if instructions.contains(&format!("({section})")) || instructions.contains(&format!("(the prompt, {section})")) {
+                    assert!(instructions.contains(&format!("\n# {section}\n")) || instructions.starts_with(&format!("# {section}\n")), "{} names section {section}", render.name);
+                }
+            }
+            let facts = &render.prompt[instructions.len()..];
+            for pointer in instructions.split("CURRENT FACTS, ").skip(1) {
+                let name: String = pointer.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == ' ').collect();
+                let name = name.trim();
+                assert!(facts.lines().any(|line| line.strip_prefix("## ").is_some_and(|heading| heading.starts_with(name))), "{} names CURRENT FACTS, {name}", render.name);
+            }
+        }
+    }
+
+    /// The recorded size of each kind's prompt layer (instructions, tokens = UTF-8 bytes / 4), and of its reference layer.
+    const RECORDED_SIZES: [(&str, usize, usize); 12] = [
+        ("step_engine", 4477, 10444), ("init_engine", 2305, 7444),
+        ("init_query_designed", 2104, 4339), ("init_query_designed-second-call", 2104, 4339), ("init_query_flat", 2080, 2596), ("init_query_flat-correctness", 1522, 2596),
+        ("init_storage", 2220, 4118), ("step_query_flat", 4247, 5829), ("step_query_flat-second-call", 4247, 5829), ("init_query_flat-case-tools", 2114, 4328),
+        ("step_storage", 3999, 6631), ("step_query_designed", 4270, 7600),
+    ];
+
+    /// Size: a kind's prompt layer and reference layer may grow at most 5% over their recorded sizes; a change that
+    /// adds more raises the recorded size on purpose.
+    #[test]
+    fn the_prompt_layer_of_each_kind_stays_within_its_recorded_size() {
+        let tokens = |text: &str| text.len().div_ceil(4);
+        let mut measured: Vec<(&str, usize, usize)> = kind_renders().iter()
+            .map(|render| (render.name, tokens(instructions_of(&render.prompt)), assembly::render(&render.kind).references.iter().map(|(_, text)| tokens(text)).sum()))
+            .collect();
+        // The engine's kinds, from their sections alone (their facts come from the engine's records).
+        for (name, phase) in [("step_engine", assembly::Phase::Step), ("init_engine", assembly::Phase::Initial)] {
+            let kind = Kind { phase, session_line: "This is session 1 at scale sf1, seeded from v000.".into(), ..Kind::of(&json!({"general":{}}), Subject::Engine) };
+            let rendered = assembly::render(&kind);
+            measured.push((name, tokens(&rendered.prompt_text()), rendered.references.iter().map(|(_, text)| tokens(text)).sum()));
+        }
+        let shown: Vec<String> = measured.iter().map(|(name, prompt, reference)| format!("(\"{name}\", {prompt}, {reference})")).collect();
+        for (name, prompt, reference) in &measured {
+            let (_, recorded_prompt, recorded_reference) = RECORDED_SIZES.iter().find(|(recorded, _, _)| recorded == name).copied().unwrap_or_else(|| panic!("no recorded size for {name}"));
+            assert!(prompt * 100 <= recorded_prompt * 105 && reference * 100 <= recorded_reference * 105, "{name} grew; measured: {}", shown.join(", "));
+        }
+    }
+
+    /// Writes every render of [`kind_renders`] with its reference files into `$GENDB_RENDER_PROMPTS/<name>.md` and
+    /// `<name>/<file>` for review. Writes files only.
+    #[test]
+    #[ignore = "renders the prompts for review: GENDB_RENDER_PROMPTS=<dir>; -- --ignored"]
+    fn render_prompts_for_review() {
+        let dir = std::path::PathBuf::from(std::env::var("GENDB_RENDER_PROMPTS").expect("GENDB_RENDER_PROMPTS"));
+        for render in kind_renders() {
+            std::fs::create_dir_all(dir.join(render.name)).unwrap();
+            std::fs::write(dir.join(format!("{}.md", render.name)), &render.prompt).unwrap();
+            for (file, text) in assembly::render(&render.kind).references {
+                std::fs::write(dir.join(render.name).join(file), text + "\n").unwrap();
+            }
+        }
+        // The engine's kinds: their instruction part and reference files (the whole prompt: the engine's render tests).
+        for (name, phase) in [("step_engine", assembly::Phase::Step), ("init_engine", assembly::Phase::Initial)] {
+            let kind = Kind { phase, session_line: "This is session 1 at scale sf1, seeded from v000.".into(), ..Kind::of(&json!({"general":{}}), Subject::Engine) };
+            let rendered = assembly::render(&kind);
+            std::fs::write(dir.join(format!("{name}-instructions.md")), rendered.prompt_text() + "\n").unwrap();
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            for (file, text) in rendered.references {
+                std::fs::write(dir.join(name).join(file), text + "\n").unwrap();
+            }
+        }
     }
 }

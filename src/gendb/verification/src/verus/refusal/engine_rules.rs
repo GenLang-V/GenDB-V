@@ -1615,7 +1615,7 @@ mod tests {
         assert_eq!((record["schema_names"]["tables"].as_u64(), record["schema_names"]["columns"].as_u64()), (Some(5), Some(8)));
     }
 
-    /// Without `engine.line` every planted evaluator case of the schema-engine run stays refused (the unchanged scan);
+    /// Without `engine.line` every planted evaluator case of a schema-engine run stays refused (the unchanged scan);
     /// the general line accepts them all, and still refuses template constants and AST fragments.
     #[test]
     fn the_general_line_lifts_only_the_evaluator_rule() {
@@ -1866,12 +1866,14 @@ mod tests {
         println!("{} files; gating findings by rule {by_rule:?}\nfirst findings: {examples:#?}\nreported mentions {} (most frequent: {top:?})", files.len(), summary["total"]);
     }
 
-    /// The scan bites: the 22 accepted per-template programs of the single-copy run (`output/.../queries/*/code`),
-    /// which may legitimately name their template's constants, have findings. Their files are only read.
+    /// The scan bites: the 22 accepted per-template programs of the single-copy run
+    /// (`$GENDB_SAVED_RUNS/single-copy/queries/*/code`), which may legitimately name their template's constants, have
+    /// findings. Their files are only read.
     #[test]
-    #[ignore = "reads accepted per-template programs under output/ that are not part of this repository"]
+    #[ignore = "reads accepted per-template programs that are not part of this repository: GENDB_SAVED_RUNS=<dir>"]
     fn accepted_per_template_programs_are_caught() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../output/tpch-sf100-single-copy/queries");
+        let root = std::path::PathBuf::from(std::env::var_os("GENDB_SAVED_RUNS").expect("GENDB_SAVED_RUNS: a directory with single-copy/queries/*/code"))
+            .join("single-copy/queries");
         let constants = templates();
         let mut lines = vec![];
         let mut queries: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("code").is_dir()).collect();

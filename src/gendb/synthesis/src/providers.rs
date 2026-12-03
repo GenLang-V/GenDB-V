@@ -1,7 +1,7 @@
 //! Provider sessions: the adapters that run an author for the controller (`controller::AuthorTransport`).
 //!
 //! One provider is supported: [`claude_code`], Claude Code CLI sessions (one fresh session per attempt) pinned to one model and effort,
-//! with the author's built-in tools, the framework's structured local tools (MCP) and a per-tool activity lease for
+//! with the author's built-in tools, the framework's structured local tools (MCP) and a per-tool shell lease for
 //! Bash. The controller owns every accounting decision; the adapter reports what the provider returned, unchanged,
 //! with the declared scope of its usage fields.
 //!

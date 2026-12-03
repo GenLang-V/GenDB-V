@@ -16,8 +16,8 @@ is ``ungrouped_column`` (PostgreSQL's rule, without the primary-key functional-d
 deeper than the FROM row belong to subqueries and move with the row-width change.
 
 SELECT DISTINCT is ``Distinct`` over the select list's output rows: rows are compared with SQL value equality
-(``IS NOT DISTINCT FROM``: NULLs together, numerics by value) and the first occurrence represents a class (reference
-choice R1).  DISTINCT ON is refused.
+(``IS NOT DISTINCT FROM``: NULLs together, numerics by value) and the first occurrence represents a class (a choice of
+the reference semantics).  DISTINCT ON is refused.
 """
 
 from __future__ import annotations

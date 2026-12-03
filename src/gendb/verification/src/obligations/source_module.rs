@@ -57,6 +57,14 @@ pub(super) struct TableNaming {
     pub schema_lemma: &'static str,
 }
 
+/// Whether a generated proof's body is written (in the file) or omitted (in the file's identity form,
+/// `gendb_artifacts::verus::identity_form`: its text without the bodies of generated proofs).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProofBodies {
+    Written,
+    Omitted,
+}
+
 /// The names of `gendb_source.rs`.
 pub(super) const SOURCE_NAMING: TableNaming = TableNaming { prefix: "source", schema_lemma: "lemma_source_schema" };
 
@@ -84,7 +92,7 @@ pub(super) fn source_module(source: &DeclaredSource, schema_widths: &[usize], id
     write_view_types(&mut o, source);
     write_row_counts(&mut o, source);
     write_relations(&mut o, source, site);
-    write_schema_lemma(&mut o, source, schema_widths, &SOURCE_NAMING);
+    write_schema_lemma(&mut o, source, schema_widths, &SOURCE_NAMING, ProofBodies::Written);
     for (j, _) in source.tables.iter().enumerate() {
         write_table_domain_lemma(&mut o, source, j);
     }
@@ -234,8 +242,8 @@ pub(super) fn write_table_declaration(o: &mut String, naming: &TableNaming, j: u
     );
 }
 
-/// `{schema_lemma}`: the declared tables and columns are the schema's, each fact by compute.
-pub(super) fn write_schema_lemma(o: &mut String, source: &DeclaredSource, schema_widths: &[usize], naming: &TableNaming) {
+/// `{schema_lemma}`: the declared tables and columns are the schema's, each fact by compute (the body as `bodies` says).
+pub(super) fn write_schema_lemma(o: &mut String, source: &DeclaredSource, schema_widths: &[usize], naming: &TableNaming, bodies: ProofBodies) {
     let (prefix, lemma) = (naming.prefix, naming.schema_lemma);
     let _ = write!(o, "/// The declared tables and columns are those of the emitted schema.\npub proof fn {lemma}()\n    ensures\n");
     let _ = writeln!(o, "        schema_spec().len() == {},", schema_widths.len());
@@ -245,6 +253,14 @@ pub(super) fn write_schema_lemma(o: &mut String, source: &DeclaredSource, schema
         let _ = writeln!(o, "        cols_in_table(schema_spec()[{}], {prefix}_cols_t{j}()),", t.table_id);
     }
     o.push_str("{\n");
+    if bodies == ProofBodies::Written {
+        write_schema_lemma_body(o, source, schema_widths, prefix);
+    }
+    o.push_str("}\n\n");
+}
+
+/// The body of the schema lemma: each fact by compute.
+fn write_schema_lemma_body(o: &mut String, source: &DeclaredSource, schema_widths: &[usize], prefix: &str) {
     let _ = writeln!(o, "    assert(schema_spec().len() == {}) by (compute);", schema_widths.len());
     for (j, t) in source.tables.iter().enumerate() {
         let tid = t.table_id;
@@ -260,7 +276,6 @@ pub(super) fn write_schema_lemma(o: &mut String, source: &DeclaredSource, schema
         o.push_str("    }\n");
         let _ = writeln!(o, "    assert(proj_columns(schema_spec()[{tid}], cols) =~= cs);");
     }
-    o.push_str("}\n\n");
 }
 
 /// `lemma_table_t{j}_in`: the domain of relation `t{j}` is the conjunction of its columns' `*_values_in` facts

@@ -14,6 +14,6 @@ GenDB-V, DuckDB 1.5.6 and Umbra on the 6 SEC-EDGAR query templates ([`benchmarks
 | Folder | Content |
 |---|---|
 | [`benchmarks/sec-edgar/bindings.json`](../../benchmarks/sec-edgar/README.md#bindings) | The parameter bindings of each template |
-| [`duckdb-umbra-baselines/`](duckdb-umbra-baselines/README.md) | DuckDB and Umbra: the time of every cell, and the load and timing scripts |
+| [`duckdb-umbra-baselines/`](duckdb-umbra-baselines/README.md) | DuckDB and Umbra: the time of every cell, and the command that loads and times them |
 | [`gendb-v-agent-designed-storage/`](gendb-v-agent-designed-storage/README.md) | GenDB-V with agent-designed storage: the time of every cell, and per query the template, its SQLSpec statement, the verified code and the complete crate, with the storages |
 | [`gendb-v-plain-array-storage/`](gendb-v-plain-array-storage/README.md) | GenDB-V with plain-array storage: the same contents |

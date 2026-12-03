@@ -8,6 +8,7 @@
 //! same way, so no author text enters a snapshot unscanned.
 
 use super::refusal::{scan_source, RefusalFinding};
+use super::runtime_crate::{ParallelRuntime, PARALLEL_FILE};
 use gendb_registry::author_definition;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -36,6 +37,9 @@ pub struct FrozenCrate {
     pub framework_files: Vec<String>,
     /// Every author file of every author root, relative to `src/`, sorted.
     pub author_files: Vec<String>,
+    /// Where its `fork_join` runs tasks, read from its framework file `gendb_entry/parallel.rs`
+    /// (`ParallelRuntime::of_parallel_file`): a crate on the pool imports the runtime crate (`verus_args`).
+    pub runtime: ParallelRuntime,
 }
 
 impl FrozenCrate {
@@ -43,18 +47,26 @@ impl FrozenCrate {
     /// record): its author files are `agent/<file>`.
     pub fn from_recorded(root: PathBuf, agent_files: Vec<String>, framework_files: Vec<String>) -> Self {
         let author_files = agent_files.iter().map(|f| format!("{AGENT_ROOT}/{f}")).collect();
-        Self { root, agent_files, framework_files, author_files }
+        let runtime = recorded_runtime(&root);
+        Self { root, agent_files, framework_files, author_files, runtime }
     }
 
     /// A snapshot of any crate kind frozen earlier, from its recorded author files (relative to `src/`).
     pub fn from_recorded_author_files(root: PathBuf, author_files: Vec<String>, framework_files: Vec<String>) -> Self {
-        Self { root, agent_files: files_under(AGENT_ROOT, &author_files), framework_files, author_files }
+        let runtime = recorded_runtime(&root);
+        Self { root, agent_files: files_under(AGENT_ROOT, &author_files), framework_files, author_files, runtime }
     }
 
     /// `<root>/src/lib.rs`, the file `rust_verify` is started on.
     pub fn crate_root(&self) -> PathBuf {
         self.root.join("src/lib.rs")
     }
+}
+
+/// The runtime of a snapshot frozen earlier, from its `src/gendb_entry/parallel.rs` (absent or unreadable: one thread
+/// per task, the runtime of every crate before the pool).
+fn recorded_runtime(root: &Path) -> ParallelRuntime {
+    ParallelRuntime::of_parallel_file(fs::read_to_string(root.join("src").join(PARALLEL_FILE)).ok().as_deref())
 }
 
 /// The files of `author_files` under `root/`, relative to it.
@@ -309,6 +321,7 @@ fn seal(destination: &Path, findings: Vec<RefusalFinding>, author_files: Vec<Str
         agent_files: files_under(AGENT_ROOT, &author_files),
         framework_files: framework.iter().map(|f| f.path.clone()).collect(),
         author_files,
+        runtime: ParallelRuntime::of_parallel_file(framework.iter().find(|f| f.path == PARALLEL_FILE).map(|f| f.text.as_str())),
     })
 }
 

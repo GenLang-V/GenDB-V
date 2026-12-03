@@ -1,0 +1,1 @@
+{"shuffle_lineitem": false, "shuffle_orders": false, "order_key_mode": "spaced", "supp_key_mode": "dense", "name_mode": "dbgen", "nation_key_mode": "small", "big_nation_pct": 30, "long_order_pct": 0, "append_every": 13}

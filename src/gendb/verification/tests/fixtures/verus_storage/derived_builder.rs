@@ -1,4 +1,4 @@
-// Framework test fixture (redesign S1; hand-written framework test input, not an author output, not a TPC-H storage):
+// Framework test fixture (hand-written framework test input, not an author output, not a TPC-H storage):
 // the builder of storage `sensor_copy`, built from the admitted storage `sensor_days` (derived storage entry) and
 // extending it: every part of `sensor_days` is inherited unchanged, and the builder adds no part. Its interface is
 // `sensor_days`'s text (the same parts, the same relation over the same declared columns), so the proof is the chain

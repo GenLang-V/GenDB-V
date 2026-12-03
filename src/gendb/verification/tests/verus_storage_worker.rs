@@ -1,7 +1,7 @@
 //! The ABI v4 runtime path end to end on the tiny storage fixture of `verus_storage_entry.rs` (`fixtures/verus_storage`,
 //! read unchanged): the storage crate and the query crate are assembled by `obligations::{storage_crate_files,
 //! query_crate_files}`, given their trusted shims by `with_trusted_shim` (`gendb_runtime::abi::GENDB_STORAGE_SHIM_SOURCE`
-//! and `GENDB_QUERY_SHIM_V4_SOURCE`), verified and compiled by the pinned Verus (`--no-cheating`, whole crate), and
+//! and `GENDB_QUERY_SHIM_POOL_SOURCE`), verified and compiled by the pinned Verus (`--no-cheating`, whole crate), and
 //! then run through the real worker child:
 //! - a `StorageBuild` job over six inline sensor rows writes the five format-2 parts (zone map + columns);
 //! - a `StorageQuery` job over that storage use answers `SELECT id, reading FROM sensor WHERE day < $1` exactly, and
@@ -17,7 +17,7 @@ use gendb_frontend::ast::{AstDocument, Translation};
 use gendb_frontend::columns::{analyze, source_declaration};
 use gendb_frontend::params::{declare, instantiate, Instance, ParamRequest};
 use gendb_frontend::parser::SqlParser;
-use gendb_runtime::abi::{CallStatus, StatementArgument, GENDB_QUERY_SHIM_V4_SOURCE, GENDB_STORAGE_SHIM_SOURCE};
+use gendb_runtime::abi::{CallStatus, StatementArgument, GENDB_QUERY_SHIM_POOL_SOURCE, GENDB_STORAGE_SHIM_SOURCE};
 use gendb_runtime::worker::{
     spawn, InlineColumn, InlineElem, StorageUseInput, WorkerError, WorkerInput, WorkerRequest, WorkerResult,
 };
@@ -72,7 +72,7 @@ fn crates_with_shims() -> (Vec<FrameworkSource>, Vec<FrameworkSource>) {
     let uses = [StorageUse { name: &name, declaration: &declaration, interface: &interface }];
     let mut query = query_crate_files(&inst, &delivered, &uses, "verus_storage fixture").unwrap();
     query.push(source("agent/mod.rs", AGENT));
-    (with_trusted_shim(storage, GENDB_STORAGE_SHIM_SOURCE), with_trusted_shim(query, GENDB_QUERY_SHIM_V4_SOURCE))
+    (with_trusted_shim(storage, GENDB_STORAGE_SHIM_SOURCE), with_trusted_shim(query, GENDB_QUERY_SHIM_POOL_SOURCE))
 }
 
 /// Verify (whole crate, `--no-cheating`) and compile `files`; the compiled library and the verification summary.
@@ -186,6 +186,69 @@ fn storage_build_and_query_run_through_the_worker() {
     let evidence = json!({"storage_library": storage_library, "storage_verification": storage_verification,
         "query_library": query_library, "query_verification": query_verification, "parts": manifest,
         "build": built.observations[0], "calls": report, "no_uses": outcome.status, "work": work});
+    std::fs::write(work.join("evidence.json"), serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+    eprintln!("evidence: {}", work.join("evidence.json").display());
+}
+
+/// The record rule on the real worker path (`gendb_runtime::worker::spawn`): the fixture's query over many sensor rows
+/// answers more than `KEPT_WIRE_MAX_BYTES` at one binding and two rows at another, each called twice in one child. The
+/// result the parent returns keeps every answer in full; the result file it stores again keeps the small answer once
+/// (its second call `as_earlier`), the large one nowhere (`digest_only`, both calls), and every call's digest.
+#[test]
+#[ignore = "runs the pinned Verus toolchain, frontend and the gendb worker; set GENDB_WORKER; -- --ignored"]
+fn a_large_answer_is_stored_once_and_only_as_its_digest() {
+    use gendb_runtime::worker::{AnswerKept, AnswerStorage, KEPT_WIRE_MAX_BYTES};
+    let worker = PathBuf::from(std::env::var_os("GENDB_WORKER").expect("GENDB_WORKER: the gendb executable"));
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("verus-storage-large-answer-{}-{nanos}", std::process::id()));
+    let toolchain = VerusToolchain::from_env().unwrap();
+    let (storage_files, query_files) = crates_with_shims();
+    let (storage_library, _) = compiled_library(&toolchain, &work.join("storage"), STORAGE_CRATE_NAME, &storage_files);
+    let (query_library, _) = compiled_library(&toolchain, &work.join("query"), CANDIDATE_CRATE_NAME, &query_files);
+
+    // 200,000 sensor rows: the first two on 2000-01-01, the rest on 2002-11-09.
+    let rows = 200_000i64;
+    let column = |elem, values: Vec<i64>| InlineColumn { elem, values: values.iter().map(i64::to_string).collect(), validity: None };
+    let input = WorkerInput::Inline {
+        columns: vec![
+            column(InlineElem::I32, (1..=rows).collect()),
+            column(InlineElem::I128, (1..=rows).map(|i| i % 100_000 - 50_000).collect()),
+            column(InlineElem::I32, (1..=rows).map(|i| if i <= 2 { 10957 } else { 12000 }).collect()),
+        ],
+    };
+    let parts = work.join("asset");
+    let build = WorkerRequest::for_storage_build(&storage_library, input, &parts, 1, RANGE_CAPACITY);
+    assert_eq!(spawn(&worker, &work.join("build"), &build, TIMEOUT_SECONDS).unwrap().observations[0].outcome.status, CallStatus::Ok);
+    let uses = vec![StorageUseInput { name: "sensor_days".into(), parts_directory: parts }];
+    let request = WorkerRequest::for_storage_query(&query_library, uses, PartAccess::default(), vec![date(2000, 1, 3), date(2030, 12, 31)], vec![1], 2, RANGE_CAPACITY);
+    let child_dir = work.join("query");
+    let queried = spawn(&worker, &child_dir, &request, TIMEOUT_SECONDS).unwrap();
+
+    let answered: Vec<(Option<usize>, usize, usize, AnswerKept)> = queried
+        .observations
+        .iter()
+        .map(|o| (o.binding, o.rows.as_ref().map_or(0, Vec::len), o.outcome.result_wire.as_ref().map_or(0, Vec::len), o.answer_digest.as_ref().unwrap().kept))
+        .collect();
+    assert_eq!(answered.iter().map(|a| (a.0, a.1, a.3)).collect::<Vec<_>>(), [
+        (Some(0), 2, AnswerKept::InFull),
+        (Some(0), 2, AnswerKept::AsEarlier),
+        (Some(1), rows as usize, AnswerKept::DigestOnly),
+        (Some(1), rows as usize, AnswerKept::DigestOnly),
+    ], "the parent's result keeps every answer");
+    assert!(answered[2].2 as u64 > KEPT_WIRE_MAX_BYTES, "a large answer: {} wire bytes", answered[2].2);
+    let digests: Vec<_> = queried.observations.iter().map(|o| o.answer_digest.clone().unwrap()).collect();
+    assert_eq!((digests[2].wire_sha256 == digests[3].wire_sha256, digests[2].rows, digests[2].wire_bytes), (true, Some(rows as u64), answered[2].2 as u64));
+
+    let file = child_dir.join("verus-run.result.json");
+    let stored: WorkerResult = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let size = std::fs::metadata(&file).unwrap().len();
+    assert_eq!(stored.answer_storage, Some(AnswerStorage::CURRENT));
+    assert_eq!(stored.observations.iter().map(|o| o.answer_digest.clone().unwrap()).collect::<Vec<_>>(), digests, "every call keeps its digest");
+    let kept_here: Vec<(bool, bool)> = stored.observations.iter().map(|o| (o.rows.is_some(), o.outcome.result_wire.is_some())).collect();
+    assert_eq!(kept_here, [(true, true), (false, false), (false, false), (false, false)], "the small answer once, the large one nowhere");
+    assert!(size < 100_000, "stored result file: {size} bytes");
+    let evidence = json!({"query_library": query_library, "result_file": file, "stored_bytes": size, "large_answer_wire_bytes": answered[2].2,
+        "digests": digests, "calls_wall_ns": stored.observations.iter().map(|o| o.outcome.usage.wall_ns).collect::<Vec<_>>()});
     std::fs::write(work.join("evidence.json"), serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
     eprintln!("evidence: {}", work.join("evidence.json").display());
 }

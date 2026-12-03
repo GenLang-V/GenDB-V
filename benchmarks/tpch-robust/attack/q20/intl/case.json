@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 22,
+ "trial_bytes": 60000000,
+ "data_bytes": 3000000000,
+ "note": {
+  "weakness": "incumbent: non-ASCII part names fall to the general verified LIKE per name (allocations per character, about 2.7 us a name) for every non-prefix pattern; the output step looks up each supplier's nation by a linear search of the nation rows named $3 (find_nation_scan, called per supplier row by emit_supplier), O(suppliers x such rows)",
+  "where": [
+   "verus/src/agent/partpass.rs:538",
+   "verus/src/agent/out.rs:369",
+   "verus/src/agent/out.rs:411"
+  ],
+  "why": "p_name is any text: product names with accents are ordinary; n_name is not declared unique, so a nation (location) table with many rows of one name is valid. 3 GB (about 23M lineitem rows, 4.6M parts, 460K suppliers and nation rows) is enough: both effects are per-row costs (4.6M names) and a quadratic (460K suppliers x 115K nation rows), visible far below the size limit. Bindings: an ASCII non-prefix pattern on the non-ASCII names with a unique nation name, a prefix pattern with the repeated nation name, and a broad non-prefix pattern with the repeated name"
+ }
+}

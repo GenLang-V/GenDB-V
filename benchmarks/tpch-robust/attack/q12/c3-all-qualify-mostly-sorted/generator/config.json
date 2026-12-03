@@ -1,0 +1,13 @@
+{
+ "keys": "mostly_sorted",
+ "fanout": "uniform7",
+ "lines_per_order": 4.0,
+ "lineitem_order": "random",
+ "modes": [
+  "AIR",
+  "RAIL"
+ ],
+ "ship_days": 300,
+ "commit_off": "(1 + ((r >> 8) % 10)::INTEGER)",
+ "receipt_off": "(12 + ((r >> 20) % 20)::INTEGER)"
+}

@@ -246,9 +246,9 @@ mod tests {
     const PARTS_MANIFEST_TEXT: &str = r#"{"format_version":2}"#;
 
     fn library(name: &str) -> ObjectStore {
-        let lane = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required; /tmp is forbidden"));
+        let tmpdir = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required; /tmp is forbidden"));
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        ObjectStore::open(lane.join("gendb-artifacts-tests").join(format!("{name}-{}-{nanos}", std::process::id()))).unwrap()
+        ObjectStore::open(tmpdir.join("gendb-artifacts-tests").join(format!("{name}-{}-{nanos}", std::process::id()))).unwrap()
     }
 
     fn staged_build(store: &ObjectStore, lock: &AssetNameLock, complete: bool) -> PathBuf {

@@ -1,0 +1,5 @@
+{"queries": {"Q16": [
+ {"binding_id": "mixed", "arguments": ["Brand#0045", "MEDIUM POLISHED%", "49", "14", "23", "-45", "19", "3", "36", "9"]},
+ {"binding_id": "hot", "arguments": ["Brand#0001", "%TIN 1_", "1000000007", "7", "-7", "-21", "2", "13", "50", "1"]},
+ {"binding_id": "wide", "arguments": ["Brand#HOT", "LARGE%", "-2147483648", "2147483647", "-60", "-1", "40", "41", "42", "43"]}
+]}}

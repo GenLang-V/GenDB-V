@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 23,
+ "trial_bytes": 33554432,
+ "data_bytes": 4800000000,
+ "note": {
+  "weakness": "The key set builds its two bit filters only up to FILTER_MAX_KEYS = 262144 selected parts, at a fixed 512 KiB + 256 KiB. Above it every lineitem row is looked up in the hash table (an L3/DRAM access with a data-dependent probe loop per row); just below it the fixed filters are saturated (about 6% of the rows pass the first). The bindings select 6.4% (256K keys, filtered), 8% (320K, unfiltered) and 12% (480K) of the parts. Every brand is a 48-byte text with a 46-byte common prefix, so the part pass cannot reject on its first bytes.",
+  "where": [
+   "verus/src/agent/common/keyset.rs:37",
+   "verus/src/agent/scan.rs:300",
+   "verus/src/agent/parts.rs:60"
+  ],
+  "why": "Brand and container are free texts: a catalogue may use long codes with a shared prefix, and a few values may cover most parts. The number of selected parts then grows with the part table and the skew, and crosses any fixed limit. 40M lineitem rows and 4M parts make the per-row lookup cost dominate the call (about 10 rows per part); the 320K-key hash table (about 16 MB) already exceeds L2 and most of L3, as it would at any larger size."
+ }
+}

@@ -1,0 +1,11 @@
+{
+  "format": "gendb.case.v1",
+  "seed": 15001,
+  "trial_bytes": 50000000,
+  "data_bytes": 3200000000,
+  "note": {
+    "weakness": "Supplier keys that are not dense-and-in-row-order, revenue terms that are zero or negative, few suppliers, and lineitem rows clustered by shipdate: the incumbent's fast path declines (dense_base / row_fast) and its general path is quadratic in the number of groups; a shipdate-clustered table puts all qualifying rows into one or two of the nt row-range tasks; with few suppliers every entry falls into partition 0 and one merge task.",
+    "where": ["verus/src/agent/fast.rs:57 dense_base", "verus/src/agent/scan.rs:50 row_fast (rev > 0)", "verus/src/agent/general.rs:38 find_key (linear per row)", "verus/src/agent/fast.rs:410 par_chunks (nt row ranges)", "verus/src/agent/part.rs:214 push_listed (partition = slot / 16384)"],
+    "why": "A database in use: suppliers are deleted and added (key gaps), the supplier table is rewritten or loaded in parts (no key order), lineitem is appended as orders ship (time order), returns are booked as negative extended prices and free items as discount 1.00. All allowed by the schema (no CHECK). ~30M lineitem rows (3.2 GB of text) keep the gathered columns (~1.2 GB) far beyond the caches, so the scan is memory-bound as on the given database; the supplier side is small on purpose (few suppliers)."
+  }
+}

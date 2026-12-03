@@ -1,6 +1,26 @@
 {
  "correctness": {
   "answer": "GenDB-V formally verifies your engine for correctness and program safety.",
+  "examples": [
+   {
+    "id": "umbra",
+    "link": {
+     "href": "https://colab.research.google.com/drive/1sGJOLsFNXI859cYUT_wS5eb-oYDqpPp7",
+     "text": "Notebook"
+    },
+    "name": "Umbra 26.08",
+    "text": "Umbra 26.08 (the `latest` tag) returns a wrong query result."
+   },
+   {
+    "id": "sqlancer",
+    "link": {
+     "href": "https://doi.org/10.1145/3779212.3790215",
+     "text": "Paper"
+    },
+    "name": "SQLancer++",
+    "text": "SQLancer++ reports 196 bugs in 18 systems, 140 of them logic bugs."
+   }
+  ],
   "guarantees": [
    {
     "id": "correctness",
@@ -31,39 +51,34 @@
    "DuckDB",
    "Umbra"
   ],
+  "label": "Robust code",
+  "notes": [
+   {
+    "icon": "check",
+    "text": "Also the fastest system on attack and held-out databases"
+   },
+   {
+    "icon": "hard-drive",
+    "text": "22.0–61.3× with joint storage and query optimization"
+   }
+  ],
   "problem": "Databases are rebuilt again and again for new workloads and new hardware.",
   "workloads": [
    {
-    "name": "TPC-H",
+    "name": "TPC-H SF100",
     "speedups": [
      {
       "baseline": "DuckDB",
-      "text": "51.6",
-      "value": 51.5589
+      "text": "5.69",
+      "value": 5.685
      },
      {
       "baseline": "Umbra",
-      "text": "22.0",
-      "value": 21.9573
+      "text": "2.22",
+      "value": 2.2208
      }
     ],
     "templates": 22
-   },
-   {
-    "name": "SEC-EDGAR",
-    "speedups": [
-     {
-      "baseline": "DuckDB",
-      "text": "61.3",
-      "value": 61.2686
-     },
-     {
-      "baseline": "Umbra",
-      "text": "28.3",
-      "value": 28.2951
-     }
-    ],
-    "templates": 6
    }
   ]
  },

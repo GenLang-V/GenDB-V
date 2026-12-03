@@ -8,8 +8,10 @@
 //! without an author, `policy_exclusion` judges a recorded evaluation's storage uses against the run's storage policy
 //! and the library's exclusions, and `import_frozen` copies another session's frozen candidate (`query::import`). For a
 //! session that continues from an earlier session's admitted candidate, `seed_incumbent` writes that candidate into
-//! the workspace (`query::incumbent`).
-//! The author's local jobs
+//! the workspace (`query::incumbent`). In a run with cases the step of robust code synthesis wraps the role
+//! (`generalization::StepRole`, template kind `generalization::subjects::template`): it gives the role its facts for the
+//! author's inputs ([`QueryAuthorRole::prepare_author`]) and the fields it adds to a verified evaluation
+//! ([`QueryAuthorRole::evaluate_with`]), and runs the case tools on the role's bench. The author's local jobs
 //! (`LocalJobs`) run the same freeze, Verus runs, storage builds and tests as diagnostics through the session's
 //! [`Workbench`]. Everything runs on the retained owner thread of the session (`controller::session::RetainedRole`),
 //! so compiled libraries and checked storages are reused across jobs and stages.
@@ -23,7 +25,7 @@ use super::library::library_inventory;
 use super::source_items::requires_ensures;
 use crate::controller::author::CandidateSubmission;
 use crate::controller::records::{now_unix_ms, read_json, write_json_atomic, write_new_json};
-use crate::controller::session::{LocalJobs, LocalSessionEndpoint};
+use crate::controller::session::{JobStart, JobTicket, LocalJobs, LocalSessionEndpoint};
 use crate::controller::{QualificationAttempt, RunRequest, SeededIncumbent, SynthesisRole, Trial};
 use crate::prompts::{EarlyStop, RuntimeTarget};
 use crate::prompts::VerifiedQueryPolicy;
@@ -38,7 +40,7 @@ use gendb_artifacts::verus::VerusStorageUseV1;
 use gendb_artifacts::{ContentId, ObjectStore};
 use gendb_verification::admission::AdmissionError;
 use gendb_verification::admission::qualification_v4::{QueryV4Candidate, QueryV4Context, qualify_v4};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,15 +77,24 @@ impl QueryAuthorRole {
         Self { bench, config }
     }
 
+    /// The session's bench (a wrapping role's jobs run on it too).
+    pub fn bench(&mut self) -> &mut Workbench {
+        &mut self.bench
+    }
+
     fn session(&self) -> Arc<QuerySession> {
         self.bench.statements[0].clone()
     }
 
-    fn prepare_workspace(&mut self, request: &RunRequest, workspace: &Path) -> Result<Value, AdmissionError> {
+    /// Write the author's workspace, contract bundle and tool context; returns the prepared context. In a run with
+    /// cases, `case_facts` gives the session's case facts once the workspace is open (its canonical path): they are in
+    /// the context and the contract, and the case tools are offered.
+    pub fn prepare_author(&mut self, request: &RunRequest, workspace: &Path, case_facts: Option<&dyn Fn(&Path) -> Value>) -> Result<Value, AdmissionError> {
         let workspace = self.bench.open_workspace(workspace)?;
         let store = self.bench.store()?;
         let library = library_inventory(&store, &workspace.join("prior-verus-code"), &self.bench.config.storage_policy)?;
         let session = self.session();
+        let case_facts = case_facts.map(|facts| facts(&workspace));
         let inputs = BriefInputs {
             session: &session,
             task: &request.task,
@@ -98,6 +109,7 @@ impl QueryAuthorRole {
             early_stop: self.config.early_stop,
             data_allowance: self.bench.config.live_bytes_allowance,
             storage_policy: &self.bench.config.storage_policy,
+            cases: case_facts.as_ref(),
         };
         let context = brief::write_author_contract(&workspace, &inputs)?;
         let tool_context = self.bench.tool_context(AuthorRole::Query, workspace.join(brief::CONTRACT_DIRECTORY).join("index.json"))?;
@@ -107,11 +119,12 @@ impl QueryAuthorRole {
 
     fn frozen(frozen_dir: &Path, candidate: &Value) -> Result<FrozenQuery, AdmissionError> {
         let candidate: FrozenCandidate = serde_json::from_value(candidate.clone()).map_err(AdmissionError::tool)?;
-        Ok(FrozenQuery { statement: 0, candidate, frozen_dir: frozen_dir.to_path_buf() })
+        Ok(FrozenQuery { statement: 0, candidate, frozen_dir: frozen_dir.to_path_buf(), manifest: super::candidate::MANIFEST_FILE.to_string() })
     }
 
-    /// Verify and compile a frozen candidate once (evaluation evidence) and test its library over its storages.
-    fn evaluate_frozen(&mut self, dir: &Path, frozen: &FrozenQuery) -> Result<Value, AdmissionError> {
+    /// Verify and compile a frozen candidate once (evaluation evidence) and test its library over its storages; `also`
+    /// adds its fields to the evaluation of the verified build.
+    fn evaluate_frozen(&mut self, dir: &Path, frozen: &FrozenQuery, also: impl FnOnce(&mut Workbench, &Path) -> Map<String, Value>) -> Result<Value, AdmissionError> {
         let build_dir = dir.join("verus-build");
         let (library, build, _) = self.bench.compile_query(frozen, &build_dir, true)?;
         let storages = self.bench.resolve_storages(frozen, dir)?;
@@ -129,12 +142,44 @@ impl QueryAuthorRole {
         let storage_uses = self.bench.check_query_storage_uses(&self.bench.store()?, &admitted)?;
         let session = self.session();
         let locks = &self.bench.config.locks;
-        let mut evaluation = session.evaluate_submission(dir, &library, &storages, || locks.timing())?;
+        let mut evaluation = session.evaluate_submission(dir, &library, &storages, locks)?;
+        for (field, value) in also(&mut self.bench, &library) {
+            evaluation[field.as_str()] = value;
+        }
         evaluation["verus"] = json!({"outcome":build["outcome"],"detail":build["detail"],"verification":build["verification"],"wall_ns":build["wall_ns"],"record":build["record"]});
         evaluation["items"] = build["items"].clone();
         evaluation["storage_budget"] = budget;
         evaluation["storage_uses_at_admission"] = storage_uses;
         Ok(evaluation)
+    }
+
+    /// The complete offline check of a frozen submission (tests after the proof; never proof); on a verified build,
+    /// `also` adds its fields to the evaluation before the record `<frozen>/evaluation-<k>/verus-evaluation.json` is
+    /// written (the step of robust code synthesis times the build on its cases there).
+    pub fn evaluate_with(&mut self, frozen_dir: &Path, candidate: &Value, also: impl FnOnce(&mut Workbench, &Path) -> Map<String, Value>) -> Result<Value, String> {
+        let started = Instant::now();
+        let dir = fresh_evaluation_dir(frozen_dir).map_err(|e| e.to_string())?;
+        let outcome = Self::frozen(frozen_dir, candidate).and_then(|frozen| self.evaluate_frozen(&dir, &frozen, also));
+        let mut result = match outcome {
+            Ok(mut value) => {
+                value["kind"] = json!("verus_stored");
+                value["eligible"] = json!(true);
+                let formal = self.bench.statements[0].preflight.validation.formal;
+                value["status"] = json!(if formal { "verified" } else { "verified_exact" });
+                value["claim"] = json!(if formal { VERIFIED_FORMAL_CLAIM } else { VERIFIED_EXACT_CLAIM });
+                value
+            }
+            Err(error) => {
+                let record = dir.join("verus-build/run.json");
+                json!({"kind":"verus_stored","eligible":false,"status":error.class,"failure_class":error.class,"error":error.to_string(),
+                    "verus_record":record.is_file().then_some(record)})
+            }
+        };
+        result["framework_evaluation_ns"] = json!(started.elapsed().as_nanos());
+        result["evaluation_record"] = json!(dir.join("verus-evaluation.json"));
+        protect_eligible_assets(&mut self.bench, &mut result, &dir);
+        write_new_json(&dir.join("verus-evaluation.json"), &result).map_err(|e| e.to_string())?;
+        Ok(result)
     }
 
     /// Register the candidate's new storages, then admit the package (`qualify_v4`) with the evaluation.
@@ -254,7 +299,7 @@ impl SynthesisRole for QueryAuthorRole {
     }
 
     async fn prepare(&mut self, request: &RunRequest, workspace: &Path) -> Result<Value, String> {
-        self.prepare_workspace(request, workspace).map_err(|e| e.to_string())
+        self.prepare_author(request, workspace, None).map_err(|e| e.to_string())
     }
 
     /// The storage budget as it stands now (the catalog and budget files of the contract are rewritten too).
@@ -266,32 +311,9 @@ impl SynthesisRole for QueryAuthorRole {
         self.bench.freeze_query(0, frozen_dir, submission).map(|(frozen, _)| json!(frozen.candidate)).map_err(|e| e.to_string())
     }
 
-    /// The complete offline check of a frozen submission (tests after the proof; never proof). Its record is
-    /// `<frozen>/evaluation-<k>/verus-evaluation.json`.
+    /// [`QueryAuthorRole::evaluate_with`] with no added field.
     async fn evaluate(&mut self, frozen_dir: &Path, candidate: &Value) -> Result<Value, String> {
-        let started = Instant::now();
-        let dir = fresh_evaluation_dir(frozen_dir).map_err(|e| e.to_string())?;
-        let outcome = Self::frozen(frozen_dir, candidate).and_then(|frozen| self.evaluate_frozen(&dir, &frozen));
-        let mut result = match outcome {
-            Ok(mut value) => {
-                value["kind"] = json!("verus_stored");
-                value["eligible"] = json!(true);
-                let formal = self.bench.statements[0].preflight.validation.formal;
-                value["status"] = json!(if formal { "verified" } else { "verified_exact" });
-                value["claim"] = json!(if formal { VERIFIED_FORMAL_CLAIM } else { VERIFIED_EXACT_CLAIM });
-                value
-            }
-            Err(error) => {
-                let record = dir.join("verus-build/run.json");
-                json!({"kind":"verus_stored","eligible":false,"status":error.class,"failure_class":error.class,"error":error.to_string(),
-                    "verus_record":record.is_file().then_some(record)})
-            }
-        };
-        result["framework_evaluation_ns"] = json!(started.elapsed().as_nanos());
-        result["evaluation_record"] = json!(dir.join("verus-evaluation.json"));
-        protect_eligible_assets(&mut self.bench, &mut result, &dir);
-        write_new_json(&dir.join("verus-evaluation.json"), &result).map_err(|e| e.to_string())?;
-        Ok(result)
+        self.evaluate_with(frozen_dir, candidate, |_, _| Map::new())
     }
 
     async fn qualify(&mut self, frozen_dir: &Path, evaluation: &Value) -> Result<Value, String> {
@@ -332,8 +354,13 @@ impl LocalJobs for QueryAuthorRole {
         self.bench.attach(endpoint);
     }
 
-    async fn run_local_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, job_id: u64) -> Result<Value, String> {
-        self.bench.local_job(AuthorRole::Query, evidence_root, action, arguments, job_id).map_err(|e| e.to_string())
+    async fn run_local_job(&mut self, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> Result<Value, String> {
+        self.bench.local_job(AuthorRole::Query, evidence_root, action, arguments, ticket).map_err(|e| e.to_string())
+    }
+
+    /// A verify or compile runs its Verus run on a thread of its own (`controller::session::JobStart`).
+    fn start_local_job(&mut self, _: &tokio::runtime::Runtime, evidence_root: &Path, action: &str, arguments: Value, ticket: JobTicket) -> JobStart {
+        self.bench.start_local_job(AuthorRole::Query, evidence_root, action, arguments, ticket)
     }
 }
 
@@ -352,7 +379,7 @@ mod tests {
         let store = ObjectStore::open(&root.join("library")).unwrap();
         let excluded = store.put(1, VERUS_STORAGE_PACKAGE_KIND, &json!({"name":"s_locators"})).unwrap();
         let kept = store.put(1, VERUS_STORAGE_PACKAGE_KIND, &json!({"name":"s_own"})).unwrap();
-        record_exclusion(&store, "physical_only", excluded, "review: stores another table's row ranges").unwrap();
+        record_exclusion(&store, "physical_only", excluded, "user review: stores another table's row ranges").unwrap();
         let physical: StoredDataPolicy = serde_json::from_value(json!({"kind":"physical_only"})).unwrap();
         let uses = |package: ContentId, admitted: bool| json!({"eligible":true,"storage":[{"name":"s","package":package,"admitted":admitted}]});
         let judged = |policy: &StoredDataPolicy, evaluation: Value| recorded_policy_exclusion(policy, &store, &evaluation).unwrap();

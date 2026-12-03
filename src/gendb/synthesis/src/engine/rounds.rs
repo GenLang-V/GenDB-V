@@ -28,8 +28,9 @@
 //!    stays where it is;
 //! 4. the stop: the latest version's official totals meet the stop rule (`target_met`), the user's rounds guard
 //!    (`round_limit`) or cost guard (`budget_limit`). A framework error or unresolved accounting of a round stops the run
-//!    resumably (`resumable`): a restart continues that round from its records, never replaying a paid call. An eligible
-//!    submission whose admission failed in the framework stops the run for review (`qualification_framework_failure`).
+//!    resumably (`resumable`): a restart continues that round from its records, never replaying a paid call; so does an
+//!    eligible submission whose admission failed in the framework (`controller::run::qualify_recorded`: the restart
+//!    qualifies it again). A round recorded before that rule stops the run for review (`qualification_framework_failure`).
 //!    With `engine.pause_after_round` the run also pauses after every closed round that did not meet a stop (`paused`,
 //!    reason `paused_for_review`, the summary's `pause` record): a review cadence, not a cap; relaunching the same
 //!    command starts the next round;
@@ -61,7 +62,7 @@ use super::branches::{GeneralRunOptions, prepare_general_run, run_general_engine
 use super::facts::{CheckSources, EncodedStatements, EngineChecks, TrainingSet, preparation_request, training_facts};
 use super::role::{EngineAuthorRole, EngineInputs, EngineRoleConfig, EngineRoleMode, FirstScale, GeneralInputs, RoundConfig, copy_tree};
 use super::submission::{EngineManifest, FrozenEngine};
-use super::totals::Baselines;
+use crate::evaluation::baselines::Baselines;
 use crate::controller::author::AuthorTransport;
 use crate::controller::crash_dumps;
 use crate::controller::hardware::observe_host;
@@ -511,7 +512,7 @@ pub async fn prepare_engine_scale(request: &WorkloadRequest, index: usize, root:
 }
 
 /// [`prepare_engine_scale`] with its records under `records` instead of `<run>/engine` (`<records>/scales/<scale>/`).
-pub(super) async fn prepare_scale_in(request: &WorkloadRequest, index: usize, records: &Path, parser: &SqlParser, framework_executable: &Path) -> Result<PreparedEngine, WorkloadError> {
+pub(crate) async fn prepare_scale_in(request: &WorkloadRequest, index: usize, records: &Path, parser: &SqlParser, framework_executable: &Path) -> Result<PreparedEngine, WorkloadError> {
     let engine = request.engine()?;
     let scale = engine.scales.get(index).ok_or_else(|| WorkloadError::invalid(format!("engine: the ladder has no scale {index}")))?;
     let view = request.at_scale(scale);
@@ -605,8 +606,11 @@ pub async fn prepare_stage_inputs(request: &WorkloadRequest, set: &WorkloadSet, 
     // One rule set over every workload, carried by every workload's inputs.
     let schemas: Vec<Vec<gendb_frontend::ast::TableDef>> =
         prepared.iter().map(|(_, _, last, _)| last.inputs.sessions.first().map(|(_, s)| s.statement().instance.doc.tables.clone()).unwrap_or_default()).collect();
-    let rule_workloads: Vec<StageWorkload> =
-        prepared.iter().zip(&schemas).map(|((member, _, last, _), schema)| StageWorkload { name: &member.name, schema, constants: last.inputs.rules.constants() }).collect();
+    let rule_workloads: Vec<StageWorkload> = prepared
+        .iter()
+        .zip(&schemas)
+        .map(|((member, _, last, _), schema)| StageWorkload { name: &member.name, schema, constants: last.inputs.rules.constants() })
+        .collect();
     let rules = match set.form {
         WorkloadForm::Workloads => EngineRuleSet::for_members(&rule_workloads),
         _ => EngineRuleSet::for_stage(&rule_workloads),
@@ -723,12 +727,8 @@ fn check_member_scales(request: &WorkloadRequest, role: MemberRole, several: boo
                 Ok(baselines) => {
                     record["baseline_cells"] = json!(baselines.cell_count());
                     if role != MemberRole::Check && index >= timed_from {
-                        for template in &training.templates {
-                            for &workers in &request.hardware.threads {
-                                if baselines.cell(&template.name, &engine.timing_binding, workers).is_none() {
-                                    found.push(at(format!("no baseline of {} at {workers} workers", template.name)));
-                                }
-                            }
+                        for (template, workers) in baselines.missing_cells(training.templates.iter().map(|t| t.name.as_str()), &engine.timing_binding, &request.hardware.threads) {
+                            found.push(at(format!("no baseline of {template} at {workers} workers")));
                         }
                     }
                 }
@@ -802,15 +802,15 @@ pub(super) fn check_seed(seed: &Seed, found: &mut Vec<String>) {
             }
         }
         Seed::Source { source } => {
-            if !source.join(super::submission::members::EXPORT_MANIFEST_FILE).is_file() || !source.join("agent/mod.rs").is_file() {
-                found.push(format!("seed {}: not an exported engine folder (manifest.json and agent/mod.rs)", source.display()));
+            if !source.join(super::submission::members::EXPORT_MANIFEST_FILE).is_file() || !source.join(super::submission::members::EXPORT_ENGINE_DIRECTORY).join("mod.rs").is_file() {
+                found.push(format!("seed {}: not an exported engine folder (manifest.json and engine/mod.rs)", source.display()));
             }
         }
     }
 }
 
 /// Set the rule set of freshly prepared inputs (not shared yet).
-fn set_rules(prepared: &mut PreparedEngine, rules: &EngineRuleSet) -> Result<(), WorkloadError> {
+pub(crate) fn set_rules(prepared: &mut PreparedEngine, rules: &EngineRuleSet) -> Result<(), WorkloadError> {
     let inputs = Arc::get_mut(&mut prepared.inputs).ok_or_else(|| WorkloadError::invalid("engine: a stage workload's inputs are shared before their rule set is set"))?;
     inputs.rules = rules.clone();
     Ok(())
@@ -1171,7 +1171,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Usage of `gendb engine`.
-pub const ENGINE_USAGE: &str = "usage: gendb engine synthesize REQUEST.json RUN_DIR | gendb engine prepare REQUEST.json RUN_DIR (general line: version 0, no author) | gendb engine render-inputs REQUEST.json OUT_DIR [PREPARED_RUN_DIR (general line)] | gendb engine final-evaluation REQUEST.json RUN_DIR VERSION [SCALE [WORKLOAD]] (general line: the full protocol of one version, for reporting; SCALE `-` is the default scale; WORKLOAD names a workload of a run of several workloads, default the goal or primary) | gendb engine re-evaluate REQUEST.json RUN_DIR ATTEMPT (general line, controller stopped: an attempt judged not better, its recorded race's suspicious pairs timed again) | gendb engine operator-note RUN_DIR BRANCH TEXT (general line: a note shown once at the top of the branch's next author call) | gendb engine operator-resume RUN_DIR BRANCH [TEXT] (general line, controller stopped: end the branch's recorded provider wait, so the relaunched controller calls at once) | gendb engine export RUN_DIR VERSION OUT (general line: the engine source of one accepted version, a folder a later run seeds from) | gendb engine check-request REQUEST.json (general line: every workload at every scale as the run reads it; no data, engine or timing)";
+pub const ENGINE_USAGE: &str = "usage: gendb engine synthesize REQUEST.json RUN_DIR | gendb engine prepare REQUEST.json RUN_DIR (general line: version 0, no author) | gendb engine render-inputs REQUEST.json OUT_DIR [PREPARED_RUN_DIR (general line)] | gendb engine final-evaluation REQUEST.json RUN_DIR VERSION [SCALE [WORKLOAD]] [--official-only] (general line: the full protocol of one version, for reporting; SCALE `-` is the default scale; WORKLOAD names a workload of a run of several workloads of any role, a check workload too, default the goal or primary; refused when the scale's baselines miss an official cell; --official-only: the official cells and their score only, no checks of the other bindings, variants or profile) | gendb engine aa-race REQUEST.json RUN_DIR VERSION [SCALE [WORKLOAD]] (general line: VERSION timed against itself in one interleaved race at one scale, on the workload final-evaluation would take, and the noise interval of its cells, under RUN_DIR/engine/noise/aa-races/) | gendb engine re-evaluate REQUEST.json RUN_DIR ATTEMPT (general line, controller stopped: an attempt judged not better, its recorded race's suspicious pairs timed again) | gendb engine operator-note RUN_DIR BRANCH TEXT (general line: a note shown once at the top of the branch's next author call) | gendb engine operator-resume RUN_DIR BRANCH [TEXT] (general line, controller stopped: end the branch's recorded provider wait, so the relaunched controller calls at once) | gendb engine export RUN_DIR VERSION OUT (general line: the engine source of one accepted version, a folder a later run seeds from) | gendb engine check-request REQUEST.json (general line: every workload at every scale as the run reads it; no data, engine or timing)";
 
 /// `gendb engine operator-note RUN_DIR BRANCH TEXT` (`engine::operator_note`): appends the note and prints it as JSON.
 /// Exit 0, 2 for a usage error, 3 when the note cannot be written (printed on stderr).
@@ -1279,13 +1279,19 @@ pub fn command(arguments: &[OsString]) -> ExitCode {
         eprintln!("{ENGINE_USAGE}");
         return ExitCode::from(2);
     };
+    // `final-evaluation`'s optional last word `--official-only` (`engine::final_evaluation::FinalSteps`).
+    use super::final_evaluation::FinalSteps;
+    let (final_steps, rest) = if sub == "final-evaluation" { FinalSteps::of_words(rest) } else { (FinalSteps::All, rest) };
     let (prepared_run, final_version, final_scale, final_workload) = match (sub, rest) {
         ("final-evaluation", [version]) => (None, Some(version), None, None),
         ("final-evaluation", [version, scale]) => (None, Some(version), Some(scale), None),
         ("final-evaluation", [version, scale, workload]) => (None, Some(version), Some(scale), Some(workload)),
         // The attempt to re-evaluate travels as `final_version` (one name argument).
         ("re-evaluate", [attempt]) => (None, Some(attempt), None, None),
-        ("final-evaluation" | "re-evaluate", _) => {
+        ("aa-race", [version]) => (None, Some(version), None, None),
+        ("aa-race", [version, scale]) => (None, Some(version), Some(scale), None),
+        ("aa-race", [version, scale, workload]) => (None, Some(version), Some(scale), Some(workload)),
+        ("final-evaluation" | "re-evaluate" | "aa-race", _) => {
             eprintln!("{ENGINE_USAGE}");
             return ExitCode::from(2);
         }
@@ -1340,7 +1346,13 @@ pub fn command(arguments: &[OsString]) -> ExitCode {
         "final-evaluation" => runtime.block_on(async {
             let request = WorkloadRequest::read(Path::new(request))?;
             let version = final_version.ok_or_else(|| WorkloadError::invalid(ENGINE_USAGE))?;
-            super::final_evaluation::final_evaluation(&request, Path::new(target), version, final_scale, final_workload, &executable).await
+            super::final_evaluation::final_evaluation(&request, Path::new(target), version, final_scale, final_workload, final_steps, &executable).await
+        }),
+        // Not installed either: the run's process records stay the run controller's (`engine::aa_race`).
+        "aa-race" => runtime.block_on(async {
+            let request = WorkloadRequest::read(Path::new(request))?;
+            let version = final_version.ok_or_else(|| WorkloadError::invalid(ENGINE_USAGE))?;
+            super::aa_race::aa_race(&request, Path::new(target), version, final_scale, final_workload, &executable).await
         }),
         // Not installed either: the command refuses while the run's controller runs (`engine::re_evaluation`).
         "re-evaluate" => runtime.block_on(async {

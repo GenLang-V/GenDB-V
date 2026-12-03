@@ -18,15 +18,16 @@
   ],
   "incomplete": "Incomplete",
   "latest": {
+   "folder": "results/general-engine",
    "label": "Latest",
-   "note": "The engine keeps evolving. We will open-source it and update these results over time.",
+   "note": "The engine is open source:",
    "s": {
-    "1": 87.76493,
-    "64": 7.158968
+    "1": 93.644915,
+    "64": 7.392009
    },
    "text": {
-    "1": "87.8",
-    "64": "7.16"
+    "1": "93.6",
+    "64": "7.39"
    }
   },
   "line": "One formally verified general-purpose engine in Rust, for every schema, optimized for TPC-H:",
@@ -36,33 +37,33 @@
     "speedups": [
      {
       "baseline": "DuckDB",
-      "text": "4.28"
+      "text": "4.01"
      },
      {
       "baseline": "Umbra",
-      "text": "1.89"
+      "text": "1.77"
      }
     ],
     "threads": "1",
-    "time": "87.8"
+    "time": "93.6"
    },
    {
     "label": "Latest",
     "speedups": [
      {
       "baseline": "DuckDB",
-      "text": "2.28"
+      "text": "2.21"
      },
      {
       "baseline": "Umbra",
-      "text": "1.63"
+      "text": "1.58"
      }
     ],
     "threads": "64",
-    "time": "7.16"
+    "time": "7.39"
    }
   ],
-  "title": "Engine synthesis",
+  "title": "General-purpose engine",
   "versions": [
    {
     "v": 0
@@ -240,35 +241,396 @@
  },
  "jump": [
   {
-   "id": "engine",
-   "line": "One verified engine for every supported query",
-   "title": "Engine synthesis"
+   "id": "robust",
+   "line": "Verified code that stays fast when the data changes",
+   "title": "Robust code"
   },
   {
    "id": "templates",
-   "line": "One verified package per hot query template",
-   "title": "Template synthesis"
+   "line": "Storage and query code designed together",
+   "title": "Joint storage and query optimization"
+  },
+  {
+   "id": "engine",
+   "line": "One verified engine for every supported query",
+   "title": "General-purpose engine"
   }
  ],
  "lead": "Verified code, faster than DuckDB and Umbra.",
+ "robust": {
+  "caption": "Geometric-mean speedup over all queries and thread counts",
+  "headline": {
+   "name": "Given database",
+   "scale": "TPC-H SF100",
+   "speedups": [
+    {
+     "baseline": "DuckDB",
+     "text": "5.69"
+    },
+    {
+     "baseline": "Umbra",
+     "text": "2.22"
+    }
+   ]
+  },
+  "line": "Agents build databases that expose weaknesses of their code, then revise the code and the proofs.",
+  "others": {
+   "items": [
+    {
+     "label": "in total time",
+     "text": "Fastest"
+    },
+    {
+     "label": "very slow runs",
+     "text": "0"
+    }
+   ],
+   "name": "Attack and held-out databases"
+  },
+  "shares": {
+   "note": "Bespoke OLAP: a run answered by its DuckDB fallback does not count.",
+   "parts": [
+    {
+     "id": "updates",
+     "name": "TPC-H updates",
+     "runsText": "110 runs",
+     "values": {
+      "bespoke": {
+       "share": 0.918182,
+       "text": "92"
+      },
+      "initial": {
+       "share": 0.836364,
+       "text": "84"
+      },
+      "robust": {
+       "share": 1,
+       "text": "100"
+      }
+     }
+    },
+    {
+     "id": "jcch",
+     "name": "JCC-H",
+     "runsText": "220 runs",
+     "values": {
+      "bespoke": {
+       "share": 0,
+       "text": "0"
+      },
+      "initial": {
+       "share": 0.786364,
+       "text": "79"
+      },
+      "robust": {
+       "share": 0.995455,
+       "text": "99.5"
+      }
+     }
+    },
+    {
+     "id": "drift",
+     "name": "Systematic drift",
+     "runsText": "4,730 runs",
+     "values": {
+      "bespoke": {
+       "share": 0.545032,
+       "text": "55"
+      },
+      "initial": {
+       "share": 0.712685,
+       "text": "71"
+      },
+      "robust": {
+       "share": 0.980973,
+       "text": "98"
+      }
+     }
+    },
+    {
+     "id": "attack",
+     "name": "Attack databases",
+     "runsText": "750 runs",
+     "values": {
+      "bespoke": {
+       "share": 0,
+       "text": "0"
+      },
+      "initial": {
+       "share": 0.1,
+       "text": "10"
+      },
+      "robust": {
+       "share": 0.932,
+       "text": "93"
+      }
+     }
+    }
+   ],
+   "series": [
+    {
+     "id": "bespoke",
+     "name": "Bespoke OLAP"
+    },
+    {
+     "id": "initial",
+     "name": "GenDB-V initial"
+    },
+    {
+     "id": "robust",
+     "name": "GenDB-V robust"
+    }
+   ],
+   "title": "Runs faster than DuckDB"
+  },
+  "system": "Plain-array storage",
+  "table": {
+   "columns": {
+    "slow": "Very slow",
+    "time": "Total time (s)",
+    "worst": "Worst"
+   },
+   "groups": [
+    {
+     "cells": {
+      "duckdb": {
+       "slow": {
+        "best": false,
+        "text": "47"
+       },
+       "time": {
+        "best": false,
+        "text": "1,310"
+       },
+       "worst": {
+        "best": false,
+        "text": "30"
+       }
+      },
+      "initial": {
+       "slow": {
+        "best": true,
+        "text": "0"
+       },
+       "time": {
+        "best": true,
+        "text": "165"
+       },
+       "worst": {
+        "best": true,
+        "text": "4"
+       }
+      },
+      "robust": {
+       "slow": {
+        "best": true,
+        "text": "0"
+       },
+       "time": {
+        "best": false,
+        "text": "182"
+       },
+       "worst": {
+        "best": true,
+        "text": "4"
+       }
+      },
+      "umbra": {
+       "slow": {
+        "best": false,
+        "text": "9"
+       },
+       "time": {
+        "best": false,
+        "text": "567"
+       },
+       "worst": {
+        "best": false,
+        "text": "16"
+       }
+      }
+     },
+     "id": "given",
+     "line": "TPC-H SF100",
+     "name": "Given",
+     "runs": 198,
+     "runsText": "198 runs"
+    },
+    {
+     "cells": {
+      "duckdb": {
+       "slow": {
+        "best": false,
+        "text": "45"
+       },
+       "time": {
+        "best": false,
+        "text": "799"
+       },
+       "worst": {
+        "best": false,
+        "text": "19,082"
+       }
+      },
+      "initial": {
+       "slow": {
+        "best": false,
+        "text": "595"
+       },
+       "time": {
+        "best": false,
+        "text": "31,250"
+       },
+       "worst": {
+        "best": false,
+        "text": "21,371"
+       }
+      },
+      "robust": {
+       "slow": {
+        "best": true,
+        "text": "0"
+       },
+       "time": {
+        "best": true,
+        "text": "213"
+       },
+       "worst": {
+        "best": false,
+        "text": "306"
+       }
+      },
+      "umbra": {
+       "slow": {
+        "best": false,
+        "text": "21"
+       },
+       "time": {
+        "best": false,
+        "text": "930"
+       },
+       "worst": {
+        "best": true,
+        "text": "254"
+       }
+      }
+     },
+     "id": "attack",
+     "line": "86 databases built by the agents",
+     "name": "Attack",
+     "runs": 750,
+     "runsText": "750 runs"
+    },
+    {
+     "cells": {
+      "duckdb": {
+       "slow": {
+        "best": false,
+        "text": "26"
+       },
+       "time": {
+        "best": false,
+        "text": "4,018"
+       },
+       "worst": {
+        "best": false,
+        "text": "1,629"
+       }
+      },
+      "initial": {
+       "slow": {
+        "best": false,
+        "text": "1,215"
+       },
+       "time": {
+        "best": false,
+        "text": "13,827"
+       },
+       "worst": {
+        "best": false,
+        "text": "2,084"
+       }
+      },
+      "robust": {
+       "slow": {
+        "best": true,
+        "text": "0"
+       },
+       "time": {
+        "best": true,
+        "text": "141"
+       },
+       "worst": {
+        "best": true,
+        "text": "49"
+       }
+      },
+      "umbra": {
+       "slow": {
+        "best": false,
+        "text": "22"
+       },
+       "time": {
+        "best": false,
+        "text": "3,443"
+       },
+       "worst": {
+        "best": false,
+        "text": "10,702"
+       }
+      }
+     },
+     "id": "heldout",
+     "line": "29 databases built independently",
+     "name": "Held-out",
+     "runs": 5060,
+     "runsText": "5,060 runs"
+    }
+   ],
+   "notes": [
+    "Very slow: no result, or over 1 s and over 10× the fastest system.",
+    "Worst: the largest ratio to the fastest system."
+   ],
+   "systems": [
+    {
+     "id": "duckdb",
+     "name": "DuckDB"
+    },
+    {
+     "id": "umbra",
+     "name": "Umbra"
+    },
+    {
+     "id": "initial",
+     "name": "GenDB-V initial"
+    },
+    {
+     "id": "robust",
+     "name": "GenDB-V robust"
+    }
+   ],
+   "title": "Given, attack and held-out databases"
+  },
+  "title": "Robust code over plain-array storage"
+ },
  "templates": {
   "baselines": [
    "DuckDB",
    "Umbra"
   ],
   "caption": "Geometric-mean speedup over all queries and thread counts",
-  "line": "One verified package for each SQL template.",
+  "line": "Agents design the storage and the query code together.",
   "queriesTitle": "Speedup per query",
   "systems": {
    "agent": "Agent-designed storage",
-   "plain": "Plain arrays"
+   "plain": "Plain arrays (initial)"
   },
   "threads": [
    "1",
    "32",
    "64"
   ],
-  "title": "Template synthesis",
+  "title": "Joint storage and query optimization",
   "totalsTitle": "Total time",
   "workloads": [
    {

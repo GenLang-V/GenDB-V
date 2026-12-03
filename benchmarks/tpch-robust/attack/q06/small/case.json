@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 83, "trial_bytes": 30000000, "data_bytes": 140000000,
+ "note": {"weakness": "Split of a small table into tasks: tasks have at least MIN_TASK_ROWS rows, so a table of a few million rows gives fewer tasks than workers and the call waits for the few threads that run; the fixed costs of a call (dispatch, buffers) weigh more.",
+  "where": ["verus/src/agent/mod.rs:59"],
+  "why": "Nothing in the schema fixes the size of lineitem: a recent extract, a test database or a purged table is small. 140 MB of text gives about 1.5M lineitem rows (78 MB of the four columns read: beyond L3, but a few milliseconds of work), all in the year 1995 so that most rows pass the shipdate test and the per-row work is high."}}

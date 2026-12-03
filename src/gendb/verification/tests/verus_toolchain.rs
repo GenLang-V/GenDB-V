@@ -2,7 +2,7 @@
 //! The toolchain tests need the installed toolchain (`GENDB_VERUS_HOME`, default `<repository>/toolchains`);
 //! run them with `--ignored`. The refusal test needs no toolchain.
 use gendb_verification::verus::{
-    compile_unverified, freeze_crate, rule, run_verus, CodegenOptions, FrameworkSource, FreezeError, FrozenCrate, VerusMode, VerusOptions,
+    check_unverified, compile_unverified, freeze_crate, rule, run_verus, CodegenOptions, FrameworkSource, FreezeError, FrozenCrate, VerusMode, VerusOptions,
     VerusOutcome, VerusRun, VerusToolchain, NO_VERIFY,
 };
 use std::path::{Path, PathBuf};
@@ -270,6 +270,25 @@ fn unverified_compile_skips_proofs_but_not_compiler_errors() {
     let run = compile_unverified(&tc, &frozen, &options(), &dir.join("assume/build")).unwrap();
     assert!(matches!(run.outcome, VerusOutcome::Rejected | VerusOutcome::CompiledUnverified), "{:?}: {}\n{}", run.outcome, run.detail, run.stderr);
     println!("assume under --no-verify --no-cheating: {:?}: {}", run.outcome, run.detail);
+}
+
+/// The source check (`check_unverified`): an unproved but well-typed crate passes it without a library; a type error is
+/// a named refusal with its first error, found without a proof run.
+#[test]
+#[ignore = "requires the pinned Verus installation"]
+fn the_source_check_finds_compile_errors_without_proofs() {
+    let tc = VerusToolchain::from_env().unwrap();
+    let dir = scratch("source-check");
+    let wrong = AGENT_OK.replace("Ok(left + right)", "Ok(right)");
+    let frozen = freeze_crate(&author(&dir.join("wrong"), &wrong), &framework(), &dir.join("wrong/verus")).unwrap();
+    let run = check_unverified(&tc, &frozen, &options(), &dir.join("wrong/check")).unwrap();
+    assert_eq!(run.outcome, VerusOutcome::SourceChecked, "{}\n{}", run.detail, run.stderr);
+    assert!(run.artifact.is_none() && run.invocation.args.iter().any(|a| a == NO_VERIFY) && !run.invocation.args.iter().any(|a| a == "--compile"));
+    let typed = AGENT_OK.replace("Ok(left + right)", "Ok(true)");
+    let frozen = freeze_crate(&author(&dir.join("typed"), &typed), &framework(), &dir.join("typed/verus")).unwrap();
+    let run = check_unverified(&tc, &frozen, &options(), &dir.join("typed/check")).unwrap();
+    assert_eq!(run.outcome, VerusOutcome::Rejected, "{}\n{}", run.detail, run.stderr);
+    println!("source check: {} s; type error: {}", run.wall_ns / 1_000_000_000, run.detail);
 }
 
 #[test]

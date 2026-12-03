@@ -435,3 +435,26 @@ fn demand_invariants() {
     assert_eq!(columns::source_declaration(&doc, &d).unwrap_err().reason, BindingRefusalReason::UnbindableSourceType);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `comparisons`: per atomic condition the columns its operands read, and whether a parameter or a constant takes part;
+/// a column compared with a scalar subquery's output depends on that output's columns, and the subquery's own
+/// conditions are listed by themselves.
+#[test]
+fn comparisons_follow_values() {
+    let (customer, orders, lineitem) = (5, 6, 7);
+    let compared = |sql: &str, params: &[ParamRequest], name: &str| {
+        let doc = ok(translate(&tpch_schema(), sql, params, name));
+        let found = columns::comparisons(&doc, &columns::analyze(&doc).unwrap());
+        found.into_iter().map(|c| (c.columns.into_iter().collect::<Vec<_>>(), c.parameter, c.constant)).collect::<BTreeSet<_>>()
+    };
+    let int = [req(1, "integer", free(None, None))];
+    let direct = compared("SELECT count(*) FROM orders WHERE o_custkey = $1 AND o_orderkey < 100", &int, "compared-direct");
+    assert_eq!(direct, BTreeSet::from([(vec![(orders, 1)], true, false), (vec![(orders, 0)], false, true)]));
+    let expression = compared("SELECT count(*) FROM orders WHERE o_orderkey + $1 > o_custkey", &int, "compared-expression");
+    assert_eq!(expression, BTreeSet::from([(vec![(orders, 0), (orders, 1)], true, false)]), "both sides meet the parameter in one condition");
+    let quantity = [req(1, "numeric(15,2)", free(None, None))];
+    let nested = compared("SELECT count(*) FROM orders WHERE o_orderkey = (SELECT max(l_orderkey) FROM lineitem WHERE l_quantity > $1)", &quantity, "compared-nested");
+    assert_eq!(nested, BTreeSet::from([(vec![(orders, 0), (lineitem, 0)], false, false), (vec![(lineitem, 4)], true, false)]));
+    let join = compared("SELECT count(*) FROM orders, customer WHERE o_custkey = c_custkey", &[], "compared-join");
+    assert_eq!(join, BTreeSet::from([(vec![(customer, 0), (orders, 1)], false, false)]));
+}

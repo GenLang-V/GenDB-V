@@ -3,16 +3,20 @@
 //!
 //! The storage crate is frozen exactly as for a verified build (manifest, source rules, framework files), then compiled
 //! with `rust_verify --no-verify`; its builder runs once over the current data in the worker child and writes its parts
-//! into the session's `diagnostic-assets/<name>/`, apart from the library and from trial assets. Nothing is recorded
+//! into the session's `diagnostic-assets/<name>/<capture>/`, apart from the library and from trial assets. Nothing is recorded
 //! in the library: no build, package or asset record exists, so such parts can never be registered, admitted,
 //! submitted or served, and they are not counted in the storage budget. Every result says `diagnostic_unverified`.
 //!
-//! Disk: one diagnostic build per storage name per session; a newer build of the name replaces the older one (it is
-//! removed first), the same sources reuse it, and the session removes them all at close. Before a build the free space
-//! must hold the margin plus a size estimate (`query::assets::SpaceNeed`); on the general engine line the shared-host
-//! floor instead of the margin, after the session's disposable trials are reclaimed (`storage::asset_release`).
+//! Disk: one diagnostic build per storage name and capture per session (`diagnostic-assets/<name>/<capture>/`: the
+//! given data, or a case of robust code synthesis that the bench views); a newer build of the name at that capture
+//! replaces the older one (it is removed first), the same sources at the same capture reuse it, and the session removes
+//! them all at close. Before a build the free space must hold the margin plus a size estimate
+//! (`query::assets::SpaceNeed`); on the general engine line the shared-host floor instead of the margin, after the
+//! session's disposable trials are reclaimed (`storage::asset_release`). At a case's capture the build is also checked
+//! against and recorded in the cases' disk (`storage::asset_home`).
 
 use super::freeze::FrozenStorage;
+use super::asset_home::{AssetHome, BuiltAsset};
 use super::asset_release::{AssetUpkeep, check_free_space};
 use crate::query::assets::SpaceNeed;
 use crate::query::compile;
@@ -65,12 +69,15 @@ pub struct DiagnosticContext<'a> {
     pub asset_upkeep: Option<AssetUpkeep>,
     /// The session's trial reclaim for a need (`query::assets::TrialAssets::reclaim_for`), used only with an upkeep.
     pub reclaim: &'a mut dyn FnMut(&SpaceNeed) -> Result<Value, AdmissionError>,
+    /// Where the build's bytes are counted besides the free space (`storage::asset_home`).
+    pub home: &'a AssetHome,
 }
 
 /// The diagnostic builds of one session (see the module documentation).
 pub struct DiagnosticStorages {
     root: PathBuf,
-    by_name: BTreeMap<String, DiagnosticStorage>,
+    /// By storage name and the capture's root.
+    by_name: BTreeMap<(String, PathBuf), DiagnosticStorage>,
 }
 
 impl DiagnosticStorages {
@@ -82,16 +89,19 @@ impl DiagnosticStorages {
         Ok(Self { root, by_name: BTreeMap::new() })
     }
 
-    /// The diagnostic build of `frozen` (frozen under `frozen_dir`; evidence under `out`): the session's build of equal
-    /// sources, or a new unverified compile and build replacing the name's older one. `(build, reused)`.
+    /// The diagnostic build of `frozen` (frozen under `frozen_dir`; evidence under `out`) at the context's capture: the
+    /// session's build of equal sources there, or a new unverified compile and build replacing the name's older one
+    /// there. `(build, reused)`.
     pub fn build(&mut self, ctx: &mut DiagnosticContext<'_>, frozen: &FrozenStorage, frozen_dir: &Path, out: &Path) -> Result<(DiagnosticStorage, bool), AdmissionError> {
         let name = frozen.manifest.name.clone();
+        let capture = ctx.capture.current().root().to_path_buf();
+        let key = (name.clone(), capture.clone());
         let sources = content_id(1, "gendb.diagnostic-storage-sources.v1", &frozen.source_key(frozen_dir)?).map_err(AdmissionError::tool)?;
-        if let Some(existing) = self.by_name.get(&name).filter(|d| d.sources == sources && d.directory.join("parts.json").is_file()) {
+        if let Some(existing) = self.by_name.get(&key).filter(|d| d.sources == sources && d.directory.join("parts.json").is_file()) {
             return Ok((existing.clone(), true));
         }
-        let previous_bytes = self.by_name.get(&name).map(|d| d.storage_bytes);
-        self.remove(&name)?;
+        let previous_bytes = self.by_name.get(&key).map(|d| d.storage_bytes);
+        self.remove(&key)?;
         std::fs::create_dir_all(out).map_err(AdmissionError::tool)?;
         let krate = frozen.frozen_crate(frozen_dir);
         let (run, library) = compile::compile_unverified(ctx.locks, &krate, CrateKind::Storage, &frozen.compiler, &out.join("verus"))?;
@@ -118,12 +128,16 @@ impl DiagnosticStorages {
             None => json!("diagnostic builds are not reclaimed for space; a newer build of the same name replaced the older"),
         };
         check_free_space(ctx.asset_upkeep.as_ref(), ctx.library, &self.root, &need, &reclaim)?;
-        let directory = self.root.join(&name);
+        let home = ctx.home.check_before_build(&name, &need)?;
+        let capture_tag = content_id(1, "gendb.diagnostic-storage-capture.v1", &capture).map_err(AdmissionError::tool)?.to_hex();
+        let directory = self.root.join(&name).join(&capture_tag[..16]);
+        std::fs::create_dir_all(self.root.join(&name)).map_err(AdmissionError::tool)?;
         let built = build_diagnostic_parts(ctx.runner, &library, input, ctx.build_workers, &directory, &out.join("asset-build"))?;
+        ctx.home.record_built(&BuiltAsset { storage: &name, package: sources, asset: sources, directory: &directory, storage_bytes: built.parts.storage_bytes, kind: "diagnostic" })?;
         let record = json!({"status":DIAGNOSTIC_LABEL,"verification":"verification_not_run","name":name,"sources":sources,
             "parts":built.parts.parts,"storage_bytes":built.parts.storage_bytes,"build_wall_ns":built.build_wall_ns,"column_rows":built.column_rows,
             "canonical_column_bytes":need.estimate_bytes.filter(|_| need.basis == "canonical_columns"),"directory":directory,"library":library,
-            "compile":{"wall_ns":run["wall_ns"],"argv":run["argv"],"record":out.join("verus/run.json")},"space":need,"capture_extension":extension,"note":NOTE});
+            "compile":{"wall_ns":run["wall_ns"],"argv":run["argv"],"record":out.join("verus/run.json")},"space":need,"asset_home":home,"capture":capture,"capture_extension":extension,"note":NOTE});
         let storage = DiagnosticStorage {
             name: name.clone(),
             sources,
@@ -134,13 +148,13 @@ impl DiagnosticStorages {
             build_wall_ns: built.build_wall_ns,
             record,
         };
-        self.by_name.insert(name, storage.clone());
+        self.by_name.insert(key, storage.clone());
         Ok((storage, false))
     }
 
-    /// Remove the diagnostic build of `name`, if any.
-    fn remove(&mut self, name: &str) -> Result<(), AdmissionError> {
-        if let Some(old) = self.by_name.remove(name) {
+    /// Remove the diagnostic build of `key` (name and capture), if any.
+    fn remove(&mut self, key: &(String, PathBuf)) -> Result<(), AdmissionError> {
+        if let Some(old) = self.by_name.remove(key) {
             remove_build_directory(&old.directory).map_err(AdmissionError::tool)?;
         }
         Ok(())
@@ -148,10 +162,10 @@ impl DiagnosticStorages {
 
     /// At session close: remove every diagnostic build; what was removed.
     pub fn release(&mut self) -> Result<Value, AdmissionError> {
-        let names: Vec<String> = self.by_name.keys().cloned().collect();
-        let removed: Vec<Value> = names.iter().map(|n| json!({"name":n,"bytes":self.by_name[n].storage_bytes})).collect();
-        for name in names {
-            self.remove(&name)?;
+        let keys: Vec<(String, PathBuf)> = self.by_name.keys().cloned().collect();
+        let removed: Vec<Value> = keys.iter().map(|k| json!({"name":k.0,"capture":k.1,"bytes":self.by_name[k].storage_bytes})).collect();
+        for key in keys {
+            self.remove(&key)?;
         }
         Ok(json!({"removed_diagnostic_builds":removed}))
     }

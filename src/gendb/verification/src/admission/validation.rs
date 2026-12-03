@@ -540,4 +540,16 @@ mod tests {
         assert_eq!(values_agree(&SavedValue::Float("inf".into()), &SavedValue::Float("inf".into()), 1e-9), None);
         assert_eq!(values_agree(&SavedValue::Decimal("0.1".into()), &SavedValue::Decimal("0.10000000000000001".into()), 0.0), None);
     }
+
+    /// A saved empty answer (a case binding for which no row qualifies) is compared like any other: an empty answer
+    /// agrees with it, under LIMIT too; one with rows does not, nor does an empty answer agree with saved rows.
+    #[test]
+    fn an_empty_answer_agrees_only_with_an_empty_saved_answer() {
+        let empty = SavedAnswer { engine: "duckdb".into(), description: "case".into(), path: "a.json".into(), rows: vec![] };
+        assert_eq!(compare_with_saved(&window(None), std::slice::from_ref(&empty), &[], 1e-9).unwrap().0, "saved_answers_agree");
+        assert_eq!(compare_with_saved(&window(Some(10)), std::slice::from_ref(&empty), &[], 1e-9).unwrap().0, "saved_answers_agree");
+        assert!(compare_with_saved(&window(None), std::slice::from_ref(&empty), &[row("a", "1").1], 1e-9).is_err(), "rows where none qualify");
+        let rows = SavedAnswer { rows: vec![row("a", "1").0], ..empty };
+        assert!(compare_with_saved(&window(None), &[rows], &[], 1e-9).is_err(), "no rows where rows qualify");
+    }
 }

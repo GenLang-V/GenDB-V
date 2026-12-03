@@ -26,8 +26,9 @@
 //! A storage built from admitted storages ([`derived_storage_crate_files`], fixed entry
 //! `gendb-verus-storage-entry-derived-v1`, `verification/obligations/storage_entry_derived.rs`) has no delivered source
 //! (`gendb_source.rs`, `gendb_entry/binder.rs` are absent). Instead it carries, as a query crate does, every source
-//! storage's `stores/<source>/{mod,declaration}.rs` and interface files (copied byte for byte from the source's checked
-//! build) and the generated source handles `gendb_entry/sources.rs` (the query crates' `gendb_entry/stores.rs` text under
+//! storage's `stores/<source>/{mod,declaration}.rs` (generated from the source's declaration: the source's checked
+//! build's texts by identity form, `gendb_artifacts::verus::identity_form`) and interface files (copied byte for byte
+//! from the source's checked build) and the generated source handles `gendb_entry/sources.rs` (the query crates' `gendb_entry/stores.rs` text under
 //! a name query crates do not have), plus `gendb_entry/derivation.rs` (the parts it
 //! inherits unchanged from one source, and whether its builder assumes the declared constraints). Its builder reads
 //! the sources only through their readers and `StoredParts` extents. When a source is a generated flat storage, the
@@ -55,7 +56,7 @@ use super::query_crate::{check_interface_files, stores_module, StorageUse};
 use super::source_module::{source_module, STORAGE_SOURCE, STORAGE_V2_SOURCE};
 use super::whole_schema::{storage_schema_exec_file, whole_schema_declaration, whole_schema_file};
 use super::AssemblyError;
-use crate::verus::FrameworkSource;
+use crate::verus::{FrameworkSource, ParallelRuntime};
 use gendb_frontend::ast::TableDef;
 use gendb_runtime::abi::GENDB_ABI_SOURCE;
 use std::fmt;
@@ -250,7 +251,7 @@ pub fn storage_crate_files(
     files.push(file("gendb_source.rs", source_module(declaration, &widths, &identity, site)));
     files.push(file("gendb_abi.rs", GENDB_ABI_SOURCE));
     files.push(file("gendb_entry.rs", entry.source));
-    files.extend(shared_entry_files());
+    files.extend(shared_entry_files(ParallelRuntime::ThreadsPerCall));
     files.push(file("gendb_entry/binder.rs", binder_module(declaration, &identity, entry.identity)));
     files.push(file("gendb_entry/storage.rs", storage_binding_module(name, declaration, entry.identity)));
     Ok(files)
@@ -335,7 +336,7 @@ pub fn derived_storage_crate_files(
     files.extend(storage_module_files(name, declaration, &widths));
     files.push(file("gendb_abi.rs", GENDB_ABI_SOURCE));
     files.push(file("gendb_entry.rs", entry.source));
-    files.extend(shared_entry_files());
+    files.extend(shared_entry_files(ParallelRuntime::ThreadsPerCall));
     files.push(file("gendb_entry/sources.rs", stores_module(sources, &identity, entry.identity)));
     files.push(file("gendb_entry/derivation.rs", derivation_module(name, derivation, constraints.is_some(), entry.identity)));
     files.push(file("gendb_entry/storage.rs", derived_binding_module(name, entry.identity)));
@@ -408,9 +409,9 @@ fn storage_binding_module(name: &StorageName, declaration: &DeclaredSource, entr
     o
 }
 
-/// The fixed theorem of complete lossless storage, in every storage crate's binding module: the
-/// parts determine the relations they represent, so every stored column of every stored table is recoverable from the
-/// parts alone. Proved by the author's `lemma_represents_determines` (claim item `lossless`).
+/// The fixed theorem of complete lossless storage, in every storage crate's binding module: the parts determine the
+/// relations they represent, so every stored column of every stored table is recoverable from the parts alone. Proved
+/// by the author's `lemma_represents_determines` (claim item `lossless`).
 fn lossless_theorem(name: &StorageName) -> String {
     format!(
         "/// Complete lossless storage: two relations the same parts represent are equal, so the parts determine every\n\

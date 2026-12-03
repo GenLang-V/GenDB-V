@@ -8,11 +8,16 @@
 //!
 //! Templates mode (`mode = "templates"`), one scale:
 //! 1. `data`: `setup_data.sh SCALE` when `data/SCALE/` is missing; every Parquet footer checked against `schema.sql`;
+//!    then `constraints/SCALE`: the declared constraints tested on the data with DuckDB (`validate_constraints`, on by
+//!    default; [`Run::validate_constraints`]), a violation stops the run;
 //! 2. `requests`: the input files (`WORK/inputs/`) and the preparation request `WORK/requests/prepare.json`;
 //! 3. `baselines`: the DuckDB helper over the source data (`compare_with = "duckdb"`; timed for `goal = "fast"`,
 //!    answers only for `"correct"`) or a saved baselines folder, then the final request `WORK/requests/run.json` (with
 //!    `serve.json`), which names the capture the next steps write;
-//! 4. `seed` (only with `start_from`, an earlier work folder): that run's storages seeded into this run's library;
+//! 4. `seed` (only with `start_from`, an earlier work folder or synthesis run directory): that run's storages seeded into
+//!    this run's library; each query continues that run's session of the same statement (`queries[].continue_from`),
+//!    and with `generalize` it is the step of robust code synthesis (the request's `cases`; with designed storage the
+//!    step's storage session runs first, over the seeded storages);
 //! 5. `prepare`: `gendb preflight` writes the capture (designed storage; not needed when a capture is given), or
 //!    `gendb prepare-flat-storage` writes the capture and the flat storages (plain);
 //! 6. `preflight` (only with `--until preflight`): `gendb preflight` and `gendb render-query-inputs` of the first query
@@ -20,11 +25,14 @@
 //! 7. `synthesize`: `gendb synthesize WORK/requests/run.json` (the workload storage session first when designed).
 //!
 //! Engine mode (`mode = "engine"`), the scale ladder, and each `[[members]]` folder the same way in its own library:
-//! `data`; `requests` (per scale `requests/flat-SCALE.json`); `baselines` (the helper at the timing binding per
+//! `data` (with `constraints/SCALE`, a member's `members/NAME/constraints/SCALE`); `requests` (per scale `requests/flat-SCALE.json`); `baselines` (the helper at the timing binding per
 //! scale, answers only for a check member); `prepare` (`gendb prepare-flat-storage` per scale), then
 //! `requests/engine.json` and `requests/members/NAME.json`; `seed` (`start_from = "RUN:VERSION"`: the seed run's
-//! storages); `check` (`gendb engine check-request`, exit 1 stops the run); `preflight` (only with `--until
-//! preflight`: `gendb engine render-inputs`); `synthesize` (`gendb engine prepare`, then `gendb engine synthesize`).
+//! storages); `check` (`gendb engine check-request`, exit 1 stops the run); `engine-prepare` (`gendb engine prepare`:
+//! version 0, no author; with `start_from` the root `v000` is the seed version); `preflight` (only with `--until
+//! preflight`: `gendb engine render-inputs` over the prepared run); `synthesize` (`gendb engine synthesize`). With
+//! `generalize` (and `start_from = "RUN:VERSION"`) the run is the step of robust code synthesis on that version: the
+//! request's `cases`, one branch, the root `v000` is E0.
 //!
 //! A request file of an earlier invocation that the folder now writes differently is refused ("use a new --out"): a
 //! work folder belongs to one workload and one set of settings.
@@ -36,6 +44,9 @@ pub use folder_commands::{FolderCommand, folder_command};
 use gendb_frontend::parser::SqlParser;
 use gendb_synthesis::controller::request::{MemberRole, WorkloadRequest};
 use gendb_synthesis::published::PublishedRun;
+use gendb_synthesis::workload_folder::data::constraint_validation;
+use gendb_synthesis::workload_folder::data::constraints::Declared;
+use gendb_synthesis::workload_folder::data::duckdb::DuckdbHelper;
 use gendb_synthesis::workload_folder::requests::{self, Baselines, FlatStorages, RunContext, ScaleInputs};
 use gendb_synthesis::workload_folder::settings::{CompareWith, Goal, Mode, Settings, StartFrom, Storage};
 use gendb_synthesis::workload_folder::{WorkloadFolder, write_request};
@@ -266,6 +277,10 @@ impl Run {
             }
             settings.capture.get_or_insert_with(|| continuation.capture.clone());
         }
+        let engine_seed = settings.mode() == Mode::Engine && matches!(settings.start(), Some(StartFrom::Version { .. }));
+        if settings.generalize() && continuation.is_none() && !engine_seed {
+            return Err("generalize is the step of robust code synthesis on an admitted result: set start_from to the earlier run (templates mode) or to RUN:VERSION (engine mode)".into());
+        }
         let folder = WorkloadFolder::read(&options.folder, settings).map_err(|e| e.to_string())?;
         let scales = folder.run_scales().map_err(|e| e.to_string())?;
         let work = match &options.out {
@@ -278,9 +293,13 @@ impl Run {
         for (name, workload) in std::iter::once(("primary", &folder)).chain(members.iter().map(|m| (m.name.as_str(), &m.folder))) {
             workload.check_queries(&parser, &work.join("checks").join(name)).map_err(|e| e.to_string())?;
         }
-        let settings_summary = json!({"mode": format!("{:?}", folder.settings.mode()).to_lowercase(), "storage": storage_word(folder.settings.storage()),
+        let mut settings_summary = json!({"mode": format!("{:?}", folder.settings.mode()).to_lowercase(), "storage": storage_word(folder.settings.storage()),
             "goal": format!("{:?}", folder.settings.goal()).to_lowercase(), "compare_with": format!("{:?}", folder.settings.compare_with()).to_lowercase(),
             "scales": scales, "threads": folder.settings.threads(), "queries": folder.queries.iter().map(|q| &q.name).collect::<Vec<_>>()});
+        if folder.settings.generalize() {
+            // Only when set, so the work folders of other runs keep their records.
+            settings_summary["generalize"] = json!(true);
+        }
         let record = RunRecord::open(&ctx.work, &folder.root, settings_summary)?;
         let exe = std::env::current_exe().map_err(|e| format!("this executable: {e}"))?;
         Ok(Run { folder, scales, members, ctx, exe, record, continuation })
@@ -299,12 +318,15 @@ impl Run {
     fn templates(&mut self, until: Option<Until>) -> Result<Value, String> {
         let scale = self.scales[0].clone();
         self.step("data", |run| ensure_data(&run.folder, &scale).map(|()| None))?;
+        self.validate_constraints(None, &self.folder.clone(), &scale)?;
         if until == Some(Until::Data) {
             return Ok(json!("gendb run without --until data"));
         }
         let base = scale_inputs(&self.folder, &scale, None, None)?;
         requests::write_inputs(&self.folder, &self.ctx.paths(None), std::slice::from_ref(&base)).map_err(|e| e.to_string())?;
-        let prepare = self.settle("prepare", &requests::templates_request(&self.folder, &self.ctx, &base).map_err(|e| e.to_string())?)?;
+        // The preparation (and the baselines over its request) needs no cases: they are the synthesis request's.
+        let prepare_request = WorkloadRequest { cases: None, ..requests::templates_request(&self.folder, &self.ctx, &base).map_err(|e| e.to_string())? };
+        let prepare = self.settle("prepare", &prepare_request)?;
         self.finish_once("requests", &prepare)?;
         if until == Some(Until::Requests) {
             return Ok(json!(prepare));
@@ -368,6 +390,11 @@ impl Run {
             }
             Ok(None)
         })?;
+        for (member, folder, scales) in &workloads {
+            for scale in scales {
+                self.validate_constraints(member.as_deref(), folder, scale)?;
+            }
+        }
         if until == Some(Until::Data) {
             return Ok(json!("gendb run without --until data"));
         }
@@ -452,29 +479,33 @@ impl Run {
             self.step("seed", |r| r.gendb("seed", &[os("seed-engine-library"), source.into(), target.into(), os("--apply")]).map(Some))?;
         }
         self.step("check", |run| run.gendb("check", &[os("engine"), os("check-request"), engine_request.clone().into()]).map(Some))?;
-        if until == Some(Until::Preflight) {
-            let dir = self.ctx.work.join("steps/engine-inputs");
-            self.step("preflight", |run| run.gendb("preflight", &[os("engine"), os("render-inputs"), engine_request.clone().into(), dir.into()]).map(Some))?;
-            return Ok(json!(format!("gendb run {} --out {} (synthesis: calls the engine agents)", self.folder.root.display(), self.ctx.work.display())));
-        }
+        // Version 0 (no author): the render of the first call reads it, and the synthesis starts from it.
         let dir = self.ctx.work.join("steps/engine");
         self.step("engine-prepare", |run| run.gendb("engine-prepare", &[os("engine"), os("prepare"), engine_request.clone().into(), dir.clone().into()]).map(Some))?;
+        if until == Some(Until::Preflight) {
+            let inputs = self.ctx.work.join("steps/engine-inputs");
+            self.step("preflight", |run| run.gendb("preflight", &[os("engine"), os("render-inputs"), engine_request.clone().into(), inputs.into(), dir.clone().into()]).map(Some))?;
+            return Ok(json!(format!("gendb run {} --out {} (synthesis: calls the engine agents)", self.folder.root.display(), self.ctx.work.display())));
+        }
         self.step("synthesize", |run| run.gendb("synthesize", &[os("engine"), os("synthesize"), engine_request.clone().into(), dir.clone().into()]).map(Some))?;
         Ok(json!(format!("gendb serve-engine {} --out {}", self.folder.root.display(), self.ctx.work.display())))
     }
 
-    /// `gendb import FOLDER PUBLISHED_RUN` (module documentation of `folder_commands`): steps `data`, `requests` (the
+    /// `gendb import FOLDER PUBLISHED_RUN` (module documentation of `folder_commands`): steps `data` (with
+    /// `constraints/SCALE`, [`Run::validate_constraints`]), `requests` (the
     /// import request `requests/import.json`: correctness, the first binding of each template as its one test binding, no
     /// saved answers), `prepare` (plain storage only: `gendb prepare-flat-storage`, which the import reads), `import`;
     /// then `requests/run.json` (the import request over the import's capture) and `serve.json` for serve and evaluate.
     fn import(&mut self, published: &Path) -> Result<Value, String> {
         let scale = self.scales[0].clone();
         self.step("data", |run| ensure_data(&run.folder, &scale).map(|()| None))?;
+        self.validate_constraints(None, &self.folder.clone(), &scale)?;
         let base = scale_inputs(&self.folder, &scale, None, None)?;
         requests::write_inputs(&self.folder, &self.ctx.paths(None), std::slice::from_ref(&base)).map_err(|e| e.to_string())?;
         let mut request = requests::templates_request(&self.folder, &self.ctx, &base).map_err(|e| e.to_string())?;
         request.workload_storage = None;
         request.data_allowance = None;
+        request.cases = None;
         for query in &mut request.queries {
             query.test_bindings.truncate(1);
         }
@@ -513,6 +544,36 @@ impl Run {
             run.child(key, &python, &arguments).map(Some)
         })?;
         Baselines::read(out).map(Some).map_err(|e| e.to_string())
+    }
+
+    /// The declared constraints of `folder` (the primary, or member `member`) tested on its data at `scale` with DuckDB
+    /// (`data::constraint_validation`) once per work folder, when its `validate_constraints` setting is on (the
+    /// default): step `constraints/SCALE` (`members/NAME/constraints/SCALE`), record `WORK/constraints/SCALE.json`
+    /// (`WORK/members/NAME/constraints/SCALE.json`). A violation stops the run with the refusal `constraint_violation`,
+    /// the record kept; a rerun tests again.
+    fn validate_constraints(&mut self, member: Option<&str>, folder: &WorkloadFolder, scale: &str) -> Result<(), String> {
+        if !folder.settings.validate_constraints() {
+            return Ok(());
+        }
+        let key = step_key(member, "constraints", scale);
+        let root = match member {
+            None => self.ctx.work.join("constraints"),
+            Some(name) => self.ctx.work.join("members").join(name).join("constraints"),
+        };
+        let locks = self.ctx.host_locks.clone();
+        self.step(&key, |_| {
+            let (record_file, work) = (root.join(format!("{scale}.json")), root.join(format!("{scale}.work")));
+            let parser = SqlParser::from_environment().map_err(|e| format!("SQL frontend: {e}"))?;
+            let helper = DuckdbHelper::from_environment(Some(locks)).map_err(|e| format!("{e} (set validate_constraints = false to run without the test)"))?;
+            let declared = Declared::read(folder, &parser, &work.join("frontend")).map_err(|e| e.to_string())?;
+            let record = constraint_validation::validate(folder, scale, &declared, &helper, &work).map_err(|e| e.to_string())?;
+            let text = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())? + "\n";
+            std::fs::create_dir_all(&root).and_then(|()| std::fs::write(&record_file, text)).map_err(|e| format!("{}: {e}", record_file.display()))?;
+            match constraint_validation::refusal(&record) {
+                Some(violation) => Err(format!("{violation} (record: {})", record_file.display())),
+                None => Ok(Some(record_file)),
+            }
+        })
     }
 
     /// Run `step` unless the record lists `key` as finished; record it when it succeeds.
@@ -664,36 +725,42 @@ fn engine_run_library(run: &Path) -> Result<PathBuf, String> {
     doc["library"].as_str().map(PathBuf::from).ok_or_else(|| format!("{}: no library", request.display()))
 }
 
-/// Templates `start_from`: an earlier work folder of `gendb run` whose query sessions this run's queries continue
-/// (`queries[].continue_from`), over its capture and the storages of its library (seeded into this run's).
+/// Templates `start_from`: an earlier run whose query sessions this run's queries continue (`queries[].continue_from`),
+/// over its capture and the storages of its library (seeded into this run's): the work folder of an earlier `gendb run`
+/// (`requests/run.json`, sessions under `steps/synthesize/queries/`) or a synthesis run directory (`request.json`,
+/// sessions under `queries/`, as `gendb synthesize REQUEST RUN_DIR` writes it).
 struct Continuation {
     library: PathBuf,
     capture: PathBuf,
-    /// Query name -> its closed session `steps/synthesize/queries/query-NNNN`.
-    sessions: BTreeMap<String, PathBuf>,
+    /// Each earlier query's SQL text with its closed session `.../queries/query-NNNN`.
+    sessions: Vec<(String, PathBuf)>,
 }
 
 impl Continuation {
-    fn read(work: &Path) -> Result<Continuation, String> {
-        let path = work.join("requests/run.json");
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("start_from {}: {e} (the work folder of an earlier gendb run)", work.display()))?;
+    fn read(earlier: &Path) -> Result<Continuation, String> {
+        let (path, queries) = if earlier.join("requests/run.json").is_file() {
+            (earlier.join("requests/run.json"), earlier.join("steps/synthesize/queries"))
+        } else {
+            (earlier.join("request.json"), earlier.join("queries"))
+        };
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("start_from {}: {e} (a gendb run work folder, or a synthesis run directory)", earlier.display()))?;
         let request: WorkloadRequest = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let capture = request.prepared_workload.clone().ok_or_else(|| format!("{}: no prepared_workload", path.display()))?;
-        let sessions = request
-            .queries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, q)| Some((q.name.clone()?, work.join("steps/synthesize/queries").join(format!("query-{index:04}")))))
-            .collect();
+        let sessions = request.queries.iter().enumerate().map(|(index, q)| (q.sql.trim().to_string(), queries.join(format!("query-{index:04}")))).collect();
         Ok(Continuation { library: request.library, capture, sessions })
     }
 
-    /// Each query continues its earlier session; the storages are the earlier run's, so no storage session runs.
+    /// Each query continues the earlier session of the same statement (its SQL text, as `gendb import` matches
+    /// published queries); the storages are the earlier run's, so no storage session runs, except the step's storage
+    /// session (designed storage with `generalize`: it attacks and generalizes those storages first).
     fn apply(&self, request: &mut WorkloadRequest) -> Result<(), String> {
-        request.workload_storage = None;
+        if !request.cases.as_ref().is_some_and(|cases| cases.generalize) {
+            request.workload_storage = None;
+        }
         for query in &mut request.queries {
             let name = query.name.clone().unwrap_or_default();
-            let session = self.sessions.get(&name).filter(|s| s.is_dir()).ok_or_else(|| format!("start_from: the earlier run has no session of query {name}"))?;
+            let session = self.sessions.iter().find(|(sql, dir)| *sql == query.sql.trim() && dir.is_dir()).map(|(_, dir)| dir);
+            let session = session.ok_or_else(|| format!("start_from: the earlier run has no session of query {name} (none with its SQL text)"))?;
             query.continue_from = Some(session.clone());
         }
         Ok(())

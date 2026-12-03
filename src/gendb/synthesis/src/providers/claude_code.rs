@@ -1,12 +1,12 @@
 //! The Claude Code author transport: one fresh CLI session per attempt (resumed only after an interruption), pinned to one [`AuthorModel`]
 //! (the request's `author_model`, default [`DEFAULT_MODEL`]) at [`EFFORT`], with full permissions, the built-in tools, the role's structured local tools (MCP) and per-tool Bash
-//! activity leases. The controller chooses each call's provider session (`Ledger::assign_provider_session`): a new
+//! shell leases. The controller chooses each call's provider session (`Ledger::assign_provider_session`): a new
 //! attempt creates one (`--session-id`), a retry of an interrupted attempt continues it (`--resume`).
 //!
 //! One call (`AuthorTransport::invoke`) goes through these steps, each leaving a durable record in the call directory
 //! (names are part of the saved-evidence format):
 //! 1. `prompt.txt`, empty `stdout.jsonl`/`stderr.txt`, `local-jobs/`, `mcp-config.json`, `author-shell/` (the Bash
-//!    guardian, when an activity lock is configured) and `invocation.json` (argv, capability, declared usage scope,
+//!    guardian, when a shell lock is configured) and `invocation.json` (argv, capability, declared usage scope,
 //!    environment policy) are written before the process starts;
 //! 2. the CLI runs with the prompt on stdin, its structured event stream in `stdout.jsonl` (the visible transcript of
 //!    every model message and tool call) and `TMPDIR` set to the call directory; it is supervised until it exits
@@ -101,7 +101,7 @@ const DISPATCH_RECORDS: [&str; 6] =
 
 /// How the provider starts the framework's structured local-tool server (stdio MCP) of a call: `program` with
 /// `arguments`, followed by the role's tool context and the call's `local-jobs` evidence directory. The composition root
-/// supplies it (earlier version: the running binary with `integrated-modular-mcp`).
+/// supplies it (in the earlier GenDB version: the running binary with `integrated-modular-mcp`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalToolServer {
     pub program: PathBuf,
@@ -125,8 +125,8 @@ pub struct ClaudeCode {
     version: String,
     inspection: Value,
     local_tool_server: LocalToolServer,
-    /// The run's activity lock when every Bash tool call takes its own lease.
-    activity_lock: Option<PathBuf>,
+    /// The host's shell lock (`HostLocks::shell_lock`) when every Bash tool call takes its own lease.
+    shell_lock: Option<PathBuf>,
     /// Declared by the prepared role context (`configure_context`); `None` = no local tools.
     local_tools: Option<LocalTools>,
     /// The most sub-agents the role allows at once (`context.author_subagents.max_concurrent`); `None` = no sub-agents.
@@ -170,7 +170,7 @@ impl ClaudeCode {
             version: inspected.version,
             inspection: inspected.record,
             local_tool_server,
-            activity_lock: None,
+            shell_lock: None,
             local_tools: None,
             subagents: None,
             executable_sha256,
@@ -206,6 +206,8 @@ impl ClaudeCode {
         let server = self.local_tools.as_ref().map(|tools| (&self.local_tool_server, tools.mcp_context.as_path()));
         records::write_json_atomic(&mcp_config, &launch::mcp_config(server, &local_jobs)).map_err(record_failure)?;
         let subagent_environment = self.subagents.map(|max| launch::subagent_environment(self.model, max)).unwrap_or_default();
+        // The pinned Rust toolchain first on the author's PATH (recorded as `<bin>:$PATH`).
+        let author_path = launch::author_path_first().map(|bin| bin.display().to_string());
         let argv = launch::arguments(&Launch {
             model: self.model,
             subagents: self.subagents.is_some(),
@@ -215,7 +217,7 @@ impl ClaudeCode {
             mcp_config: &mcp_config,
             local_tools: self.required_tools(),
         });
-        let shell = match &self.activity_lock {
+        let shell = match &self.shell_lock {
             Some(lock) => Some(
                 ActivityShell::install(call_dir, lock, request.limits.author_timeout_seconds).map_err(InvocationFailure::Launch)?,
             ),
@@ -230,7 +232,8 @@ impl ClaudeCode {
             tool_activity: shell.as_ref(),
             session_environment: json!({
                 "variables":author_session_environment(self.model).iter().map(|(name, value)| (name.to_string(), json!(value)))
-                    .chain(subagent_environment.iter().map(|(name, value)| (name.to_string(), json!(value)))).collect::<serde_json::Map<_, _>>(),
+                    .chain(subagent_environment.iter().map(|(name, value)| (name.to_string(), json!(value))))
+                    .chain(author_path.iter().map(|bin| ("PATH".to_string(), json!(format!("{bin}:$PATH"))))).collect::<serde_json::Map<_, _>>(),
                 "policy":"fresh task session: Claude Code auto-memory and auto-updater disabled; inherited authentication and permissions unchanged",
                 "executable_sha256":self.executable_sha256}),
         })
@@ -246,6 +249,9 @@ impl ClaudeCode {
             .envs(author_session_environment(self.model))
             .envs(subagent_environment.iter().map(|(name, value)| (*name, value.as_str())))
             .process_group(0);
+        if let Some(bin) = &author_path {
+            command.env("PATH", std::env::var("PATH").ok().filter(|p| !p.is_empty()).map_or_else(|| bin.clone(), |inherited| format!("{bin}:{inherited}")));
+        }
         if let Some(shell) = &shell {
             command.envs(shell.environment()).env_remove("CLAUDE_CODE_SHELL_PREFIX");
         }
@@ -506,10 +512,10 @@ impl AuthorTransport for ClaudeCode {
     fn tool_activity_lock(&mut self, path: &Path) -> Result<bool, String> {
         activity::check_shell_version(&self.version)?;
         if !path.is_absolute() {
-            return Err("absolute author activity lock required".into());
+            return Err("absolute author shell lock required".into());
         }
         activity::check_guardian_support()?;
-        self.activity_lock = Some(path.to_owned());
+        self.shell_lock = Some(path.to_owned());
         Ok(true)
     }
 

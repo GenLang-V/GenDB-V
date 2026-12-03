@@ -19,7 +19,8 @@
 //! child when the thread that started it ends, so also when the controller dies by SIGKILL):
 //! - the author provider: SIGINT (Claude Code then writes its terminal result, so the stopped call's usage is accounted
 //!   when the relaunch recovers the call), also as its death signal;
-//! - each worker child's `timeout`: SIGTERM (which `timeout` forwards to its process group), also as its death signal.
+//! - each worker child's `timeout`: SIGTERM (which `timeout` forwards to its process group), also as its death signal,
+//!   armed by the worker's guard ([`guarded`], [`guard_main`]: the same arming without a `fork` of the controller).
 //!
 //! **The stop** (the stop thread, on the first signal):
 //! 1. each owned group gets its signal; every other process of the controller outside an owned group's tree gets
@@ -168,6 +169,58 @@ pub fn die_with_controller(command: &mut Command, signal: libc::c_int) -> &mut C
             Ok(())
         })
     }
+}
+
+/// The flag of the worker subcommand that runs [`guard_main`]: `<gendb> worker --guard PID SIGNAL -- PROGRAM ARGS...`.
+pub const GUARD_FLAG: &str = "--guard";
+
+/// The command that starts `program` as [`die_with_controller`] arms a command, but without a `fork` of this process:
+/// `<executable> worker --guard <this pid> <signal> -- <program>` (add `program`'s arguments to it), where `executable`
+/// is the gendb executable (its `worker` subcommand runs [`guard_main`] for this flag).
+///
+/// Why: Rust's `Command` starts a child with `posix_spawn` (the kernel's `vfork`: no copy of this process's memory map)
+/// unless the command has a `pre_exec` closure, and [`die_with_controller`] adds one, so every such child copied the
+/// page tables of the controller's whole memory in `fork`, while the controller's other threads waited (so a worker
+/// child's time outside its calls grew with the controller's memory, for identical children, and every timed cell paid
+/// it). The guard is started without a closure; it arms the signal on itself and becomes `program` by `exec`, which
+/// keeps the signal armed (`PR_SET_PDEATHSIG` survives `execve`), its pid, its process group and its open descriptors.
+pub fn guarded(executable: &Path, signal: libc::c_int, program: &str) -> Command {
+    // SAFETY: getpid has no preconditions.
+    let controller = unsafe { libc::getpid() };
+    let mut command = Command::new(executable);
+    command.args([crate::worker::WORKER_SUBCOMMAND, GUARD_FLAG]).arg(controller.to_string()).arg(signal.to_string()).arg("--").arg(program);
+    command
+}
+
+/// The guard's body ([`guarded`]; `arguments`: the words after `--guard`, `PID SIGNAL -- PROGRAM ARGS...`): arm
+/// `PR_SET_PDEATHSIG` with `SIGNAL`, refuse to go on when the controller `PID` is no longer this process's parent (it
+/// ended before the signal was armed: exit 1), then replace this process by `PROGRAM ARGS` (searched in `PATH`). Exit 2
+/// for a usage error, 1 when the arming or the `exec` fails, each with its reason on stderr.
+pub fn guard_main(arguments: &[std::ffi::OsString]) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    let usage = || {
+        eprintln!("usage: gendb worker {GUARD_FLAG} PID SIGNAL -- PROGRAM [ARGS...]");
+        ExitCode::from(2)
+    };
+    let [controller, signal, separator, program, rest @ ..] = arguments else { return usage() };
+    let (Some(controller), Some(signal)) = (controller.to_str().and_then(|t| t.parse::<libc::pid_t>().ok()), signal.to_str().and_then(|t| t.parse::<libc::c_int>().ok())) else {
+        return usage();
+    };
+    if separator != "--" {
+        return usage();
+    }
+    // SAFETY: prctl with PR_SET_PDEATHSIG takes the signal number by value; getppid has no preconditions.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, signal as libc::c_ulong, 0, 0, 0) } != 0 {
+        eprintln!("gendb worker {GUARD_FLAG}: cannot arm the death signal: {}", std::io::Error::last_os_error());
+        return ExitCode::from(1);
+    }
+    if unsafe { libc::getppid() } != controller {
+        eprintln!("gendb worker {GUARD_FLAG}: the controller {controller} ended before this child started");
+        return ExitCode::from(1);
+    }
+    let error = Command::new(program).args(rest).exec();
+    eprintln!("gendb worker {GUARD_FLAG}: cannot run {}: {error}", program.to_string_lossy());
+    ExitCode::from(1)
 }
 
 /// Whether the controller is stopping (a stop signal arrived).
@@ -748,5 +801,36 @@ mod tests {
         assert!(owned_groups().contains_key(&999_999));
         drop(guard);
         assert!(!owned_groups().contains_key(&999_999));
+    }
+
+    /// Why the worker's guard ([`guarded`]): a command with a `pre_exec` closure (as [`die_with_controller`] adds) is
+    /// started by `fork`, which copies the page tables of the parent's whole memory; one without a closure is started by
+    /// `posix_spawn`, which does not. Measured from a parent holding `GENDB_SPAWN_TEST_GIB` GiB (default 4) of touched
+    /// memory: the median of 5 starts of `true` each way. Ignored: it allocates that memory (`-- --ignored`).
+    #[test]
+    #[ignore = "allocates GiB of memory; run with -- --ignored"]
+    fn a_child_without_a_closure_starts_without_copying_the_parents_memory() {
+        let gib: usize = std::env::var("GENDB_SPAWN_TEST_GIB").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let memory: Vec<u8> = vec![1; gib << 30];
+        let start = |closure: bool| {
+            let mut times: Vec<std::time::Duration> = (0..5)
+                .map(|_| {
+                    let mut command = Command::new("true");
+                    if closure {
+                        // SAFETY: an empty closure; it runs in the forked child before exec.
+                        unsafe { command.pre_exec(|| Ok(())) };
+                    }
+                    let started = Instant::now();
+                    command.status().unwrap();
+                    started.elapsed()
+                })
+                .collect();
+            times.sort();
+            times[2]
+        };
+        let (with_closure, without) = (start(true), start(false));
+        println!("a parent of {gib} GiB touched: a start with a pre_exec closure (fork) {with_closure:?}, without (posix_spawn) {without:?}");
+        assert!(memory.iter().step_by(4096).all(|&b| b == 1));
+        assert!(without * 3 < with_closure, "without a closure {without:?}, with {with_closure:?}");
     }
 }

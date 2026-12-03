@@ -9,9 +9,9 @@ use std::{fs, path::PathBuf, sync::Arc};
 /// A fresh, not yet existing path `$TMPDIR/gendb-storage-io-tests/<pid>-<nanos>-<n>`.
 fn scratch() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let lane = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required; /tmp is forbidden"));
-    assert!(!lane.starts_with("/tmp"), "TMPDIR must be a scratch directory, not /tmp");
-    let root = lane.join("gendb-storage-io-tests");
+    let tmpdir = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required; /tmp is forbidden"));
+    assert!(!tmpdir.starts_with("/tmp"), "TMPDIR must be a scratch directory, not /tmp");
+    let root = tmpdir.join("gendb-storage-io-tests");
     fs::create_dir_all(&root).unwrap();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -426,7 +426,7 @@ fn remaining_integer_widths_and_nonzero_null_payloads_roundtrip() {
 /// Controls: encoding views of the earlier GenDB version, a column-file type tag contradicting its declared field, and a sidecar binding
 /// with a (legacy) non-canonical `encoding` field are refused by execution mapping.
 #[test]
-fn execution_mapping_refuses_v7_encodings_and_contradicting_metadata() {
+fn execution_mapping_refuses_earlier_version_encodings_and_contradicting_metadata() {
     let path = scratch();
     SourceColumns::from_projected(vec![fixture()])
         .unwrap()
@@ -436,7 +436,7 @@ fn execution_mapping_refuses_v7_encodings_and_contradicting_metadata() {
     fs::write(path.join("decimal-views.json"), b"{}").unwrap();
     assert!(matches!(
         SourceColumns::map_archive(&path),
-        Err(StorageIoError::V7Only {
+        Err(StorageIoError::EarlierVersionOnly {
             file: "decimal-views.json",
             ..
         })

@@ -1,8 +1,8 @@
 //! The worker child process through its real entry: this test executable doubles as the worker
 //! (`<this test> worker REQUEST RESULT`, exactly the `gendb worker` contract, `worker::worker_main`).
 //!
-//! Always run: refusals the worker makes before opening anything (another build's identity, including the form of the earlier GenDB version;
-//! saved ABI v1/v2 requests; a request breaking the rules; a usage error).
+//! Always run: refusals the worker makes before opening anything (another build's identity, including the form of the
+//! earlier GenDB version; saved ABI v1/v2 requests; a request breaking the rules; a usage error).
 //!
 //! Saved replay (tiny inputs and saved SF1 records; set `GENDB_RUNTIME_SAVED_CHECK=<config.json>`; saved files are only
 //! read, every write goes to the config's `scratch`):
@@ -341,6 +341,9 @@ fn replay_tables_input(config: &Value, work: &Path) -> Value {
     );
     let result = spawn(&worker(), &work.join("build"), &request, TIMEOUT_SECONDS).unwrap();
     assert_eq!(result.observations[0].outcome.status, CallStatus::Ok);
+    // The child's allocator setting: the caller's GLIBC_TUNABLES when it sets one, else the framework's.
+    let expected = std::env::var(gendb_runtime::worker::MALLOC_TUNABLES_ENV).unwrap_or_else(|_| gendb_runtime::worker::CHILD_MALLOC_TUNABLES.into());
+    assert_eq!(result.malloc_tunables.as_deref(), Some(expected.as_str()));
     assert_parts_equal(&parts, &saved.join("parts"));
     json!({"column_rows": result.column_rows, "parts": result.parts, "equal_to_inline_build": true})
 }

@@ -8,10 +8,13 @@
 //! SQLSpec's `Constraint`. Declaration order is part of the identity: a key must precede a foreign key that references
 //! it, as in PostgreSQL.
 //!
-//! Trust. `user_declared` is the only mode: the declarations are the user's assumptions about the data, never checked
-//! against it (no scan, no hash) and never validated by PostgreSQL. GenDB checks their form only: the structural rules
-//! of [`IntegrityConstraints::validate`] before translation, the frontend's PostgreSQL DDL rules, and after translation
-//! one constraint per declaration and the CHECK subset ([`IntegrityConstraints::check_translation`]).
+//! Trust. `user_declared` is the only mode: the declarations are the user's assumptions about the data, which the
+//! proofs assume; PostgreSQL never validated them. Here GenDB checks their form only: the structural rules of
+//! [`IntegrityConstraints::validate`] before translation, the frontend's PostgreSQL DDL rules, and after translation
+//! one constraint per declaration and the CHECK subset ([`IntegrityConstraints::check_translation`]). When the data is
+//! loaded through a workload folder, GenDB also tests them once on the source files with DuckDB
+//! (`gendb_synthesis::workload_folder::data::constraint_validation`, setting `validate_constraints`, on by default): a
+//! test of those files that stops the run on a violation, not a proof, and it does not change the trust mode.
 //!
 //! CHECK subset. SQLSpec's CHECK meaning (`spec::constraints::check_row_holds`: the predicate is not `False` and raises
 //! no error) evaluates both operands of AND/OR (`spec::eval::eval_pred`), while PostgreSQL may skip one; and SQLSpec
@@ -29,7 +32,8 @@ use gendb_frontend::ast::{schema as ast_schema, Annotation, ColType, ConstraintD
 use gendb_storage::import::DatasetSpec;
 use serde::{Deserialize, Serialize};
 
-/// The only trust mode: the user declares the constraints; nothing checks them against the data.
+/// The only trust mode: the user declares the constraints and the proofs assume them (the load test of a workload folder
+/// is a test, not a proof).
 pub const USER_DECLARED: &str = "user_declared";
 
 /// The request field `integrity_constraints`.

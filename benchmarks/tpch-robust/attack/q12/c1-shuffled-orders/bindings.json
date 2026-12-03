@@ -1,0 +1,22 @@
+{
+ "queries": {
+  "Q12": [
+   {
+    "binding_id": "b0",
+    "arguments": [
+     "MAIL",
+     "SHIP",
+     "1994-01-01"
+    ]
+   },
+   {
+    "binding_id": "b1",
+    "arguments": [
+     "TRUCK",
+     "AIR",
+     "1997-01-01"
+    ]
+   }
+  ]
+ }
+}

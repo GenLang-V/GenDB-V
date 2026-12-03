@@ -475,63 +475,63 @@
       "workers": 1,
       "median_ns": 12559959000,
       "provenance": "<targets> Q01 v0 1 threads: the faster of DuckDB (21010.746) and Umbra (12559.959) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v0",
       "workers": 32,
       "median_ns": 803087000,
       "provenance": "<targets> Q01 v0 32 threads: the faster of DuckDB (847.277) and Umbra (803.087) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v0",
       "workers": 64,
       "median_ns": 683950000,
       "provenance": "<targets> Q01 v0 64 threads: the faster of DuckDB (683.95) and Umbra (875.415) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 1,
       "median_ns": 13101309000,
       "provenance": "<targets> Q01 v1 1 threads: the faster of DuckDB (20354.46) and Umbra (13101.309) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 32,
       "median_ns": 885831000,
       "provenance": "<targets> Q01 v1 32 threads: the faster of DuckDB (885.831) and Umbra (889.929) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 64,
       "median_ns": 931452000,
       "provenance": "<targets> Q01 v1 64 threads: the faster of DuckDB (931.452) and Umbra (1200.141) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 1,
       "median_ns": 15148406000,
       "provenance": "<targets> Q01 v2 1 threads: the faster of DuckDB (21327.146) and Umbra (15148.406) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 32,
       "median_ns": 752271000,
       "provenance": "<targets> Q01 v2 32 threads: the faster of DuckDB (752.271) and Umbra (826.186) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 64,
       "median_ns": 842925000,
       "provenance": "<targets> Q01 v2 64 threads: the faster of DuckDB (962.141) and Umbra (842.925) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      }
     ],
     "early_stop": {
@@ -609,63 +609,63 @@
       "workers": 1,
       "median_ns": 626061000,
       "provenance": "<targets> Q06 v0 1 threads: the faster of DuckDB (4327.832) and Umbra (626.061) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v0",
       "workers": 32,
       "median_ns": 45299000,
       "provenance": "<targets> Q06 v0 32 threads: the faster of DuckDB (247.036) and Umbra (45.299) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v0",
       "workers": 64,
       "median_ns": 72139000,
       "provenance": "<targets> Q06 v0 64 threads: the faster of DuckDB (150.438) and Umbra (72.139) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 1,
       "median_ns": 629053000,
       "provenance": "<targets> Q06 v1 1 threads: the faster of DuckDB (4029.987) and Umbra (629.053) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 32,
       "median_ns": 46143000,
       "provenance": "<targets> Q06 v1 32 threads: the faster of DuckDB (237.673) and Umbra (46.143) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 64,
       "median_ns": 80155000,
       "provenance": "<targets> Q06 v1 64 threads: the faster of DuckDB (152.793) and Umbra (80.155) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 1,
       "median_ns": 626370000,
       "provenance": "<targets> Q06 v2 1 threads: the faster of DuckDB (3873.237) and Umbra (626.37) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 32,
       "median_ns": 45092000,
       "provenance": "<targets> Q06 v2 32 threads: the faster of DuckDB (220.85) and Umbra (45.092) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 64,
       "median_ns": 72011000,
       "provenance": "<targets> Q06 v2 64 threads: the faster of DuckDB (142.382) and Umbra (72.011) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      }
     ],
     "early_stop": {
@@ -732,63 +732,63 @@
       "workers": 1,
       "median_ns": 1280363000,
       "provenance": "<targets> Q11 v0 1 threads: the faster of DuckDB (1891.86) and Umbra (1280.363) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v0",
       "workers": 32,
       "median_ns": 135455000,
       "provenance": "<targets> Q11 v0 32 threads: the faster of DuckDB (315.679) and Umbra (135.455) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v0",
       "workers": 64,
       "median_ns": 214696000,
       "provenance": "<targets> Q11 v0 64 threads: the faster of DuckDB (302.944) and Umbra (214.696) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 1,
       "median_ns": 1296169000,
       "provenance": "<targets> Q11 v1 1 threads: the faster of DuckDB (1896.771) and Umbra (1296.169) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 32,
       "median_ns": 138825000,
       "provenance": "<targets> Q11 v1 32 threads: the faster of DuckDB (404.578) and Umbra (138.825) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v1",
       "workers": 64,
       "median_ns": 235937000,
       "provenance": "<targets> Q11 v1 64 threads: the faster of DuckDB (329.642) and Umbra (235.937) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 1,
       "median_ns": 1296007000,
       "provenance": "<targets> Q11 v2 1 threads: the faster of DuckDB (1776.658) and Umbra (1296.007) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 32,
       "median_ns": 136968000,
       "provenance": "<targets> Q11 v2 32 threads: the faster of DuckDB (329.532) and Umbra (136.968) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      },
      {
       "binding": "v2",
       "workers": 64,
       "median_ns": 199459000,
       "provenance": "<targets> Q11 v2 64 threads: the faster of DuckDB (291.76) and Umbra (199.459) ms, untuned, TPC-H keys declared",
-      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution including result fetch"
+      "timing_scope": "median of 3 hot runs after 1 warm run, wall clock of query execution"
      }
     ],
     "early_stop": {

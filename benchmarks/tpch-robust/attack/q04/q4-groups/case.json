@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 4505,
+ "trial_bytes": 60000000,
+ "data_bytes": 2000000000,
+ "note": {
+  "weakness": "o_orderpriority with very many distinct values (about 160K in one window): the incumbent sorts the result rows with the framework's insertion sort (quadratic in the groups: ~10^10 comparisons); every task builds a table of nearly all its rows' groups, the last merge round and the final sort and row building run on one thread",
+  "where": [
+   "verus/src/agent/output.rs:order_table",
+   "verus/src/agent/plan.rs:merge_tables",
+   "verus/src/agent/output.rs:finalize"
+  ],
+  "why": "o_orderpriority is free text; nothing bounds its distinct values (a label per customer, campaign or contract). 2 GB (~4.4M orders, ~18M lines) gives ~160K window orders with ~160K distinct priorities: enough that a quadratic sort cannot finish in the call limit, and that serial merge/sort work shows against 32 workers."
+ }
+}

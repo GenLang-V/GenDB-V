@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 20000000,
+ "data_bytes": 3600000000,
+ "note": {
+  "weakness": "orders not stored in key order (dense keys 1..N in shuffled rows), lineitem in random order, skewed fan-out (most orders 0-3 lines, 0.2% with 50-600 lines)",
+  "where": [
+   "verus/src/agent/scan.rs:654 dbgen_row",
+   "verus/src/agent/scan.rs:703 order_scan",
+   "verus/src/agent/scan.rs:765 order_prios"
+  ],
+  "why": "a database loaded in parts or rewritten keeps no key order; dense keys are the most common key assignment. The incumbent's dbgen row guess misses for every key and its linear-search fallback costs O(orders) per qualifying line. ~4 GB of text gives ~19M orders / ~40M lines: the orders key column (150 MB) and lineitem date columns (480 MB) are far beyond the 22 MB L3, so the lookups and the scan run from memory as on the given data"
+ }
+}

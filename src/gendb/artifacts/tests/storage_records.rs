@@ -1,5 +1,5 @@
-//! Record rules of storage packages, stored assets in the library and query packages over stored data (entry v4, and
-//! entry v5 under declared integrity constraints), on fixture build records (no Verus run: the build output is a
+//! Record rules of storage packages, stored assets in the library and query packages over stored data (entry v6, and
+//! entry v7 under declared integrity constraints), on fixture build records (no Verus run: the build output is a
 //! fixture JSON reporting a complete verification).
 
 mod common;
@@ -13,9 +13,11 @@ use std::path::{Path, PathBuf};
 const COMPLETE: &str = "{\"verification-results\":{\"success\":true,\"verified\":12,\"errors\":0,\"is-verifying-entire-crate\":true,\"encountered-error\":false,\"encountered-vir-error\":false}}";
 const STORAGE_ENTRY: &str = "// FRAMEWORK FILE: the fixed storage entry (identity `gendb-verus-storage-entry-v1`)\npub proof fn theorem_storage_built() {}\npub proof fn theorem_storage_build_total() {}\n";
 const STORAGE_ENTRY_V2: &str = "// FRAMEWORK FILE: the fixed storage entry v2 (identity `gendb-verus-storage-entry-v2`)\npub proof fn theorem_storage_built() {}\npub proof fn theorem_storage_build_total() {}\n";
-const QUERY_ENTRY: &str = "// FRAMEWORK FILE: the fixed query entry v4 (identity `gendb-verus-entry-v4`)\npub proof fn theorem_end_to_end() {}\npub proof fn corollary_inside_capacity() {}\n";
-const QUERY_ENTRY_V5: &str = "// FRAMEWORK FILE: the fixed query entry v5 (identity `gendb-verus-entry-v5`)\npub proof fn theorem_end_to_end() {}\npub proof fn corollary_inside_capacity() {}\n";
+const QUERY_ENTRY: &str = "// FRAMEWORK FILE: the fixed query entry v6 (identity `gendb-verus-entry-v6`)\npub proof fn theorem_end_to_end() {}\npub proof fn corollary_inside_capacity() {}\n";
+const QUERY_ENTRY_V5: &str = "// FRAMEWORK FILE: the fixed query entry v7 (identity `gendb-verus-entry-v7`)\npub proof fn theorem_end_to_end() {}\npub proof fn corollary_inside_capacity() {}\n";
 const QUERY_RS: &str = "//! SELECT x FROM t WHERE x < $1\nuse crate::schema::schema_spec;\nMEANING x < ps[0]\n";
+/// The fixture declaration module: one spec function and one generated proof in the generator's layout.
+const DECLARATION: &str = "pub open spec fn stored_table_t0() -> nat {\n    0\n}\n\npub proof fn lemma_stored_relations(db: Database)\n    ensures stored_table_t0() == 0,\n{\n    lemma_declared_schema();\n}\n";
 
 /// The shared closure files of storage `s` (library, schema, declaration, interface) and their fixture texts.
 fn shared(interface: &str, schema: &str) -> Vec<(String, String)> {
@@ -25,7 +27,7 @@ fn shared(interface: &str, schema: &str) -> Vec<(String, String)> {
         ("gendb_entry/stored.rs", "STORED"),
         ("schema.rs", schema),
         ("stores/s/mod.rs", "pub mod declaration;\npub mod interface;\n"),
-        ("stores/s/declaration.rs", "DECLARATION t: 0, 2"),
+        ("stores/s/declaration.rs", DECLARATION),
         ("stores/s/interface/mod.rs", interface),
     ]
     .into_iter()
@@ -220,8 +222,9 @@ fn storage_packages_and_library_assets() {
     assert!(storage_asset_directory(&moved, &found).unwrap().join("parts.json").is_file());
 }
 
-/// A query package over stored data is admitted only with admitted storages whose closure it carries byte for byte,
-/// with the same check configuration, and whose composition rule passes; it is then found by its key v2.
+/// A query package over stored data is admitted only with admitted storages whose closure it carries byte for byte (up
+/// to the bodies of generated proofs: `identity_form`), with the same check configuration, and whose composition rule
+/// passes; it is then found by its key v2.
 #[test]
 fn query_packages_compose_only_with_their_storages_closure() {
     let dir = common::scratch_dir("query-v4-records");
@@ -255,7 +258,7 @@ fn query_packages_compose_only_with_their_storages_closure() {
         .map_err(|e| e.to_string())?;
         let package = store
             .put(1, VERUS_QUERY_PACKAGE_V3_KIND, &VerusQueryPackageV3 {
-                statement, claim, entry_identity: VERUS_ENTRY_V4_IDENTITY.into(), build, storage_uses: uses.clone(),
+                statement, claim, entry_identity: VERUS_ENTRY_V6_IDENTITY.into(), build, storage_uses: uses.clone(),
                 implementations: vec![], abi_version: 4, workers: (1, 64), tcb,
             })
             .unwrap();
@@ -275,6 +278,10 @@ fn query_packages_compose_only_with_their_storages_closure() {
     changed_dependency[0].1 = "SPEC CHANGED".into();
     let changed_dependency = query_crate(&dir.join("query-dependency"), changed_dependency);
     assert!(admit(&changed_dependency, "pinned", accept).unwrap_err().contains("spec/value.rs of storage s"));
+    let mut changed_statement = shared("INTERFACE v1", "SCHEMA");
+    changed_statement[5].1 = DECLARATION.replace("ensures stored_table_t0() == 0,", "ensures stored_table_t0() == 1,");
+    let changed_statement = query_crate(&dir.join("query-statement"), changed_statement);
+    assert!(admit(&changed_statement, "pinned", accept).unwrap_err().contains("stores/s/declaration.rs of storage s is missing from the query build or differs"));
     assert!(admit(&good, "another toolchain", accept).unwrap_err().contains("another toolchain or configuration"));
     let refuse: CompositionRule<'_> = &|c| Err(format!("fixture rule refuses {}", c.name));
     assert!(admit(&good, "pinned", refuse).unwrap_err().contains("fixture rule refuses s"));
@@ -286,6 +293,13 @@ fn query_packages_compose_only_with_their_storages_closure() {
     let v1_key = VerusStatementKeyV1 { frontend_identity: key.frontend_identity.clone(), meaning: key.statement.clone(), free: key.free.clone(), output: key.output.clone() };
     assert_ne!(v1_key.identity().unwrap(), statement, "keys v1 and v2 never share a stream");
     assert!(resolve_package_v3(&store, v1_key.identity().unwrap()).unwrap().is_none());
+
+    // A query build whose declaration module differs from the storage build's only in a generated proof's body carries
+    // the closure: the same identity form (both bodies are verified by Verus, each in its own crate).
+    let mut changed_proof = shared("INTERFACE v1", "SCHEMA");
+    changed_proof[5].1 = DECLARATION.replace("    lemma_declared_schema();\n", "    hide(cols_in_table);\n    lemma_declared_schema();\n");
+    assert_ne!(changed_proof[5].1, DECLARATION);
+    admit(&query_crate(&dir.join("query-proof"), changed_proof), "pinned", accept).unwrap();
 }
 
 /// A key that declares integrity constraints is proved with entry v5 and a build carrying the key's
@@ -312,7 +326,7 @@ fn declared_constraints_fix_the_entry_and_module_of_a_package() {
         constraints: None,
     };
     let declared_key = VerusStatementKeyV2 { constraints: Some("CONSTRAINTS t: PRIMARY KEY (x)".into()), ..plain_key.clone() };
-    assert_eq!((query_entry_identity(&plain_key), query_entry_identity(&declared_key)), (VERUS_ENTRY_V4_IDENTITY, VERUS_ENTRY_V5_IDENTITY));
+    assert_eq!((query_entry_identity(&plain_key), query_entry_identity(&declared_key)), (VERUS_ENTRY_V6_IDENTITY, VERUS_ENTRY_V7_IDENTITY));
     let plain = publish_statement_key_v2(&store, &plain_key).unwrap();
     let declared = publish_statement_key_v2(&store, &declared_key).unwrap();
     let uses = vec![VerusStorageUseV1 { name: "s".into(), package: storage_id }];
@@ -340,25 +354,25 @@ fn declared_constraints_fix_the_entry_and_module_of_a_package() {
     let refused = |crate_: &Crate, statement, entry| admit(crate_, statement, entry, &crate_.framework()).unwrap_err();
 
     // The assumption dropped: entry v4 for a constrained key (with or without the module), or the module missing.
-    assert!(refused(&crate_of("v4-module", QUERY_ENTRY, module), declared, VERUS_ENTRY_V4_IDENTITY).contains("not the fixed entry gendb-verus-entry-v5"));
-    assert!(refused(&crate_of("v5-no-module", QUERY_ENTRY_V5, None), declared, VERUS_ENTRY_V5_IDENTITY).starts_with("declared_constraints_missing"));
+    assert!(refused(&crate_of("v4-module", QUERY_ENTRY, module), declared, VERUS_ENTRY_V6_IDENTITY).contains("not the fixed entry gendb-verus-entry-v7"));
+    assert!(refused(&crate_of("v5-no-module", QUERY_ENTRY_V5, None), declared, VERUS_ENTRY_V7_IDENTITY).starts_with("declared_constraints_missing"));
     // The assumption added: entry v5 or the module for an unconstrained key.
-    assert!(refused(&crate_of("v5-plain", QUERY_ENTRY_V5, None), plain, VERUS_ENTRY_V5_IDENTITY).contains("not the fixed entry gendb-verus-entry-v4"));
-    assert!(refused(&crate_of("v4-extra-module", QUERY_ENTRY, module), plain, VERUS_ENTRY_V4_IDENTITY).starts_with("declared_constraints_unexpected"));
+    assert!(refused(&crate_of("v5-plain", QUERY_ENTRY_V5, None), plain, VERUS_ENTRY_V7_IDENTITY).contains("not the fixed entry gendb-verus-entry-v6"));
+    assert!(refused(&crate_of("v4-extra-module", QUERY_ENTRY, module), plain, VERUS_ENTRY_V6_IDENTITY).starts_with("declared_constraints_unexpected"));
     // Another declaration list than the key's.
-    assert!(refused(&crate_of("v5-other", QUERY_ENTRY_V5, Some("CONSTRAINTS t: UNIQUE (x)")), declared, VERUS_ENTRY_V5_IDENTITY).contains("not the statement key's declared constraints"));
+    assert!(refused(&crate_of("v5-other", QUERY_ENTRY_V5, Some("CONSTRAINTS t: UNIQUE (x)")), declared, VERUS_ENTRY_V7_IDENTITY).contains("not the statement key's declared constraints"));
     // At admission: a package naming entry v4 for the constrained key, and a fresh generation without the module.
-    assert!(refused(&v5, declared, VERUS_ENTRY_V4_IDENTITY).contains("not the admitted format of its statement key"));
+    assert!(refused(&v5, declared, VERUS_ENTRY_V6_IDENTITY).contains("not the admitted format of its statement key"));
     let without_module: Vec<(&str, &str)> = v5.framework().into_iter().filter(|(path, _)| *path != "gendb_constraints.rs").collect();
-    assert!(admit(&v5, declared, VERUS_ENTRY_V5_IDENTITY, &without_module).unwrap_err().starts_with("declared_constraints_missing"));
+    assert!(admit(&v5, declared, VERUS_ENTRY_V7_IDENTITY, &without_module).unwrap_err().starts_with("declared_constraints_missing"));
     assert!(resolve_package_v4(&store, declared).unwrap().is_none());
 
-    let admitted = admit(&v5, declared, VERUS_ENTRY_V5_IDENTITY, &v5.framework()).unwrap();
+    let admitted = admit(&v5, declared, VERUS_ENTRY_V7_IDENTITY, &v5.framework()).unwrap();
     let resolved = resolve_package_v4(&store, declared).unwrap().unwrap();
-    assert_eq!((resolved.admission_id, resolved.package.entry_identity.as_str()), (admitted, VERUS_ENTRY_V5_IDENTITY));
-    assert_eq!(resolved.claim.entry_identity, VERUS_ENTRY_V5_IDENTITY);
+    assert_eq!((resolved.admission_id, resolved.package.entry_identity.as_str()), (admitted, VERUS_ENTRY_V7_IDENTITY));
+    assert_eq!(resolved.claim.entry_identity, VERUS_ENTRY_V7_IDENTITY);
     assert!(resolve_package_v4(&store, plain).unwrap().is_none(), "the constrained package is on its own key's stream only");
-    let plain_admitted = admit(&crate_of("v4", QUERY_ENTRY, None), plain, VERUS_ENTRY_V4_IDENTITY, &crate_of("v4-fresh", QUERY_ENTRY, None).framework()).unwrap();
+    let plain_admitted = admit(&crate_of("v4", QUERY_ENTRY, None), plain, VERUS_ENTRY_V6_IDENTITY, &crate_of("v4-fresh", QUERY_ENTRY, None).framework()).unwrap();
     assert_eq!(resolve_package_v4(&store, plain).unwrap().unwrap().admission_id, plain_admitted);
     assert_eq!(resolve_package_v4(&store, declared).unwrap().unwrap().admission_id, admitted, "each key keeps its own package");
 }
@@ -434,11 +448,11 @@ fn constraint_dependent_storages_record_and_compose_only_with_their_set() {
         let admission = VerusPackageAdmissionV2 { package, gate_identity: "g".into(), qualification_evidence: vec![evidence], assets: vec![] };
         admit_package_v4(&store, &admission, &crate_.framework(), &|_| Ok(())).map_err(|e| e.to_string())
     };
-    let refused = admit("q-v4", None, QUERY_ENTRY, VERUS_ENTRY_V4_IDENTITY).unwrap_err();
+    let refused = admit("q-v4", None, QUERY_ENTRY, VERUS_ENTRY_V6_IDENTITY).unwrap_err();
     assert!(refused.starts_with("storage_assumes_declared_constraints: storage s assumes") && refused.ends_with("this run declares none"), "{refused}");
-    let refused = admit("q-v5-other", Some(OTHER), QUERY_ENTRY_V5, VERUS_ENTRY_V5_IDENTITY).unwrap_err();
+    let refused = admit("q-v5-other", Some(OTHER), QUERY_ENTRY_V5, VERUS_ENTRY_V7_IDENTITY).unwrap_err();
     assert!(refused.starts_with("storage_assumes_declared_constraints") && refused.contains("other constraints"), "{refused}");
-    admit("q-v5", Some(MODULE), QUERY_ENTRY_V5, VERUS_ENTRY_V5_IDENTITY).unwrap();
+    admit("q-v5", Some(MODULE), QUERY_ENTRY_V5, VERUS_ENTRY_V7_IDENTITY).unwrap();
 }
 
 /// One builder per key across concurrent callers (threads holding separate lock descriptions, as processes do): four

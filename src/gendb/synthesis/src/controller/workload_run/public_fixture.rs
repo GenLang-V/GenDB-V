@@ -1,7 +1,7 @@
 //! The public fixture integration of the storage-aware path: one `run_workload` of the public controller with the
 //! workload storage phase and two query sessions, then the serving route, over a tiny Parquet dataset.
 //!
-//! The authors are scripted FIXTURE REPLAYS, not synthesis: they copy S1's hand-written framework test sources
+//! The authors are scripted FIXTURE REPLAYS, not synthesis: they copy the hand-written framework test sources
 //! (`verification/tests/fixtures/verus_storage`: storage `sensor_days` with a zone map of `day`, and a query over it)
 //! into their workspaces and drive the normal tools through the session socket as an author would. Everything else is
 //! the product path: request, preparation, preflight, roles, freeze, Verus, storage publication and asset build,
@@ -47,8 +47,8 @@ use gendb_verification::admission::IntegrityConstraints;
 use std::fs;
 use std::sync::Arc;
 
-/// S1's framework test fixture sources.
-fn fixture(name: &str) -> String {
+/// The framework test fixture sources (also the designed-storage step fixture's, `step_fixture`).
+pub(super) fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../verification/tests/fixtures/verus_storage").join(name);
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
@@ -117,19 +117,19 @@ fn session_limits() -> Limits {
     Limits { max_iterations: 1, max_cost_usd: Money::UNSET, author_timeout_seconds: 3600, ..limits() }
 }
 
-/// The storage crate of `sensor_days` (S1's fixture interface and builder, with zone-map blocks of `block` rows; the
+/// The storage crate of `sensor_days` (the fixture interface and builder, with zone-map blocks of `block` rows; the
 /// fixture's proofs are generic in the block size) and its manifest under `dir`, storing `columns` of `sensor`: the
 /// manifest path relative to the workspace.
-fn write_storage(workspace: &Path, dir: &str, columns: &[&str], block: usize) -> String {
+pub(super) fn write_storage(workspace: &Path, dir: &str, columns: &[&str], block: usize) -> String {
     let base = workspace.join(dir);
     let interface = fixture("interface.rs");
     let fixed = "pub const BLOCK: usize = 2;";
-    assert!(interface.contains(fixed), "S1's interface fixture defines BLOCK");
+    assert!(interface.contains(fixed), "the interface fixture defines BLOCK");
     write_file(&base.join("crate/src/stores/sensor_days/interface/mod.rs"), &interface.replace(fixed, &format!("pub const BLOCK: usize = {block};")));
     write_file(&base.join("crate/src/builder/mod.rs"), &fixture("builder.rs"));
     let manifest = json!({"format_version":1,"name":"sensor_days","crate_dir":"crate","tables":[{"table":"sensor","columns":columns}],
         "parts":["block_min_day (Date32 per block)","block_max_day (Date32 per block)","id per row","reading coefficient (scale 2) per row","day (Date32) per row"],
-        "layout":{"summary":format!("S1 framework test fixture: canonical row order with a zone map of day over blocks of {block} rows"),"units":format!("rows, blocks of {block} rows, Date32 days"),"choice":"fixture replay (not synthesized): exercises block skipping"},
+        "layout":{"summary":format!("framework test fixture: canonical row order with a zone map of day over blocks of {block} rows"),"units":format!("rows, blocks of {block} rows, Date32 days"),"choice":"fixture replay (not synthesized): exercises block skipping"},
         "modules":[{"file":"stores/sensor_days/interface/mod.rs","role":"interface","items":["represents","blocks_before"]},{"file":"builder/mod.rs","role":"builder","items":["build"]}],
         "notes":"copied from verification/tests/fixtures/verus_storage by the scripted fixture author"});
     let path = format!("{dir}/verus-storage.json");
@@ -156,7 +156,7 @@ enum Script {
     DeclaredQuery,
 }
 
-/// S1's builder made a storage entry v2 builder (T3's framework fixture variant): it requires the entry's
+/// The fixture builder made a storage entry v2 builder (the integrity-constraint fixture variant): it requires the entry's
 /// `source_witnessed` and calls the appended witnessed-key lemma.
 fn witnessed_builder() -> String {
     let edits = [
@@ -166,13 +166,13 @@ fn witnessed_builder() -> String {
     ];
     let mut builder = fixture("builder.rs");
     for (from, to) in edits {
-        assert!(builder.contains(from), "S1's builder fixture has {from:?}");
+        assert!(builder.contains(from), "the builder fixture has {from:?}");
         builder = builder.replace(from, to);
     }
     format!("{builder}{}", declared_lemma("witnessed_key.rs"))
 }
 
-/// A T2/T3 declared-key lemma fixture under [`declared_constraints`]: sensor declares three constraints (its PRIMARY
+/// A declared-key lemma fixture under [`declared_constraints`]: sensor declares three constraints (its PRIMARY
 /// KEY first), where the lemma fixtures were written for its key alone.
 fn declared_lemma(name: &str) -> String {
     let (one, three) = ("declared_schema()[1].constraints.len() == 1", "declared_schema()[1].constraints.len() == 3");
@@ -261,7 +261,7 @@ impl FixtureReplayAuthor {
         records::write_new_json(&request.call_dir.join("fixture-jobs.json"), &jobs).map_err(|e| e.to_string())?;
         Ok(CandidateSubmission {
             candidate_manifest: manifest.into(),
-            rationale: "fixture replay of S1's hand-written framework test sources (not synthesis)".into(),
+            rationale: "fixture replay of the hand-written framework test sources (not synthesis)".into(),
             data_access_analysis: "zone map of day: the reader requests only blocks that can hold rows before the bound".into(),
         })
     }
@@ -298,7 +298,7 @@ impl AuthorTransport for FixtureReplayAuthor {
 
 pub(super) fn request(root: &Path, dataset: DatasetSpec) -> WorkloadRequest {
     let sql = fixture("query.sql");
-    let query = |max: &str| QueryRequest { name: None, sql: sql.clone(), limits: session_limits(), parameters: parameters(max), test_bindings: vec![], arguments: vec![], objective: Default::default(), preflight_from: None, reselect_from: None, continue_from: None };
+    let query = |max: &str| QueryRequest { name: None, sql: sql.clone(), limits: session_limits(), parameters: parameters(max), test_bindings: vec![], arguments: vec![], objective: Default::default(), preflight_from: None, reselect_from: None, continue_from: None, cases_from: None, findings: None };
     // Targets far above any fixture time (fixture provenance), so the one submission meets the 5x stop everywhere.
     let target = |binding: &str, workers: usize| json!({"binding":binding,"workers":workers,"median_ns":1_000_000_000_000u64,"provenance":"public fixture: not a measured system","timing_scope":"fixture"});
     let timed = serde_json::from_value(json!({"kind":"execution_time",
@@ -325,6 +325,7 @@ pub(super) fn request(root: &Path, dataset: DatasetSpec) -> WorkloadRequest {
         integrity_constraints: None,
         validation: Default::default(),
         engine: None,
+        cases: None,
     }
 }
 
@@ -503,7 +504,7 @@ fn files_named(dir: &Path, name: &str) -> Vec<PathBuf> {
 async fn public_controller_serves_declared_constraints_only_to_their_requests() {
     use crate::storage::catalog;
     use gendb_artifacts::ObjectStore;
-    use gendb_artifacts::verus::{VERUS_ENTRY_V5_IDENTITY, VERUS_STORAGE_ENTRY_V2_IDENTITY};
+    use gendb_artifacts::verus::{VERUS_ENTRY_V7_IDENTITY, VERUS_STORAGE_ENTRY_V2_IDENTITY};
     use gendb_frontend::parser::SqlParser;
     use gendb_runtime::serve::{AdmittedPackage, DeclaredConstraints, admitted_package};
     use gendb_storage::import::PreparedSource;
@@ -540,7 +541,7 @@ async fn public_controller_serves_declared_constraints_only_to_their_requests() 
     let preflight: Value = records::read_json(&run.join("queries/query-0000/verus-preflight/preflight.json")).unwrap();
     let check = &preflight["framework_check"];
     assert_eq!((check["entry_identity"].as_str(), check["outcome"].as_str(), preflight["constraints_assumed"].as_bool()),
-        (Some(VERUS_ENTRY_V5_IDENTITY), Some("verified"), Some(true)), "{preflight}");
+        (Some(VERUS_ENTRY_V7_IDENTITY), Some("verified"), Some(true)), "{preflight}");
     assert!(check["files"].as_array().unwrap().iter().any(|f| f == "gendb_constraints.rs"), "{check}");
     let certification = &preflight["tiny_cases"]["certification"];
     assert!(certification["certified_with_rows"].as_u64().unwrap() > 0 && preflight["warnings"] == json!([]), "{preflight}");
@@ -558,7 +559,7 @@ async fn public_controller_serves_declared_constraints_only_to_their_requests() 
     }
     let fixed_entry = files_named(&query_author, "query_entry.rs").into_iter().find(|p| p.parent().is_some_and(|d| d.ends_with("fixed"))).expect("the fixed query entry");
     let query_entry = fs::read_to_string(fixed_entry).unwrap();
-    assert!(query_entry.contains(VERUS_ENTRY_V5_IDENTITY) && query_entry.contains("constraints_hold(declared_db(db))"), "the query author's fixed entry is v5");
+    assert!(query_entry.contains(VERUS_ENTRY_V7_IDENTITY) && query_entry.contains("constraints_hold(declared_db(db))"), "the query author's fixed entry is v7");
 
     // The workload storage: tools checked and built it (tiny builds over certified cases); admitted under entry v2
     // with exactly this declaration list.
@@ -576,7 +577,7 @@ async fn public_controller_serves_declared_constraints_only_to_their_requests() 
     // The query: admitted under entry v5 over that storage, found by the constrained key only.
     assert_eq!(summary["queries"][0]["resolution"]["status"], "verified_package_served", "{summary}");
     let Some(AdmittedPackage::StoredDataV4 { resolved, constraints, .. }) = admitted_package(&store, &declared.instance).unwrap() else { panic!("no v4 package for the declared statement") };
-    assert_eq!((resolved.package.entry_identity.as_str(), constraints), (VERUS_ENTRY_V5_IDENTITY, DeclaredConstraints::Assumed { digest }));
+    assert_eq!((resolved.package.entry_identity.as_str(), constraints), (VERUS_ENTRY_V7_IDENTITY, DeclaredConstraints::Assumed { digest }));
     assert_eq!(resolved.package.storage_uses.iter().map(|u| u.package).collect::<Vec<_>>(), vec![storage_id]);
     assert!(admitted_package(&store, &default.instance).unwrap().is_none(), "no package serves the statement without declarations");
 

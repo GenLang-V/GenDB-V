@@ -1,6 +1,7 @@
-//! Source data facts, computed once while a capture is prepared: per captured column its row and
-//! NULL counts, minimum and maximum, an estimated distinct count, sortedness, and for integer columns the value range and
-//! key density (estimated distinct values per value in `[min, max]`).
+//! Source data facts, computed once while a capture is prepared: per captured column its row and NULL counts, minimum
+//! and maximum, an estimated distinct count, sortedness, its runs in row order (maximal non-decreasing runs, and
+//! maximal runs of one value), and for integer columns the value range and key density (estimated distinct values per
+//! value in `[min, max]`). Format 2 added the runs; a format 1 file reads without them.
 //!
 //! When: right after the import or extension writes the newly captured columns, over exactly those columns, while
 //! their pages are hot; a reused capture copies its base's facts, an extension merges the base's facts with the new
@@ -22,6 +23,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// File name of the facts, in a prepared root.
 pub const DATA_FACTS_FILE: &str = "data-facts.json";
+/// The format the facts are written in (2: with the runs; 1: without them).
+pub const DATA_FACTS_FORMAT: u32 = 2;
 /// Longest prefix of a text bound reported.
 pub const TEXT_BOUND_BYTES: usize = 48;
 const HLL_BITS: u32 = 14;
@@ -43,6 +46,14 @@ pub struct ColumnFacts {
     pub sorted: String,
     /// Fraction of adjacent non-NULL pairs in non-decreasing order.
     pub ascending_pair_fraction: f64,
+    /// Maximal non-decreasing runs of the non-NULL values in row order (strict decreases + 1; 0 without a value).
+    /// Absent where format 1 recorded the column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ascending_runs: Option<u64>,
+    /// Maximal runs of one value among the non-NULL values in row order (changes of value + 1; 0 without a value): equal
+    /// to the distinct count when every value lies in one block. Absent where format 1 recorded the column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_runs: Option<u64>,
     /// Integer columns: `max - min + 1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_range: Option<String>,
@@ -81,7 +92,7 @@ impl DataFacts {
         columns.extend(added);
         columns.sort_by(|a, b| (&a.table, a.ordinal).cmp(&(&b.table, b.ordinal)));
         let path = root.join(DATA_FACTS_FILE);
-        let bytes = serde_json::to_vec_pretty(&DataFacts { format_version: 1, columns }).map_err(|e| ImportError::prepared(&path, e.to_string()))?;
+        let bytes = serde_json::to_vec_pretty(&DataFacts { format_version: DATA_FACTS_FORMAT, columns }).map_err(|e| ImportError::prepared(&path, e.to_string()))?;
         std::fs::write(&path, bytes).map_err(ImportError::file(&path))
     }
 }
@@ -173,6 +184,18 @@ impl<T: PartialOrd + Clone> Running<T> {
         if self.pairs == 0 { 1.0 } else { self.ascending_pairs as f64 / self.pairs as f64 }
     }
 
+    /// Maximal non-decreasing runs: one per strict decrease, plus the first (0 without a value).
+    fn ascending_runs(&self) -> u64 {
+        if self.previous.is_none() { 0 } else { self.pairs - self.ascending_pairs + 1 }
+    }
+
+    /// Maximal runs of one value: one per change of value, plus the first (0 without a value). A pair is counted in both
+    /// `ascending_pairs` (`<=`) and `descending_pairs` (`>=`) exactly when its values are equal, so the pairs of equal
+    /// values are `ascending_pairs + descending_pairs - pairs`.
+    fn value_runs(&self) -> u64 {
+        if self.previous.is_none() { 0 } else { self.pairs - (self.ascending_pairs + self.descending_pairs - self.pairs) + 1 }
+    }
+
     /// HyperLogLog estimate with the small-range (linear counting) correction.
     fn distinct(&self) -> u64 {
         let m = (1u64 << HLL_BITS) as f64;
@@ -208,7 +231,8 @@ unsafe fn column_facts(table: &str, column: &str, ordinal: usize, c: &NativeColu
     let n = rows as usize;
     let valid = |i: usize| c.validity.is_null() || unsafe { *c.validity.add(i) } != 0;
     let nulls = (0..n).filter(|&i| !valid(i)).count() as u64;
-    let base = |native: &str, min: Value, max: Value, distinct: u64, sorted: &str, ascending: f64| ColumnFacts {
+    // `runs`: the column's ascending runs and value runs.
+    let base = |native: &str, min: Value, max: Value, distinct: u64, sorted: &str, ascending: f64, runs: (u64, u64)| ColumnFacts {
         table: table.into(),
         column: column.into(),
         ordinal,
@@ -220,13 +244,16 @@ unsafe fn column_facts(table: &str, column: &str, ordinal: usize, c: &NativeColu
         distinct_estimate: distinct,
         sorted: sorted.into(),
         ascending_pair_fraction: ascending,
+        ascending_runs: Some(runs.0),
+        value_runs: Some(runs.1),
         value_range: None,
         key_density: None,
         mean_bytes: None,
         max_bytes: None,
     };
     let integer = |native: &str, running: Running<i128>| {
-        let mut facts = base(native, json!(running.min.map(|v| v.to_string())), json!(running.max.map(|v| v.to_string())), running.distinct(), running.sorted(), running.ascending_fraction());
+        let runs = (running.ascending_runs(), running.value_runs());
+        let mut facts = base(native, json!(running.min.map(|v| v.to_string())), json!(running.max.map(|v| v.to_string())), running.distinct(), running.sorted(), running.ascending_fraction(), runs);
         if let (Some(min), Some(max)) = (running.min, running.max) {
             let range = max.saturating_sub(min).saturating_add(1);
             facts.value_range = Some(range.to_string());
@@ -266,7 +293,8 @@ unsafe fn column_facts(table: &str, column: &str, ordinal: usize, c: &NativeColu
             }
             let bound = |v: Option<&[u8]>| json!(v.map(|t| String::from_utf8_lossy(&t[..t.len().min(TEXT_BOUND_BYTES)]).into_owned()));
             let present = rows - nulls;
-            let mut facts = base("utf8", bound(running.min), bound(running.max), running.distinct(), running.sorted(), running.ascending_fraction());
+            let runs = (running.ascending_runs(), running.value_runs());
+            let mut facts = base("utf8", bound(running.min), bound(running.max), running.distinct(), running.sorted(), running.ascending_fraction(), runs);
             facts.mean_bytes = Some(if present == 0 { 0.0 } else { total as f64 / present as f64 });
             facts.max_bytes = Some(longest);
             Some(facts)
@@ -293,5 +321,29 @@ mod tests {
             few.add(v, mix(v as u64));
         }
         assert_eq!((few.distinct(), few.sorted()), (3, "unsorted"));
+    }
+
+    /// The runs in row order: one ascending run per strict decrease plus the first, one value run per change of value
+    /// plus the first; ties extend both; none without a value.
+    #[test]
+    fn ascending_runs_and_value_runs_count_breaks_in_row_order() {
+        let runs = |values: &[i128]| {
+            let mut running = Running::<i128>::new();
+            for &v in values {
+                running.add(v, mix(v as u64));
+            }
+            (running.ascending_runs(), running.value_runs())
+        };
+        assert_eq!(runs(&[]), (0, 0));
+        assert_eq!(runs(&[4]), (1, 1));
+        assert_eq!(runs(&[1, 1, 2, 2, 3]), (1, 3), "sorted with ties: one ascending run, a value run per value");
+        assert_eq!(runs(&[3, 3, 1, 1, 2]), (2, 3), "one decrease; every value in one block");
+        assert_eq!(runs(&[1, 2, 1, 2]), (2, 4), "a value in two blocks counts two value runs");
+        assert_eq!(runs(&[5, 5, 5]), (1, 1));
+        let mut text = Running::<&[u8]>::new();
+        for v in [b"b".as_slice(), b"a", b"a", b"c"] {
+            text.add(v, hash_bytes(v));
+        }
+        assert_eq!((text.ascending_runs(), text.value_runs()), (2, 3));
     }
 }

@@ -8,7 +8,7 @@
 //! between samples). No answer is compared, so the child stores each answer under the framework's stored-answer bound
 //! (`AnswerBound::STORED`: an answer over 100 rows or 1 MiB of row text is kept as its row count, digest and first
 //! rows). [`profile_version`] runs every template at the worker count with its largest gap
-//! (`super::score::ScaleScore::largest_gap_workers`), each child under the caller's lease, after the timing, so timed
+//! (`evaluation::score::ScaleScore::largest_gap_workers`), each child under the caller's lease, after the timing, so timed
 //! calls are never perturbed.
 //!
 //! Recorded per call: wall time, process and calling-thread CPU, the watchdog's sampled peak of anonymous memory,
@@ -25,8 +25,8 @@
 
 mod demangle;
 
-use super::score::ScaleScore;
-use super::timing::EngineStatement;
+use crate::evaluation::runner::TimedStatement;
+use crate::evaluation::score::ScaleScore;
 use gendb_runtime::abi::CallStatus;
 use gendb_runtime::worker::{AnswerBound, CallLimits, CallObservation, CallSamples, SamplingRequest, StorageUseInput, Unfinished, UnfinishedReason, WorkerRequest};
 use gendb_storage::io::PartAccess;
@@ -124,7 +124,7 @@ pub struct StatementProfile {
 
 /// Profile `statement` at `workers` workers in one fresh child under `work` (see the module notes). An answer is not
 /// compared (a profile is a diagnostic), so it is stored bounded; a refused child is the runner's error.
-pub fn profile_statement(subject: &ProfileSubject<'_>, statement: &EngineStatement, workers: usize, work: &Path) -> Result<StatementProfile, AdmissionError> {
+pub fn profile_statement(subject: &ProfileSubject<'_>, statement: &TimedStatement, workers: usize, work: &Path) -> Result<StatementProfile, AdmissionError> {
     let request = WorkerRequest::for_engine_query(subject.library, subject.uses.to_vec(), subject.access, std::slice::from_ref(&statement.ast), vec![workers as u32], PROFILE_REPETITIONS, RANGE_CAPACITY)
         .with_call_limits(subject.limits)
         .with_sampling(SamplingRequest { interval_us: PROFILE_SAMPLE_INTERVAL_US })
@@ -162,7 +162,7 @@ pub fn profile_statement(subject: &ProfileSubject<'_>, statement: &EngineStateme
 pub fn profile_version<Lease>(
     subject: &ProfileSubject<'_>,
     score: &ScaleScore,
-    statements: &[EngineStatement],
+    statements: &[TimedStatement],
     work: &Path,
     lease: impl Fn() -> Result<Lease, String>,
 ) -> Result<Vec<StatementProfile>, AdmissionError> {

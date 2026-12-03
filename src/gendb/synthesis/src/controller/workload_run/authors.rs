@@ -1,6 +1,6 @@
 //! The authors of a workload run: the workload storage author (when the request asks for the storage phase) and one
-//! provider session per query, each wrapped so that its work holds the host activity lease (timed measurements then
-//! never overlap an author's builds or tools).
+//! provider session per query, each wrapped so that its shell work holds the host's shell lease (timed cells then never
+//! overlap an author's builds or tools; `query::host_locks`).
 
 use super::WorkloadError;
 use super::lifecycle::{author_inspection_directory, storage_inspection_directory};
@@ -59,9 +59,9 @@ pub fn inspect_authors(
     Ok(WorkloadAuthors { storage, queries })
 }
 
-/// An author whose provider work holds the host activity lease. A transport that leases every shell tool itself
-/// (`tool_activity_lock`) runs without a whole-invocation lease; otherwise the whole invocation holds one. Every
-/// other hook is the inner transport's.
+/// An author whose shell work holds the host's shell lease (`HostLocks::shell`). A transport that leases every shell
+/// tool itself (`tool_activity_lock`, given the shell lock) runs without a whole-invocation lease; otherwise the whole
+/// invocation holds one. Every other hook is the inner transport's.
 pub struct HostLeasedAuthor<T> {
     inner: T,
     host_locks: HostLocks,
@@ -75,7 +75,7 @@ impl<T: AuthorTransport> HostLeasedAuthor<T> {
     /// `Ok(true)`: the transport leases each tool itself; `Ok(false)`: the caller must hold a lease for the call.
     fn install_tool_leases(&mut self) -> Result<bool, String> {
         self.host_locks.validate()?;
-        self.inner.tool_activity_lock(&self.host_locks.activity_lock)
+        self.inner.tool_activity_lock(&self.host_locks.shell_lock())
     }
 }
 
@@ -116,7 +116,7 @@ impl<T: AuthorTransport> AuthorTransport for HostLeasedAuthor<T> {
     }
 
     fn invoke(&mut self, request: &AuthorCall) -> Receipt {
-        let lease = self.install_tool_leases().and_then(|per_tool| if per_tool { Ok(None) } else { self.host_locks.activity().map(Some) });
+        let lease = self.install_tool_leases().and_then(|per_tool| if per_tool { Ok(None) } else { self.host_locks.shell().map(Some) });
         match lease {
             Ok(_lease) => self.inner.invoke(request),
             Err(error) => predispatch_refusal(request.call, request.session_id, &error),
@@ -131,7 +131,7 @@ impl<T: AuthorTransport> AuthorTransport for HostLeasedAuthor<T> {
         self.inner.provider_condition(call_dir, receipt)
     }
 
-    /// The wait holds no host activity lease: measurements may run meanwhile.
+    /// The wait holds no host lease: measurements may run meanwhile.
     fn wait_for_provider(&mut self, until_unix_ms: u64) {
         self.inner.wait_for_provider(until_unix_ms)
     }

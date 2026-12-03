@@ -1,0 +1,14 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 20000000,
+ "data_bytes": 3600000000,
+ "note": {
+  "weakness": "every line qualifies (all dates in one year, ship<commit<receipt everywhere, only the two bound modes): the join work is maximal; orders mostly in key order but 1/16 of the keys were re-inserted at the end in random order; lineitem in random order",
+  "where": [
+   "verus/src/agent/scan.rs:765 order_prios",
+   "verus/src/agent/scan.rs:703 order_scan"
+  ],
+  "why": "a table in use is updated: deleted and re-inserted rows land at the end, out of key order; a narrow date range with few modes is a valid distribution. Any implementation must join every line here; code tuned for 0.5% qualifying rows and for one key layout degrades. ~4 GB of text, beyond cache"
+ }
+}

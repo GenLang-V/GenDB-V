@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 40000000,
+ "data_bytes": 11000000000,
+ "note": {
+  "weakness": "every table's rows in an order unrelated to the keys (lineitem not clustered by order, orders not sorted by o_orderkey, customers not in key order): the fast path's key-change mapping fails and the serial fallback searches o_orderkey linearly for each lineitem row (find_key binary search assumes sorted keys)",
+  "where": [
+   "verus/src/agent/scan_parts.rs:find_key",
+   "verus/src/agent/fallback.rs:general_groups",
+   "verus/src/agent/plan.rs:scan_pass"
+  ],
+  "why": "a table reloaded, rewritten or clustered by another column (dates) has no key order; nothing in the schema promises row order. ~19M orders / ~48M lineitems is large enough that the structures exceed the caches and that any per-row search is visible"
+ }
+}

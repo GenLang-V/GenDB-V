@@ -1,6 +1,8 @@
 //! A query session's incumbent (`queries[].continue_from`): the candidate a closed query session of an earlier run
 //! admitted, written into this session's author workspace before the first author call, so that the controller can
-//! freeze it with the current framework and evaluate it afresh (`controller::run`, `Session::establish_incumbent`).
+//! freeze it with the current framework and evaluate it afresh (`controller::run`, `Session::establish_incumbent`). The
+//! source may also be a session of the import route (`gendb import`: an admitted published package, no author
+//! submission; its manifest is written at `verus-query.json`).
 //!
 //! What is written, and nothing else:
 //! - the manifest the source froze (`frozen/manifest.json`, the author's `verus-query.json`) at the workspace path the
@@ -22,6 +24,8 @@ use crate::controller::records::read_json;
 use crate::controller::role::SeededIncumbent;
 use gendb_artifacts::ContentId;
 use gendb_verification::admission::AdmissionError;
+use gendb_verification::obligations::{QUERY_ENTRY_V4, QUERY_ENTRY_V5, QUERY_ENTRY_V6, QUERY_ENTRY_V7};
+use gendb_verification::verus::ParallelRuntime;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -56,15 +60,24 @@ pub fn admitted_candidate(source: &Path) -> Result<AdmittedCandidate, String> {
         .filter_map(|trial| read_json::<Value>(&layout.qualification(trial.iteration)).ok().map(|q| (trial.iteration, q)))
         .filter(|(_, qualification)| qualification["qualified"] == true)
         .collect();
+    // A session of the import route (`gendb import`: a published package admitted without an author)
+    // records no trial in its ledger: its qualified iterations are read from its iteration directories.
+    let imported = competing.is_empty();
+    let qualified = if imported { imported_qualified(&layout) } else { qualified };
     let [(iteration, qualification)] = qualified.as_slice() else {
         return Err(refused(format!("the source session admitted {} candidates; it must have admitted exactly one", qualified.len())));
     };
-    let trial = competing.iter().find(|trial| trial.iteration == *iteration).expect("found among the trials");
-    // An incumbent's recorded candidate is its submission plus its provenance (`incumbent`).
-    let mut candidate = trial.candidate.clone();
-    if let Some(fields) = candidate.as_object_mut() {
-        fields.remove("incumbent");
-    }
+    let candidate = match competing.iter().find(|trial| trial.iteration == *iteration) {
+        // An incumbent's recorded candidate is its submission plus its provenance (`incumbent`).
+        Some(trial) => {
+            let mut candidate = trial.candidate.clone();
+            if let Some(fields) = candidate.as_object_mut() {
+                fields.remove("incumbent");
+            }
+            candidate
+        }
+        None => json!({"candidate_manifest":IMPORTED_MANIFEST,"rationale":"the package of an import session (gendb import), continued","data_access_analysis":"as the imported package"}),
+    };
     let submission: CandidateSubmission =
         serde_json::from_value(candidate).map_err(|e| refused(format!("the submission of iteration {iteration}: {e}")))?;
     submission.validate().map_err(|e| refused(format!("the submission of iteration {iteration}: {e}")))?;
@@ -74,8 +87,22 @@ pub fn admitted_candidate(source: &Path) -> Result<AdmittedCandidate, String> {
             return Err(refused(format!("iteration {iteration} does not retain its frozen {record}")));
         }
     }
-    let evaluation = trial.evaluation_record.clone().unwrap_or_else(|| layout.evaluation(*iteration));
+    let evaluation = competing.iter().find(|trial| trial.iteration == *iteration).and_then(|trial| trial.evaluation_record.clone()).unwrap_or_else(|| layout.evaluation(*iteration));
     Ok(AdmittedCandidate { iteration: *iteration, frozen, submission, evaluation, qualification: qualification.clone() })
+}
+
+/// Where an imported package's manifest is written in the continuing workspace (an import has no author submission).
+const IMPORTED_MANIFEST: &str = "verus-query.json";
+
+/// The qualified iterations of a session of the import route (no trial in its ledger): each iteration directory with a
+/// qualification record that admitted it, in order.
+fn imported_qualified(layout: &RunLayout) -> Vec<(u32, Value)> {
+    let mut found: Vec<(u32, Value)> = fs::read_dir(layout.iterations()).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()))
+        .filter_map(|iteration| read_json::<Value>(&layout.qualification(iteration)).ok().filter(|q| q["qualified"] == true).map(|q| (iteration, q)))
+        .collect();
+    found.sort_by_key(|(iteration, _)| *iteration);
+    found
 }
 
 /// Write the candidate the closed session `source` admitted into the author `workspace` (module documentation) and
@@ -133,11 +160,19 @@ pub fn seed_workspace(source: &Path, workspace: &Path) -> Result<SeededIncumbent
         None => None,
     };
     let provenance = json!({"source_session":source,"source_iteration":admitted.iteration,"source_frozen":admitted.frozen,
-        "source_admission":admitted.qualification["admission"],"source_package":admitted.qualification["package"],
+        "source_admission":admitted.qualification["admission"],"source_package":admitted.qualification["package"],"source_entry_identity":frozen.entry_identity,
         "source_evaluation":admitted.evaluation,"manifest":manifest_path,"crate_src":crate_src,"author_files":frozen.author_files,
         "pinned_storage_uses":manifest.storage_uses,"source_notes":notes,
         "written":"the source manifest with its storage uses pinned to the admitted packages, and the crate's author files (src/agent/**); framework files are generated by the freeze"});
     Ok(SeededIncumbent { submission: admitted.submission, source_evaluation: admitted.evaluation, provenance })
+}
+
+/// Whether an incumbent's source package was proved with a query entry from before the pool runtime (the entries v4 and
+/// v5: one OS thread per task; `QueryEntry::runtime`), by its `provenance` (`source_entry_identity`, the entry of the
+/// source's frozen candidate, which its admission proved). An incumbent seeded before that field was recorded: false.
+pub fn source_before_the_pool(provenance: &Value) -> bool {
+    let Some(identity) = provenance["source_entry_identity"].as_str() else { return false };
+    [QUERY_ENTRY_V4, QUERY_ENTRY_V5, QUERY_ENTRY_V6, QUERY_ENTRY_V7].iter().any(|entry| entry.identity == identity && entry.runtime == ParallelRuntime::ThreadsPerCall)
 }
 
 /// Only normal components (no root, `.` or `..`).
@@ -145,13 +180,14 @@ fn is_plain_relative(path: &Path) -> bool {
     path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Copy one file, creating its directory.
+/// Copy one file's bytes, creating its directory. The copy gets fresh permissions, never the frozen file's read-only
+/// ones: the author owns the files it continues from and edits them.
 fn copy(from: &Path, to: &Path) -> Result<(), AdmissionError> {
     let failed = |e: std::io::Error| AdmissionError::tool(format!("copy {} -> {}: {e}", from.display(), to.display()));
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(failed)?;
     }
-    fs::copy(from, to).map(drop).map_err(failed)
+    fs::read(from).and_then(|bytes| fs::write(to, bytes)).map_err(failed)
 }
 
 #[cfg(test)]
@@ -182,6 +218,10 @@ mod tests {
         for (file, text) in [("crate/src/agent/mod.rs", "// entry"), ("crate/src/agent/common/topk.rs", "// helper"), ("crate/src/query.rs", "// framework")] {
             fs::create_dir_all(frozen.join(file).parent().unwrap()).unwrap();
             fs::write(frozen.join(file), text).unwrap();
+            // Frozen copies are read-only.
+            let mut permissions = fs::metadata(frozen.join(file)).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(frozen.join(file), permissions).unwrap();
         }
         write_json_atomic(&frozen.join("manifest.json"), &json!({"format_version":2,"crate_dir":"verus","modules":[{"file":"mod.rs","role":"entry","items":["query"]}],
             "storage_uses":[{"name":"facts","workspace":"../storages/facts/verus-storage.json"}],"compiler":null,"notes":""})).unwrap();
@@ -213,13 +253,41 @@ mod tests {
         let manifest: QueryManifest = read_json(&workspace.join("q/verus-query.json")).unwrap();
         assert_eq!((manifest.storage_uses[0].admitted, &manifest.storage_uses[0].workspace), (Some(ContentId::parse_hex(PACKAGE).unwrap()), &None));
         assert_eq!(fs::read_to_string(workspace.join("q/verus/src/agent/common/topk.rs")).unwrap(), "// helper");
+        assert!(!fs::metadata(workspace.join("q/verus/src/agent/mod.rs")).unwrap().permissions().readonly(), "the author's copy is writable");
         assert!(!workspace.join("q/verus/src/agent/stale.rs").exists() && !workspace.join("q/verus/src/query.rs").exists());
         assert_eq!(fs::read_to_string(RunLayout::new(&session).iteration_notes(INCUMBENT_ITERATION)).unwrap(), "the earlier author's latest notes");
         assert_eq!(seeded.provenance["source_iteration"], 2);
+        assert_eq!(seeded.provenance["source_entry_identity"], "e", "the source package's entry, from its frozen candidate");
         fs::remove_file(RunLayout::new(&source).qualification(2)).unwrap();
         let error = admitted_candidate(&source).err().unwrap();
         assert!(error.starts_with(SOURCE_REFUSAL) && error.contains("admitted 0 candidates"), "{error}");
+        let _ = std::process::Command::new("chmod").args(["-R", "u+w"]).arg(&root).status();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A session of the import route (no trial in its ledger) is a source too: its one qualified iteration, its
+    /// manifest written at `verus-query.json`.
+    #[test]
+    fn an_import_sessions_admitted_package_is_a_source() {
+        let root = scratch_root("incumbent-import");
+        let source = source_session(&root);
+        let layout = RunLayout::new(&source);
+        write_json_atomic(&layout.ledger(), &json!({"format_version":1,"request":{},"session_id":"s","limits":limits(),"iterations":0,"calls":[],"trials":[],
+            "closed":{"status":"closed"}})).unwrap();
+        let admitted = admitted_candidate(&source).unwrap();
+        assert_eq!((admitted.iteration, admitted.submission.candidate_manifest.as_path(), admitted.evaluation.clone()), (2, Path::new(IMPORTED_MANIFEST), layout.evaluation(2)));
+        let _ = std::process::Command::new("chmod").args(["-R", "u+w"]).arg(&root).status();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A source package of the entries v4 and v5 is from before the pool; one of v6 or v7, another identity or none
+    /// recorded is not.
+    #[test]
+    fn only_a_source_of_the_entries_v4_and_v5_is_from_before_the_pool() {
+        let of = |identity: &str| source_before_the_pool(&json!({"source_entry_identity":identity}));
+        assert!(of("gendb-verus-entry-v4") && of("gendb-verus-entry-v5"));
+        assert!(!of("gendb-verus-entry-v6") && !of("gendb-verus-entry-v7") && !of("e"));
+        assert!(!source_before_the_pool(&json!({"source_session":"/earlier"})));
     }
 
     /// A session that continued from another and kept its incumbent admitted is itself a source (continuations chain):

@@ -1,0 +1,2863 @@
+[
+ {
+  "template": "Q01",
+  "name": "huge_groups",
+  "folder": "q01/huge_groups",
+  "seed": 23,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 3328106765,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 31574736,
+   "nation": 25,
+   "orders": 7893684,
+   "part": 1000,
+   "partsupp": 4000,
+   "region": 5,
+   "supplier": 4
+  },
+  "bindings": [
+   "half",
+   "all",
+   "few"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "About 10^6 (l_returnflag, l_linestatus) groups (returnflag one of 500000 words), in random row order: the per-group work (merging the range tables, ordering, building the result) is large, and the result has a million rows.",
+   "where": [
+    "verus/src/agent/part.rs:1",
+    "verus/src/agent/chunk.rs:1",
+    "verus/src/agent/sort.rs:451"
+   ],
+   "why": "Both group columns are free text; nothing bounds the number of groups (an order or batch code stored as the return flag). The selected version sorts all groups and builds every result row on the calling thread after the parallel merge: serial work of groups x log(groups). 31M rows (~3 GB) give ~10^6 groups of ~30 rows, so every range table holds most groups; ~2x10^7 groups (tried first) is beyond what DuckDB answers within the call limit."
+  }
+ },
+ {
+  "template": "Q01",
+  "name": "many_groups",
+  "folder": "q01/many_groups",
+  "seed": 17,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 3236876981,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 31574736,
+   "nation": 25,
+   "orders": 7893684,
+   "part": 1000,
+   "partsupp": 4000,
+   "region": 5,
+   "supplier": 4
+  },
+  "bindings": [
+   "half",
+   "all",
+   "few"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "About 10^5 (l_returnflag, l_linestatus) groups, most keys longer than one byte (empty, multi-byte UTF-8, words), in random row order; half of the rows keep the four TPC-H groups.",
+   "where": [
+    "verus/src/agent/task.rs:16",
+    "verus/src/agent/task.rs:209",
+    "verus/src/agent/scan.rs:430",
+    "verus/src/agent/merge.rs:280",
+    "verus/src/exec/relational/order.rs:86"
+   ],
+   "why": "Both group columns are free text; nothing bounds the number of groups. The incumbent gives each task 64 slots; a fuller table resumes the rest of the range on the calling thread (serial), keys longer than one byte are searched linearly over all slots, the merge searches the global table linearly per slot, and the output uses an insertion sort: all quadratic in the groups. 31M rows (~3 GB) are enough: 10^5 groups x 3*10^7 rows already makes the linear search ~10^12 steps, while DuckDB hashes."
+  }
+ },
+ {
+  "template": "Q01",
+  "name": "wide_keys_values",
+  "folder": "q01/wide_keys_values",
+  "seed": 23,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 3317025641,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 29996000,
+   "nation": 25,
+   "orders": 7499000,
+   "part": 1000,
+   "partsupp": 4000,
+   "region": 5,
+   "supplier": 4
+  },
+  "bindings": [
+   "half",
+   "all",
+   "few"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Twelve groups whose flags are mostly longer than one byte ('RETURNED', 'ACCEPTÉ', 'OPEN', 'FILLED'), and values outside the TPC-H ranges: quantity -1000..99000, 30% of prices up to 5*10^9, discount -0.50..1.50, tax 0..2.00; random shipdates, so mid bindings pass half of the rows unpredictably.",
+   "where": [
+    "verus/src/agent/block.rs:330",
+    "verus/src/agent/block.rs:340",
+    "verus/src/agent/block.rs:557",
+    "verus/src/agent/scan.rs:396"
+   ],
+   "why": "Text flags and numeric(15,2) values are free within their types. The incumbent's fast path takes only rows whose two flags are one byte each and whose quantity and price coefficients are in [0, 2^31) and discount and tax in [0, 1.28); every other qualifying row leaves the block loop, flushes all deltas, runs the one-row general scan (a linear byte comparison over the slots) and restarts the block. 30M rows (~3 GB) is enough: the cost is per row, independent of size."
+  }
+ },
+ {
+  "template": "Q02",
+  "name": "correlated",
+  "folder": "q02/correlated",
+  "seed": 12,
+  "data_bytes_requested": 6000000000,
+  "data_bytes": 4010955531,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 20000000,
+   "partsupp": 80000000,
+   "region": 5,
+   "supplier": 1000000
+  },
+  "bindings": [
+   "c0",
+   "c1",
+   "c2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Output buffers sized by guesses: part lanes hold (rows/128 + 64) keys and partsupp lanes 1.5x the hits expected under independence of the part filter and the supplier region; a heavier filter or a correlation between part type and supplier region overflows them and the calling thread rescans the lanes serially. Also many ties (5 supply costs, 50 balances) make many minimum-cost candidates for the serial least-per-key and top-k steps, and the non-suffix LIKE patterns take the serial general path that evaluates LIKE with one allocation per part row.",
+   "where": [
+    "verus/src/agent/pipeline.rs:321",
+    "verus/src/agent/pipeline.rs:641",
+    "verus/src/agent/pipeline.rs:685",
+    "verus/src/agent/pipeline.rs:165",
+    "verus/src/agent/topk.rs:528"
+   ],
+   "why": "Columns are free: a catalogue with few sizes and a dominant material, and a material bought only from one region's suppliers, is ordinary; costs and balances on a coarse grid tie. Keys are dense and in order as on the given database, so only the value distributions differ. SF100 row counts so the serial rescans and the serial answer steps are as long as they would be on the given database size."
+  }
+ },
+ {
+  "template": "Q02",
+  "name": "pruned",
+  "folder": "q02/pruned",
+  "seed": 13,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 1808305237,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 10000,
+   "orders": 0,
+   "part": 9308859,
+   "partsupp": 33536187,
+   "region": 1000,
+   "supplier": 465863
+  },
+  "bindings": [
+   "p0",
+   "p1",
+   "p2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Key gaps after deletes: one missing supplier key turns off the supplier `dense` test and every partsupp hit then finds its supplier by a linear scan; nation keys that are not base + row make the per-supplier nation lookup (supplier_in_region, NameCols::names) a linear scan over a 10000-row nation table; nations_in_region compares every nation with every region (10^7 text tests).",
+   "where": [
+    "verus/src/agent/scan_part.rs:633",
+    "verus/src/agent/scan_partsupp.rs:316",
+    "verus/src/agent/common/key_lookup.rs:10",
+    "verus/src/agent/pipeline.rs:83",
+    "verus/src/agent/topk.rs:172"
+   ],
+   "why": "A table in use loses rows: deleting suppliers and parts leaves the remaining keys in order with gaps. The schema bounds no table size, so nation and region may be large dimension tables, and r_name is not unique. SF50 counts (9M parts, 450K suppliers) are enough: the incumbent's cost here is quadratic, and the fixed code's structures still exceed the L2 cache."
+  }
+ },
+ {
+  "template": "Q02",
+  "name": "scattered",
+  "folder": "q02/scattered",
+  "seed": 11,
+  "data_bytes_requested": 6700000000,
+  "data_bytes": 6391734358,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 20000000,
+   "partsupp": 80000000,
+   "region": 5,
+   "supplier": 1000000
+  },
+  "bindings": [
+   "s0",
+   "s1",
+   "s2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Keys without range structure and tables not stored in key order: supplier keys that are not base+row make every partsupp hit look its supplier up by a linear scan (find_key); part keys spanning more than 2^32 make the key set a list probed linearly per partsupp row; partsupp rows of one part that are not adjacent send least_per_key to its all-pairs path; scattered partsupp rows defeat the block min/max skip.",
+   "where": [
+    "verus/src/agent/common/key_lookup.rs:10",
+    "verus/src/agent/scan_partsupp.rs:316",
+    "verus/src/agent/common/key_set.rs:230",
+    "verus/src/agent/common/key_set.rs:840",
+    "verus/src/agent/common/least_per_key.rs:66"
+   ],
+   "why": "Keys are only declared unique: surrogate keys from a hash or a UUID-derived id, a merge of two systems, or a table reloaded in another order give exactly this. TPC-H value distributions are kept so that only key layout and row order differ. SF100 row counts (20M parts, 80M partsupp, 1M suppliers) as on the given database, so the general-path structures (supplier index, part key set, per-part minima) are as large as there and exceed the L2 cache; text columns Q2 does not read are short to keep the case small."
+  }
+ },
+ {
+  "template": "Q03",
+  "name": "gaps",
+  "folder": "q03/gaps",
+  "seed": 11,
+  "data_bytes_requested": 11000000000,
+  "data_bytes": 9960740432,
+  "rows": {
+   "customer": 2106167,
+   "lineitem": 88003211,
+   "nation": 25,
+   "orders": 23404255,
+   "part": 10000,
+   "partsupp": 40000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "s0",
+   "s1",
+   "s2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "rows in key order but with key gaps: deleted customers (c_custkey not positional), orders without lineitems (the k-th key change is not the next orders row), 0..7 lineitems per order: both fast-path checks fail and the serial fallback runs with a binary search per lineitem row and per customer",
+   "where": [
+    "verus/src/agent/customers.rs:CustTask::run",
+    "verus/src/agent/scan_parts.rs:block_orders",
+    "verus/src/agent/fallback.rs:general_groups"
+   ],
+   "why": "a database in use deletes customers and lineitems; an order without lineitems is allowed by the foreign keys. Size as large as the limit allows so that serial costs and cache misses show"
+  }
+ },
+ {
+  "template": "Q03",
+  "name": "shuffled",
+  "folder": "q03/shuffled",
+  "seed": 7,
+  "data_bytes_requested": 11000000000,
+  "data_bytes": 10613285117,
+  "rows": {
+   "customer": 3437500,
+   "lineitem": 85939280,
+   "nation": 25,
+   "orders": 34375000,
+   "part": 10000,
+   "partsupp": 40000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "s0",
+   "s1",
+   "s2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "every table's rows in an order unrelated to the keys (lineitem not clustered by order, orders not sorted by o_orderkey, customers not in key order): the fast path's key-change mapping fails and the serial fallback searches o_orderkey linearly for each lineitem row (find_key binary search assumes sorted keys)",
+   "where": [
+    "verus/src/agent/scan_parts.rs:find_key",
+    "verus/src/agent/fallback.rs:general_groups",
+    "verus/src/agent/plan.rs:scan_pass"
+   ],
+   "why": "a table reloaded, rewritten or clustered by another column (dates) has no key order; nothing in the schema promises row order. ~19M orders / ~48M lineitems is large enough that the structures exceed the caches and that any per-row search is visible"
+  }
+ },
+ {
+  "template": "Q03",
+  "name": "sparse",
+  "folder": "q03/sparse",
+  "seed": 7,
+  "data_bytes_requested": 10600000000,
+  "data_bytes": 11115546780,
+  "rows": {
+   "customer": 2120000,
+   "lineitem": 85786508,
+   "nation": 25,
+   "orders": 21200000,
+   "part": 10000,
+   "partsupp": 40000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "p0",
+   "p1",
+   "p2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "keys spread over the signed 64-bit range (negative, gaps of ~2^40), skewed segment (80% BUILDING), one order with 1,000,000 lineitems spanning several tasks' row ranges: any dense or positional key structure fails, and the long run crosses task boundaries",
+   "where": [
+    "verus/src/agent/customers.rs:CustTask::run",
+    "verus/src/agent/plan.rs:scan_pass",
+    "verus/src/agent/combine.rs:combine"
+   ],
+   "why": "surrogate keys may be hashed or allocated from distributed ranges; the primary key (l_orderkey, l_linenumber) allows any number of lines per order"
+  }
+ },
+ {
+  "template": "Q04",
+  "name": "q4-corr",
+  "folder": "q04/q4-corr",
+  "seed": 4303,
+  "data_bytes_requested": 1800000000,
+  "data_bytes": 1794604816,
+  "rows": {
+   "customer": 1,
+   "lineitem": 20001215,
+   "nation": 1,
+   "orders": 4000000,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1",
+   "b2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "o_orderkey ascends with o_orderdate (keys assigned in time order, with gaps), so the window orders are one contiguous key range: the incumbent's tasks split lineitem into equal row chunks and give the window work to the few tasks whose chunk holds that range; plus 40 giant orders (~100K lines each, all on time but the last) inside the windows",
+   "where": [
+    "verus/src/agent/plan.rs:make_tasks",
+    "verus/src/agent/task.rs:MTask::run"
+   ],
+   "why": "Sequential keys assigned at insert time are the common case in operational databases; a few huge orders (bulk/contract orders) are allowed by the schema. 20M lines: the window range is ~3.8% of the rows, i.e. 2-3 of 64 chunks."
+  }
+ },
+ {
+  "template": "Q04",
+  "name": "q4-groups",
+  "folder": "q04/q4-groups",
+  "seed": 4505,
+  "data_bytes_requested": 2000000000,
+  "data_bytes": 1571755041,
+  "rows": {
+   "customer": 1,
+   "lineitem": 17771681,
+   "nation": 1,
+   "orders": 4444444,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1",
+   "b2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "o_orderpriority with very many distinct values (about 160K in one window): the incumbent sorts the result rows with the framework's insertion sort (quadratic in the groups: ~10^10 comparisons); every task builds a table of nearly all its rows' groups, the last merge round and the final sort and row building run on one thread",
+   "where": [
+    "verus/src/agent/output.rs:order_table",
+    "verus/src/agent/plan.rs:merge_tables",
+    "verus/src/agent/output.rs:finalize"
+   ],
+   "why": "o_orderpriority is free text; nothing bounds its distinct values (a label per customer, campaign or contract). 2 GB (~4.4M orders, ~18M lines) gives ~160K window orders with ~160K distinct priorities: enough that a quadratic sort cannot finish in the call limit, and that serial merge/sort work shows against 32 workers."
+  }
+ },
+ {
+  "template": "Q04",
+  "name": "q4-odate",
+  "folder": "q04/q4-odate",
+  "seed": 4202,
+  "data_bytes_requested": 1900000000,
+  "data_bytes": 1903418801,
+  "rows": {
+   "customer": 1,
+   "lineitem": 20213204,
+   "nation": 1,
+   "orders": 8085106,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1",
+   "b2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "orders not in o_orderkey order (stored by order date, keys a random permutation) while lineitem is in key order: the incumbent's forward run search from the previous run end walks up to its whole lineitem chunk for each window order (quadratic), and its orders split assumes sorted keys",
+   "where": [
+    "verus/src/agent/task.rs:run_start",
+    "verus/src/agent/plan.rs:make_tasks"
+   ],
+   "why": "Orders appended in time order with keys from a non-monotone generator; lineitem clustered by key (e.g. rewritten by key). b0 holds 25% of the orders in its window, b1 about 2%, b2 one day (small window: binary search beats a scan). 20M lines: the window keys (2M) no longer fit a core's caches."
+  }
+ },
+ {
+  "template": "Q04",
+  "name": "q4-scatter",
+  "folder": "q04/q4-scatter",
+  "seed": 4101,
+  "data_bytes_requested": 2400000000,
+  "data_bytes": 2415770356,
+  "rows": {
+   "customer": 1,
+   "lineitem": 20000383,
+   "nation": 1,
+   "orders": 10000000,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1",
+   "b2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "lineitem not in l_orderkey order (ship-date order) and more than 64 distinct o_orderpriority values: the incumbent leaves its sorted fast path and recomputes on the calling thread with a full lineitem scan per window order (quadratic); orders keys spread over the whole bigint range and stored in date order",
+   "where": [
+    "verus/src/agent/plan.rs:groups_seq",
+    "verus/src/agent/cols.rs:has_scan",
+    "verus/src/agent/task.rs:SLOTS"
+   ],
+   "why": "A database loaded in time order stores lines by ship date and orders by order date; keys may come from any key generator (hashes, snowflake ids); a free-text priority column can hold any number of values. 20M lines are enough: the quadratic path needs W*N row reads (W ~1.3M window orders), and the window-key hash table (~20 MB) already exceeds one L2 and most of one L3."
+  }
+ },
+ {
+  "template": "Q04",
+  "name": "q4-shuffle",
+  "folder": "q04/q4-shuffle",
+  "seed": 4404,
+  "data_bytes_requested": 2400000000,
+  "data_bytes": 1948620400,
+  "rows": {
+   "customer": 1,
+   "lineitem": 21333717,
+   "nation": 1,
+   "orders": 5333333,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1",
+   "b2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "o_orderkey ascends with o_orderdate (keys assigned in time order) but orders are stored in a random row order, lineitem in key order: the window keys are one narrow key range in no row order, so the run searches from the previous run are random (the sorted path pays a binary search per window order), and a merge path that splits the window keys only at lineitem row positions puts nearly all of them into one or two partitions (one task sorts and walks them all)",
+   "where": [
+    "verus/src/agent/plan.rs:run_path",
+    "verus/src/agent/runmark.rs:RunTask::run",
+    "verus/src/agent/task.rs:run_start"
+   ],
+   "why": "Keys from a sequence at insert time with rows later rewritten in another order (a parallel reload, a clustered rewrite by another column, a partition merge) give this layout; the schema promises no row order. 2.4 GB (~5.3M orders, ~21M lines): ~200K window orders, enough that one task doing the whole window (sort + walk) is visible against 32 parallel ones, and lineitem (170 MB of keys) is far beyond the caches."
+  }
+ },
+ {
+  "template": "Q05",
+  "name": "shuffled_gaps",
+  "folder": "q05/shuffled_gaps",
+  "seed": 7,
+  "data_bytes_requested": 11000000000,
+  "data_bytes": 11409132976,
+  "rows": {
+   "customer": 2540476,
+   "lineitem": 101624323,
+   "nation": 25,
+   "orders": 25404761,
+   "part": 3387301,
+   "partsupp": 13549204,
+   "region": 5,
+   "supplier": 169365
+  },
+  "bindings": [
+   "asia94",
+   "mideast95",
+   "america97"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Customer and supplier keys with gaps (unique, increasing, but not consecutive) and every table stored in a random row order: the incumbent's dense-key lookups fall back to linear scans (find_key), its order-key list does not ascend (slow mode), and its lineitem merge needs lineitem in order-key order.",
+   "where": [
+    "verus/src/agent/common/key_lookup.rs:15",
+    "verus/src/agent/batch.rs:227",
+    "verus/src/agent/rows.rs:330",
+    "verus/src/agent/qkeys.rs:560",
+    "verus/src/agent/scan.rs:200"
+   ],
+   "why": "Keys are only declared unique; deletes leave gaps, and a table loaded in parts, rewritten or clustered on another column holds its rows in any order. ~25M orders and ~100M lineitem rows (the size limit with short texts): the order and customer structures no longer fit in the L3 cache, so random access costs show."
+  }
+ },
+ {
+  "template": "Q06",
+  "name": "batches",
+  "folder": "q06/batches",
+  "seed": 71,
+  "data_bytes_requested": 2000000000,
+  "data_bytes": 1942371633,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 21739130,
+   "nation": 25,
+   "orders": 339674,
+   "part": 2000,
+   "partsupp": 10000,
+   "region": 5,
+   "supplier": 5
+  },
+  "bindings": [
+   "promo_year",
+   "promo_all_qty",
+   "off_year",
+   "mid_year"
+  ],
+  "runs": 12,
+  "note": {
+   "weakness": "Kernel choice by density: the code picks a dense or a sparse kernel per block, and the density of the second test is taken from the block before. Here the rows that pass the shipdate test, and among them those that pass the discount test, come in runs of all or none (load batches shipped on one day, half of them under one promotion discount) whose lengths are near the block length, so the guess from the block before is often wrong; empty runs measure the cost of blocks without a row in range.",
+   "where": [
+    "verus/src/agent/kernel.rs:1"
+   ],
+   "why": "A table loaded batch by batch (one shipping day and one promotion per batch) keeps rows of one day together without being in date order; nothing in the schema ties row position to shipdate or discount. 2.0 GB of text gives ~22M lineitem rows: 0.35 GB per numeric column, far beyond the L3 caches, and the runs, not the size, decide the kernel choices."
+  }
+ },
+ {
+  "template": "Q06",
+  "name": "narrowspan",
+  "folder": "q06/narrowspan",
+  "seed": 62,
+  "data_bytes_requested": 3500000000,
+  "data_bytes": 3404365161,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 38043478,
+   "nation": 25,
+   "orders": 594430,
+   "part": 2000,
+   "partsupp": 10000,
+   "region": 5,
+   "supplier": 5
+  },
+  "bindings": [
+   "qty_selective",
+   "all_pass",
+   "half_year_disc",
+   "qty_mid"
+  ],
+  "runs": 12,
+  "note": {
+   "weakness": "Fixed order of the row tests after the shipdate: the incumbent always tests the discount before the quantity. Here the shipdate test passes every row of the year, one discount value covers 85% of the lines, and the selective test is the quantity: the discount (16-byte values) is read for every row though the quantity would have removed 96% of them. The everything-passes binding measures the dense path (all four columns read).",
+   "where": [
+    "verus/src/agent/kernel.rs:250",
+    "verus/src/agent/kernel.rs:330"
+   ],
+   "why": "A table that keeps one year of shipments (older rows deleted) and a standing promotion make the shipdate and discount tests unselective; the schema leaves both distributions free, and $3 may take any integer. 3.5 GB of text gives ~38M rows: 0.6 GB per numeric column, far beyond the L3 caches, so the extra column read costs memory bandwidth as at full size."
+  }
+ },
+ {
+  "template": "Q06",
+  "name": "small",
+  "folder": "q06/small",
+  "seed": 83,
+  "data_bytes_requested": 140000000,
+  "data_bytes": 134415687,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 1521739,
+   "nation": 25,
+   "orders": 23778,
+   "part": 2000,
+   "partsupp": 10000,
+   "region": 5,
+   "supplier": 5
+  },
+  "bindings": [
+   "all_pass",
+   "year_mid",
+   "half_year"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Split of a small table into tasks: tasks have at least MIN_TASK_ROWS rows, so a table of a few million rows gives fewer tasks than workers and the call waits for the few threads that run; the fixed costs of a call (dispatch, buffers) weigh more.",
+   "where": [
+    "verus/src/agent/mod.rs:59"
+   ],
+   "why": "Nothing in the schema fixes the size of lineitem: a recent extract, a test database or a purged table is small. 140 MB of text gives about 1.5M lineitem rows (78 MB of the four columns read: beyond L3, but a few milliseconds of work), all in the year 1995 so that most rows pass the shipdate test and the per-row work is high."
+  }
+ },
+ {
+  "template": "Q06",
+  "name": "timeorder",
+  "folder": "q06/timeorder",
+  "seed": 61,
+  "data_bytes_requested": 5000000000,
+  "data_bytes": 4866393456,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 54347826,
+   "nation": 25,
+   "orders": 849185,
+   "part": 2000,
+   "partsupp": 10000,
+   "region": 5,
+   "supplier": 5
+  },
+  "bindings": [
+   "year_sel",
+   "late_year",
+   "qty_selective",
+   "all_pass_year",
+   "no_rows"
+  ],
+  "runs": 15,
+  "note": {
+   "weakness": "Rows that pass the shipdate filter lie in one stretch of the table (lineitem appended in shipping-date order, growing over time); the incumbent splits the rows into one equal range per worker (tapered by constants of the spawn order), so the few tasks whose range holds the year read all four columns while the others read only shipdates. Also a skewed discount (60% of lines at 0.00) where the quantity filter is the selective one.",
+   "where": [
+    "verus/src/agent/mod.rs:60",
+    "verus/src/agent/mod.rs:225",
+    "verus/src/agent/kernel.rs:380"
+   ],
+   "why": "A fact table loaded day by day is stored in shipping-date order; nothing in the schema relates row position to shipdate. 5 GB of text gives ~54M lineitem rows: 0.87 GB per numeric column, far beyond the 2x22 MB of L3, so the scan is memory bound as at full size, and each task still gets thousands of 8192-row blocks."
+  }
+ },
+ {
+  "template": "Q07",
+  "name": "churn",
+  "folder": "q07/churn",
+  "seed": 7,
+  "data_bytes_requested": 11000000000,
+  "data_bytes": 10776981031,
+  "rows": {
+   "customer": 3101343,
+   "lineitem": 102290131,
+   "nation": 2025,
+   "orders": 25573379,
+   "part": 1000,
+   "partsupp": 204600,
+   "region": 5,
+   "supplier": 204600
+  },
+  "bindings": [
+   "fr_de",
+   "dz_vn",
+   "fr_fr"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "every key lookup leaves its fast path: supplier and customer keys are not positional (sparse supplier keys, customer keys with deletion gaps, rows in random order), order keys are not where dbgen puts them and orders rows are in shuffled 64K-key blocks, nation keys are sparse and the nation table has 2025 rows in name order; lineitem is loaded in ship-date order",
+   "where": [
+    "verus/src/agent/mod.rs:242 (fast needs positional supplier and customer keys)",
+    "verus/src/agent/plan.rs:408 (general_pass: serial, linear key searches)",
+    "verus/src/agent/scan.rs:420 (order_row: dbgen position, else a linear search of orders)",
+    "verus/src/agent/tags.rs (nat_tag_of: linear search of nations)",
+    "verus/src/agent/plan.rs:254 (static row ranges: the window rows sit in a few ranges)"
+   ],
+   "why": "a database in use: deleted suppliers, customers and orders leave key gaps, keys come from other systems, bulk loaders write blocks in any order, lineitem arrives in ship-date order, and the nation table is a general reference table. ~100M lineitem rows (the size limit with short texts): the order and customer structures exceed the caches as on the given database"
+  }
+ },
+ {
+  "template": "Q07",
+  "name": "datesort",
+  "folder": "q07/datesort",
+  "seed": 7,
+  "data_bytes_requested": 11000000000,
+  "data_bytes": 10017441233,
+  "rows": {
+   "customer": 3100000,
+   "lineitem": 102296575,
+   "nation": 25,
+   "orders": 25575000,
+   "part": 1000,
+   "partsupp": 204600,
+   "region": 5,
+   "supplier": 204600
+  },
+  "bindings": [
+   "fr_de",
+   "dz_vn",
+   "fr_fr"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "lineitem stored in ship-date order (loaded by time) while every other table is in the given layout: the 1995-1996 rows sit in a contiguous quarter of lineitem, so the static equal row ranges of the scan give all candidate work to a few tasks; order lookups lose their locality",
+   "where": [
+    "verus/src/agent/plan.rs:254 (scan_pass: one static range per task)",
+    "verus/src/agent/scan.rs:420 (order lookups in lineitem order)"
+   ],
+   "why": "time-ordered loading is the common layout of a fact table; at the size limit the order columns exceed the caches"
+  }
+ },
+ {
+  "template": "Q07",
+  "name": "skew",
+  "folder": "q07/skew",
+  "seed": 7,
+  "data_bytes_requested": 11000000000,
+  "data_bytes": 10478683693,
+  "rows": {
+   "customer": 3100000,
+   "lineitem": 102296575,
+   "nation": 25,
+   "orders": 25575000,
+   "part": 1000,
+   "partsupp": 204600,
+   "region": 5,
+   "supplier": 204600
+  },
+  "bindings": [
+   "fr_de",
+   "dz_vn",
+   "fr_fr"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "orders sorted by key but with a key density that changes by 10^5 between 64K-row segments (any interpolation guess is far off); lineitem in random order (no locality in the order lookups); 80-90% of suppliers and customers in FRANCE and GERMANY and 70% of the lines in the window, so most rows are candidates and qualify; $1 = $2",
+   "where": [
+    "verus/src/agent/scan.rs:420 (order_row: dbgen position, else linear search)",
+    "verus/src/agent/scan.rs:40 (CAP rounds: candidate density)"
+   ],
+   "why": "order keys from a sequence allocated in batches by several servers, lineitem rewritten in another order, a market concentrated in two countries; the size limit so the orders columns (1.2 GB of keys) exceed the caches"
+  }
+ },
+ {
+  "template": "Q08",
+  "name": "nearsorted",
+  "folder": "q08/nearsorted",
+  "seed": 13,
+  "data_bytes_requested": 2500000000,
+  "data_bytes": 2165533124,
+  "rows": {
+   "customer": 500000,
+   "lineitem": 20000002,
+   "nation": 25,
+   "orders": 5000000,
+   "part": 666666,
+   "partsupp": 2666664,
+   "region": 5,
+   "supplier": 33333
+  },
+  "bindings": [
+   "brazil",
+   "germany",
+   "china"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Orders and lineitem stored nearly, not exactly, in key order: every order row (with its lineitems) sits up to 63 rows from its sorted place, as when several loaders append interleaved batches. Every key layout and distribution is otherwise dbgen's (dense customer/part/supplier keys, sparse order keys, uniform dates, nations and types). A 4096-key sample of o_orderkey still increases, so the plan trusts an unchecked guessed sorted search of the orders (GUESS); a displaced key is missed, the lineitem pass aborts, and the query rebuilds every index checked and reruns on the hashed orders path.",
+   "where": [
+    "verus/src/agent/common/keyindex.rs probe: interpolated guess, window of 8 rows, sampled directory, binary search inside a 1024-row segment",
+    "verus/src/agent/mod.rs query: rerun of build_dir and line_pass without the guess",
+    "verus/src/agent/plan.rs order_plan: looks_sorted on 4096 samples chooses the guess"
+   ],
+   "why": "Bulk loads by parallel writers, late-arriving rows merged into a sorted table, and rewrites by a clustering job leave a table almost sorted; nothing in the schema promises key order. 2.2 GB (about 20M lineitem rows, 5M orders) keeps the orders hash table and every column beyond the caches, as in the given database; the size is bounded by this session's disk share."
+  }
+ },
+ {
+  "template": "Q08",
+  "name": "scrambled",
+  "folder": "q08/scrambled",
+  "seed": 7,
+  "data_bytes_requested": 4500000000,
+  "data_bytes": 4028404223,
+  "rows": {
+   "customer": 642857,
+   "lineitem": 25714282,
+   "nation": 20000,
+   "orders": 6428571,
+   "part": 857142,
+   "partsupp": 3428568,
+   "region": 2000,
+   "supplier": 42857
+  },
+  "bindings": [
+   "freq",
+   "mid",
+   "rare"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Key layouts and row orders that dbgen never writes: every key a sparse pseudo-random 61-bit value, every table in a pseudo-random row order (lineitem not clustered by order), nation (20000 rows) and region (2000 rows) large with sparse keys, p_type Zipf-skewed (the v0 type covers ~19% of parts).",
+   "where": [
+    "verus/src/agent/lookup.rs:20 order_row: dbgen orderkey formula, linear scan of orders on a miss",
+    "verus/src/agent/lookup.rs:57 cust_row / supp_row: key = row+1 guess, linear scan on a miss",
+    "verus/src/agent/stages.rs:445 stage1_slow: linear search of part per lineitem row when part keys are not row+1",
+    "verus/src/agent/lookup.rs:208 nat_row: keys outside 0..256 scan nation; nat_flags scans region per nation"
+   ],
+   "why": "A database loaded by any other program, or rewritten, renumbered or merged, has keys and row orders unrelated to dbgen's; the schema only promises unique keys. 4.5 GB (about 26M lineitem rows, 6.5M orders) puts every column far beyond the caches, so random lookups pay memory latency as on the full data, while three cases still fit the disk share."
+  }
+ },
+ {
+  "template": "Q08",
+  "name": "sorted_skew",
+  "folder": "q08/sorted_skew",
+  "seed": 11,
+  "data_bytes_requested": 4500000000,
+  "data_bytes": 4574124139,
+  "rows": {
+   "customer": 900000,
+   "lineitem": 35999983,
+   "nation": 25,
+   "orders": 9000000,
+   "part": 1200000,
+   "partsupp": 4800000,
+   "region": 5,
+   "supplier": 60000
+  },
+  "bindings": [
+   "heavy",
+   "other",
+   "rare"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Tables stored in key order, but with key layouts no fast path of dbgen's expects: order keys in batches of 50000 consecutive keys 2^40 apart (a global interpolation of the keys is off by up to a batch), order dates rising with the key (the qualifying lineitems form one contiguous stretch: equal row ranges per task give unequal work), customer keys strictly increasing with irregular steps (not key = base + row), part keys with gaps (no positional part test), supplier keys from 10^9, nation keys 100..124 and region keys 7..35, 70% of customers in one nation, one part type on 40% of the parts (many candidates per lineitem block).",
+   "where": [
+    "verus/src/agent/common/keyindex.rs probe: interpolated guess of the order row (GUESS mode), directory fallback",
+    "verus/src/agent/common/keyindex.rs sorted_find: customer lookups in SORTED mode",
+    "verus/src/agent/stages.rs part_test: HASH part index instead of the positional bit",
+    "verus/src/agent/plan.rs line_pass: equal row ranges per task"
+   ],
+   "why": "A database loaded in batches or by date, with keys assigned per batch or renumbered, is sorted without being dense; skewed customers and a popular part type are common in real data. 4.5 GB (about 36M lineitem rows) keeps every column beyond the caches."
+  }
+ },
+ {
+  "template": "Q08",
+  "name": "strided",
+  "folder": "q08/strided",
+  "seed": 13,
+  "data_bytes_requested": 4500000000,
+  "data_bytes": 4828333947,
+  "rows": {
+   "customer": 900000,
+   "lineitem": 35999988,
+   "nation": 25,
+   "orders": 9000000,
+   "part": 1200000,
+   "partsupp": 4800000,
+   "region": 5,
+   "supplier": 60000
+  },
+  "bindings": [
+   "heavy",
+   "mid",
+   "rare"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Keys whose low bits are all zero (every key a multiple of 2^22, as Snowflake-style identifiers with empty sequence bits), in tables stored in pseudo-random row order so that every key index is a hash table: a hash slot taken from the low bits of a multiplicative hash puts all such keys of a partition on one home slot (linear-probing chains as long as the partition: quadratic builds, linear lookups). Also: half of the customers in one nation, one part type on 30% of the parts, 60% of the orders inside the date window (many qualifying rows through the hashed paths).",
+   "where": [
+    "verus/src/agent/common/keyindex.rs hhome: home slot of a key (sub 1: key_hash & mask)",
+    "verus/src/agent/common/keyindex.rs insert / hash_find: linear probing from the home slot",
+    "verus/src/agent/common/keyindex.rs hash_index: the hash builds of part, customer, orders, supplier, nation and region keys"
+   ],
+   "why": "Identifiers that pack a timestamp or a shard number above empty low bits, or keys renumbered by a power of two, are common; the schema promises only unique keys. Shuffled storage (a table rewritten by a hash-partitioned job) defeats every ordered layout. 4.5 GB (about 36M lineitem rows, 9M orders) keeps every key column and hash table beyond the caches, as on the full data, within the disk share."
+  }
+ },
+ {
+  "template": "Q09",
+  "name": "adversarial_layout",
+  "folder": "q09/adversarial_layout",
+  "seed": 23,
+  "data_bytes_requested": 5000000000,
+  "data_bytes": 5199424244,
+  "rows": {
+   "customer": 911392,
+   "lineitem": 36467718,
+   "nation": 60,
+   "orders": 9113924,
+   "part": 1215189,
+   "partsupp": 5468498,
+   "region": 5,
+   "supplier": 60759
+  },
+  "bindings": [
+   "green",
+   "forest_prefix",
+   "e_wide"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "every positional/dbgen assumption broken at once and the parameter at its far ends: sparse scrambled part, supplier, order and nation keys, no table in key order, lineitem not in orderkey order, partsupp supplier-major, 60 nations (50 distinct names, keys > 1000), order dates over 400 years (1800..2199), supply costs up to 99999.99, non-ASCII words in p_name; bindings: a contains pattern, a prefix pattern (not %lit%) and a 98%-selective pattern",
+   "where": [
+    "verus/src/agent/partmatch.rs (positional_check, part_pass_general serial LIKE)",
+    "verus/src/agent/nations.rs:26-38 (NG=32, keys<256, Y0/YW/D0/ND windows)",
+    "verus/src/agent/records.rs:30 (COST_LIMIT 2^23)",
+    "verus/src/agent/scan.rs:551 (order_guess)",
+    "verus/src/agent/general.rs (linear-search general path)"
+   ],
+   "why": "Keys are only declared unique: a loader may assign sparse or hashed keys, write rows in any order, and append data out of key order; the nation table may hold any number of rows with repeated names; dates and costs may use the whole declared type range; the parameter is any text, so prefix and very unselective patterns are valid. 5 GB (about 38M lineitem rows) puts every hash structure and the order lookups beyond the L3 cache; the size keeps two held cases inside the session's disk share."
+  }
+ },
+ {
+  "template": "Q09",
+  "name": "many_groups",
+  "folder": "q09/many_groups",
+  "seed": 31,
+  "data_bytes_requested": 1900000000,
+  "data_bytes": 1917903752,
+  "rows": {
+   "customer": 393669,
+   "lineitem": 15745233,
+   "nation": 40,
+   "orders": 3936690,
+   "part": 524892,
+   "partsupp": 2362057,
+   "region": 5,
+   "supplier": 26244
+  },
+  "bindings": [
+   "green",
+   "re_wide"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "many (nation, year) groups: 40 nations with distinct names and order dates over years 0001..9999 make 40 x 9999 = 399960 groups, beyond the dense 2^18-slot group table of submission 1, whose fast path then gives up and the serial general path (linear key searches, O(lineitem x orders)) never finishes",
+   "where": [
+    "verus/src/agent/mod.rs (MAX_SLOTS checks in fast_groups2)",
+    "verus/src/agent/scan2.rs (MAX_SLOTS, task_count)",
+    "verus/src/agent/general.rs (find_key linear search)"
+   ],
+   "why": "The nation table may hold any number of rows and o_orderdate any DATE: a loader of historical and planned orders, or a nation table that lists more countries, multiplies the groups; only the size of the answer bounds them. 1.9 GB (about 15M lineitem rows; the session's disk share bounds it) is far beyond what a quadratic path can finish in the call limit and keeps the per-task tables (400K slots) and their merge at a realistic cost."
+  }
+ },
+ {
+  "template": "Q09",
+  "name": "orderly_other_gen",
+  "folder": "q09/orderly_other_gen",
+  "seed": 11,
+  "data_bytes_requested": 7000000000,
+  "data_bytes": 7176879260,
+  "rows": {
+   "customer": 1450359,
+   "lineitem": 58012539,
+   "nation": 25,
+   "orders": 14503597,
+   "part": 1933812,
+   "partsupp": 8702083,
+   "region": 5,
+   "supplier": 96690
+  },
+  "bindings": [
+   "green",
+   "ivory"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "dbgen-only layouts: the orders row is computed from the dbgen key formula and partsupp rows of part r are assumed at 4r..4r+3; any other orderly layout (dense orderkeys 1..N, a variable number 1..8 of suppliers per part) makes the fast path bail into the serial general path whose key lookups are linear searches (O(lineitem x orders))",
+   "where": [
+    "verus/src/agent/scan.rs:551 (order_guess)",
+    "verus/src/agent/records.rs (RecTask::run, q = 4*r + j)",
+    "verus/src/agent/general.rs:24 (find_key linear search)",
+    "verus/src/agent/mod.rs (general_path fallback)"
+   ],
+   "why": "Another generator writes every table in key order with dense keys, including orders (1..N), and gives parts a variable number of suppliers; nothing in the schema fixes the dbgen key gaps or 4 suppliers per part. 7 GB (about 55M lineitem rows) keeps the order and partsupp structures far beyond the 22 MB L3, so the lookup costs are the costs of a large database; the size is bounded by the session's disk share for two held cases."
+  }
+ },
+ {
+  "template": "Q10",
+  "name": "growth",
+  "folder": "q10/growth",
+  "seed": 23,
+  "data_bytes_requested": 3500000000,
+  "data_bytes": 3008140413,
+  "rows": {
+   "customer": 602777,
+   "lineitem": 26883219,
+   "nation": 25,
+   "orders": 6027777,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "g0",
+   "g1",
+   "g2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Sorted lineitem but orders clustered by o_orderdate (not by key), order dates growing as t^7 (last quarter holds 25% of orders), customers skewed (u^3: the top customer owns 4.5% of orders), 0.2% orders with 50..500 lines. Incumbent: the order split by lower_bound on unsorted o_orderkey gives the window rows to one or two scan tasks; run_start walks forward linearly over l_orderkey for every order whose key is above the previous one (O(n) per order); per-bucket capacity orders/(nb*20)+64 overflows when the window holds many orders; runs > 64 lines fail run_value; each failure falls to the serial quadratic general path.",
+   "where": [
+    "verus/src/agent/runs.rs:run_start",
+    "verus/src/agent/plan.rs:build_scans (lower_bound split, rcap)",
+    "verus/src/agent/scan.rs:emit_batch (bucket full)",
+    "verus/src/agent/scan.rs:run_value (MAXRUN)"
+   ],
+   "why": "Orders tables are often clustered by date for date-range queries while lineitem stays in key order; a growing business has most orders in recent quarters and a few big customers; bulk orders have hundreds of lines. 3.5 GB (about 6M orders, 23M lineitem rows) puts l_orderkey and the order index beyond L3."
+  }
+ },
+ {
+  "template": "Q10",
+  "name": "hot",
+  "folder": "q10/hot",
+  "seed": 31,
+  "data_bytes_requested": 3500000000,
+  "data_bytes": 3002408168,
+  "rows": {
+   "customer": 602777,
+   "lineitem": 26884987,
+   "nation": 25,
+   "orders": 6027777,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "h0",
+   "h1",
+   "h2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Every table in key order with dense keys (the layout the merge plan is built for), but heavy customers: o_custkey = floor(nc * u^6), so the first customer owns about 11% of all orders and the first 131072-customer bucket about 3/4 of them. The merge plan's scan tasks size each customer bucket for an even spread (window share * 1.5 / buckets + 64): the first bucket fills, the task fails, and the whole plan is thrown away for the slower hash path after its scan work is done. Fix under test: buckets grow (doubling, entries moved) instead of failing.",
+   "where": [
+    "verus/src/agent/scan.rs:task_rcap",
+    "verus/src/agent/scan.rs:emit_batch (bucket full)",
+    "verus/src/agent/scan.rs:grow_buckets"
+   ],
+   "why": "A few key accounts (marketplaces, resellers, wholesale buyers) placing a large share of all orders is common; nothing in the schema bounds the orders of one customer. 3.5 GB (about 6M orders, 24M lineitem rows) puts l_orderkey and every per-customer accumulator beyond L3, as on the given database."
+  }
+ },
+ {
+  "template": "Q10",
+  "name": "shuffled",
+  "folder": "q10/shuffled",
+  "seed": 11,
+  "data_bytes_requested": 3500000000,
+  "data_bytes": 3231149628,
+  "rows": {
+   "customer": 581250,
+   "lineitem": 24371782,
+   "nation": 25,
+   "orders": 5812500,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "a0",
+   "a1",
+   "a2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Fast path needs l_orderkey sorted, positional customer keys, runs <= 64 lines, R-row discount in [0,1] and price >= 0; any failure falls to general.rs, a serial O(customers x orders + hits x lineitems) scan that never finishes. This database breaks all of them: lineitem, orders and customer rows in random order, order/customer/nation keys scrambled over the whole int64 range (negative, sparse), 0.1% orders with 50..500 lines, 2% orders without lines, skewed customers (u^1.5), 1% lines with discount > 1 (negative revenue), 1% negative discounts, 0.5% negative prices, 0.05% prices up to 1e12.",
+   "where": [
+    "verus/src/agent/mod.rs:top_groups",
+    "verus/src/agent/general.rs:cust_total",
+    "verus/src/agent/runs.rs:check_pairs",
+    "verus/src/agent/cagg.rs:CTask::run (positional check)",
+    "verus/src/agent/scan.rs:run_value (MAXRUN, value bounds)"
+   ],
+   "why": "Any program may load rows in any order (bulk loads by date, rewrites, hash-partitioned exports) and use non-dense surrogate keys; returns and corrections produce discounts above 1 and negative prices. 3.5 GB (about 20M lineitem rows, 5.5M orders) keeps l_orderkey (160 MB) and the order hash index far beyond L3 (22 MB), so the hash path's cache misses are measured; larger would exceed the session disk share with two held cases."
+  }
+ },
+ {
+  "template": "Q10",
+  "name": "skew",
+  "folder": "q10/skew",
+  "seed": 23,
+  "data_bytes_requested": 2900000000,
+  "data_bytes": 2354190750,
+  "rows": {
+   "customer": 481607,
+   "lineitem": 20185395,
+   "nation": 25,
+   "orders": 4816071,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "s0",
+   "s1",
+   "s2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Key path skew: with non-positional customer keys the hash path sends all hits of one custkey to one sums task (GTask), so its cost grows with the hits of the hottest customer and runs on one thread. Here customer keys are scrambled over int64 (merge plan and row path refused), one customer owns half of all orders and 60% of the orders fall in the quarter starting 1994-01-01, so at s0 about 9% of all lineitem rows are hits of one customer.",
+   "where": [
+    "verus/src/agent/ksum.rs:GTask::run",
+    "verus/src/agent/hpath.rs:hash_path"
+   ],
+   "why": "Wholesale accounts own most orders; a campaign or a migration puts many orders into one quarter; surrogate customer keys need not be positional. Lineitem and orders in key order with dense order keys (the order layout is not what is attacked). 2.9 GB (about 17M lineitem rows, the most that the session disk share leaves) makes the hot customer's hits (about 1.5M) a serial tail of tens of ms at 32 workers, while the rest of the work spreads."
+  }
+ },
+ {
+  "template": "Q11",
+  "name": "collide2",
+  "folder": "q11/collide2",
+  "seed": 31,
+  "data_bytes_requested": 1800000000,
+  "data_bytes": 2770503591,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 10687500,
+   "partsupp": 42750000,
+   "region": 5,
+   "supplier": 534375
+  },
+  "bindings": [
+   "germany",
+   "peru",
+   "japan-many"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Supplier keys that all fall into one bucket of the supplier probe's multiplicative hash made every partsupp row a filter hit and every lookup a linear search of all qualifying supplier keys (quadratic: rows x qualifying suppliers); part keys that all fall into one hash partition put all grouping work into one bucket task.",
+   "where": [
+    "verus/src/agent/scan.rs:158",
+    "verus/src/agent/probe.rs:233",
+    "verus/src/agent/part.rs:900"
+   ],
+   "why": "Key values are free: any set of distinct bigints is valid, including one that a fixed hash maps to one slot (here key(j) = j times the inverse of the hash multiplier). The code's hash is fixed, so such a key set is a valid database on which the hash gives no spread. About 26M partsupp rows (1.8 GB of text) is enough: the quadratic lookup takes far beyond the 60 s call limit at this size, and the single-partition grouping is visible against the scan."
+  }
+ },
+ {
+  "template": "Q11",
+  "name": "giant",
+  "folder": "q11/giant",
+  "seed": 31,
+  "data_bytes_requested": 2600000000,
+  "data_bytes": 2694885772,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 11059393,
+   "partsupp": 81374721,
+   "region": 5,
+   "supplier": 9039426
+  },
+  "bindings": [
+   "germany",
+   "peru",
+   "japan-all"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "The incumbent's scan ranges end only at a change of ps_partkey, so one part with very many partsupp rows makes one task scan all of them: at 32 and 64 workers the call waits for that task. The data keeps the incumbent on its fast path (dense supplier keys, partsupp in part-key order).",
+   "where": [
+    "verus/src/agent/mod.rs:87",
+    "verus/src/agent/mod.rs:88"
+   ],
+   "why": "The schema bounds the suppliers of one part only by the supplier count (primary key (ps_partkey, ps_suppkey)). Here 3 parts are offered by every one of ~9M suppliers, 100 parts by 1% of them, 10000 by 100, the rest by 1..7: ~81M partsupp rows, a third of them in three groups, each about 7 times a 64-worker range. The size is close to the given database so that per-task ranges are as large as there."
+  }
+ },
+ {
+  "template": "Q11",
+  "name": "grown",
+  "folder": "q11/grown",
+  "seed": 23,
+  "data_bytes_requested": 2600000000,
+  "data_bytes": 2329407125,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 14521389,
+   "partsupp": 66365959,
+   "region": 5,
+   "supplier": 755743
+  },
+  "bindings": [
+   "germany",
+   "peru",
+   "japan"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Deleted suppliers leave gaps in s_suppkey and an appended batch of offers breaks the global ps_partkey order of partsupp: either one sends the incumbent to its quadratic serial general path, although the data is only slightly unlike dbgen's.",
+   "where": [
+    "verus/src/agent/mod.rs:709",
+    "verus/src/agent/mod.rs:408",
+    "verus/src/agent/fallback.rs:18",
+    "verus/src/agent/fallback.rs:58"
+   ],
+   "why": "A database in use loses rows (3% of suppliers and 2% of parts deleted, with their offers) and grows by appended loads (5% new suppliers with new keys and 15% new partsupp rows at the end, ordered within their batch). Nothing in the schema keeps keys dense or partsupp ordered. ~68M partsupp rows (about the given 80M) so that the scan works on data far beyond the caches."
+  }
+ },
+ {
+  "template": "Q11",
+  "name": "shuffled",
+  "folder": "q11/shuffled",
+  "seed": 11,
+  "data_bytes_requested": 3500000000,
+  "data_bytes": 3516946719,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 19912,
+   "orders": 0,
+   "part": 14058866,
+   "partsupp": 54745924,
+   "region": 5,
+   "supplier": 995601
+  },
+  "bindings": [
+   "big",
+   "mid",
+   "tiny-all"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Supplier keys that are not dense (here sparse, unordered 62-bit keys) and partsupp rows that are not ordered by ps_partkey send the incumbent to its quadratic serial general path (linear search of the supplier keys per partsupp row, linear search of the group list per qualifying row); nation names that repeat on many nation rows with keys >= 64 make the supplier bitmap use a linear search of the wanted nation keys per supplier.",
+   "where": [
+    "verus/src/agent/mod.rs:709",
+    "verus/src/agent/fallback.rs:18",
+    "verus/src/agent/fallback.rs:58",
+    "verus/src/agent/supp.rs:260"
+   ],
+   "why": "The schema declares only unique keys: any bigint values in any row order are valid. Keys from another key generator (hashes, sequences with gaps, merged systems), rows appended or reorganised over time, and n_name, which is not unique, all occur in databases in use. A few parts with very many suppliers (up to ns/5), 5% negative quantities and rare large costs move the group-size and value freedoms too. ~55M partsupp rows (about 2.2 GB of columns the query reads) is far beyond the caches, close to the given database's 80M, and well inside the 11.46 GB limit."
+  }
+ },
+ {
+  "template": "Q12",
+  "name": "c1-shuffled-orders",
+  "folder": "q12/c1-shuffled-orders",
+  "seed": 7,
+  "data_bytes_requested": 3600000000,
+  "data_bytes": 3540569837,
+  "rows": {
+   "customer": 1,
+   "lineitem": 33426524,
+   "nation": 1,
+   "orders": 15591165,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "orders not stored in key order (dense keys 1..N in shuffled rows), lineitem in random order, skewed fan-out (most orders 0-3 lines, 0.2% with 50-600 lines)",
+   "where": [
+    "verus/src/agent/scan.rs:654 dbgen_row",
+    "verus/src/agent/scan.rs:703 order_scan",
+    "verus/src/agent/scan.rs:765 order_prios"
+   ],
+   "why": "a database loaded in parts or rewritten keeps no key order; dense keys are the most common key assignment. The incumbent's dbgen row guess misses for every key and its linear-search fallback costs O(orders) per qualifying line. ~4 GB of text gives ~19M orders / ~40M lines: the orders key column (150 MB) and lineitem date columns (480 MB) are far beyond the 22 MB L3, so the lookups and the scan run from memory as on the given data"
+  }
+ },
+ {
+  "template": "Q12",
+  "name": "c2-sparse-keys-date-clustered",
+  "folder": "q12/c2-sparse-keys-date-clustered",
+  "seed": 7,
+  "data_bytes_requested": 3600000000,
+  "data_bytes": 4148904657,
+  "rows": {
+   "customer": 1,
+   "lineitem": 36929234,
+   "nation": 1,
+   "orders": 9230769,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "orders sorted by key but keys sparse and uneven over the whole i64 range (runs of +1 and jumps up to 2^40, negative keys); lineitem stored in receipt-date order so the qualifying rows of a 1-year window are one contiguous stretch; every line passes ship<commit<receipt; ship modes share length and first byte",
+   "where": [
+    "verus/src/agent/scan.rs:654 dbgen_row",
+    "verus/src/agent/plan.rs:93 count_all (equal contiguous ranges)",
+    "verus/src/agent/scan.rs:542 mode_select (first-byte prefilter)"
+   ],
+   "why": "tables clustered on a date are common (loaded day by day); keys from another key generator are not dbgen's. The equal contiguous split gives all candidate and lookup work of the window to the few tasks whose range holds it; a key-formula guess misses everywhere. ~4 GB of text: ~10M orders / ~40M lines, beyond cache"
+  }
+ },
+ {
+  "template": "Q12",
+  "name": "c3-all-qualify-mostly-sorted",
+  "folder": "q12/c3-all-qualify-mostly-sorted",
+  "seed": 7,
+  "data_bytes_requested": 3600000000,
+  "data_bytes": 3486219713,
+  "rows": {
+   "customer": 1,
+   "lineitem": 36909391,
+   "nation": 1,
+   "orders": 9230769,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "every line qualifies (all dates in one year, ship<commit<receipt everywhere, only the two bound modes): the join work is maximal; orders mostly in key order but 1/16 of the keys were re-inserted at the end in random order; lineitem in random order",
+   "where": [
+    "verus/src/agent/scan.rs:765 order_prios",
+    "verus/src/agent/scan.rs:703 order_scan"
+   ],
+   "why": "a table in use is updated: deleted and re-inserted rows land at the end, out of key order; a narrow date range with few modes is a valid distribution. Any implementation must join every line here; code tuned for 0.5% qualifying rows and for one key layout degrades. ~4 GB of text, beyond cache"
+  }
+ },
+ {
+  "template": "Q12",
+  "name": "c4-shuffled-sparse-mid",
+  "folder": "q12/c4-shuffled-sparse-mid",
+  "seed": 11,
+  "data_bytes_requested": 1600000000,
+  "data_bytes": 1832015328,
+  "rows": {
+   "customer": 1,
+   "lineitem": 16410770,
+   "nation": 1,
+   "orders": 4102564,
+   "part": 1,
+   "partsupp": 1,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "b0",
+   "b1"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "orders keys sparse over the i64 range (runs of +1, jumps up to 2^40, negative keys) in shuffled row order, lineitem in random order, every line passes ship<commit<receipt, ~4% of lineitem qualifies (~0.67M rows): the model of o_orderkey fails and the join path must hold many qualifying keys",
+   "where": [
+    "verus/src/agent/qual.rs:1499 count_join filter size",
+    "verus/src/agent/qual.rs:1566 FILTER_WORDS",
+    "verus/src/agent/fidx.rs build_fidx"
+   ],
+   "why": "a table rewritten or loaded in parts loses key order; keys from another key generator are sparse. With more than ~0.5M qualifying rows the per-task filter cap (16 MB over all tasks, 512 KB per task at 32 workers) turns the key filter off and the join path indexes every orders row (hashed: sparse keys). 1.6 GB of text (the session's free case disk bounds it) gives ~4.1M orders / ~16.4M lines: still above the filter cap at 32 workers, and the orders key column (33 MB) and lineitem date columns (200 MB) are beyond the 22 MB L3"
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "cost_cluster",
+  "folder": "q13/cost_cluster",
+  "seed": 41,
+  "data_bytes_requested": 450000000,
+  "data_bytes": 402373545,
+  "rows": {
+   "customer": 250681,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 2506819,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "special_requests",
+   "pending_deposits"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "The cost of the LIKE per row is uneven and clustered: the last 1/16 of the orders rows hold long (~1.2 KB) comments with non-ASCII words that hold the pattern's literals, the rest short ASCII comments. Phase 1 gives each worker exactly one even range of rows (split(no, workers, t)), so the few tasks whose ranges cover the costly part do nearly all the work while the others idle: at 32/64 workers the query takes about the time of 1/16 of the 1-worker time instead of 1/32-1/64.",
+   "where": [
+    "verus/src/agent/mod.rs:phase1",
+    "verus/src/agent/mod.rs:count_hist (nt = workers)",
+    "verus/src/agent/scan.rs:ScanTask::run"
+   ],
+   "why": "Neither the comment length nor its placement in the table is declared: a database in use whose application started to store longer comments (or another language) has its costly rows together at the end. Size: 450 MB (2.2M orders, 140k long ones) is enough: the imbalance is a ratio of task times, independent of size; it fits the session's remaining disk share."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "count_spread",
+  "folder": "q13/count_spread",
+  "seed": 31,
+  "data_bytes_requested": 1800000000,
+  "data_bytes": 1649118123,
+  "rows": {
+   "customer": 1647169,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 16471698,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "special_requests",
+   "pending_deposits"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "Many distinct c_count values: customer v has exactly v orders for every v below P (about 5400 here), so the answer has about P rows; the incumbent's answer sort inserted each pair after a linear scan (O(P^2) serial). The same customers have the adjacent keys 1..P-1 and hold 85% of the orders, so one phase-2 bucket (65536 slots) receives most counted orders and is counted by one task.",
+   "where": [
+    "verus/src/agent/answer.rs:sorted_pairs",
+    "verus/src/agent/count.rs:count_bucket",
+    "verus/src/agent/mod.rs:phase2"
+   ],
+   "why": "Children per parent are unbounded and their spread is free: a few large accounts with many orders each, of every size, is common (wholesale customers), and keys given out early are adjacent. Size: ~17M orders (1.8 GB) make P ~5400 within the session's disk share; P grows as the square root of the orders, so a 150M-order database could reach P ~16000 (9x the sort work)."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "keys_skew",
+  "folder": "q13/keys_skew",
+  "seed": 13,
+  "data_bytes_requested": 3200000000,
+  "data_bytes": 3300837471,
+  "rows": {
+   "customer": 4738931,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 23694656,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "special_requests",
+   "express_accounts"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "Customer keys that are not base, base+1, ... in row order (gaps, offset 10^12, shuffled rows), orders clustered by o_custkey, and customers with far more than 255 orders: each one alone sends the incumbent to its serial general path (verified per-row LIKE on char vectors + hash map), which is orders of magnitude slower.",
+   "where": [
+    "verus/src/agent/count.rs:tally_bucket (c_custkey == base + i check; HMAX = 256)",
+    "verus/src/agent/scan.rs:scatter_range (fixed region cap 1.25*rows/nb+64 overflows)",
+    "verus/src/agent/mod.rs:query (fallback to general)",
+    "verus/src/agent/answer.rs:sorted_pairs (O(P^2) in distinct counts)"
+   ],
+   "why": "A database in use loses customers (gaps), is reloaded in another order (shuffled rows), loads orders per customer (clustered o_custkey), and has heavy customers; keys need not start at 1. Size: ~24M orders and ~4.9M customers over a 6.5M key range, so the per-customer counts (26 MB as u32) exceed the 22 MB L3 and the customer lookups are random DRAM accesses; the power law gives several thousand distinct c_count values."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "period_chars",
+  "folder": "q13/period_chars",
+  "seed": 59,
+  "data_bytes_requested": 420000000,
+  "data_bytes": 394930420,
+  "rows": {
+   "customer": 79726,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 797260,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "eq_run120_any_x",
+   "eq_run120_x"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "The character-level LIKE (common/like_text.rs like_scan_l / like_mt_l), used for rows that the byte scan does not decide (patterns with '_' whose required literals occur in the row; non-ASCII rows that hold the segments), tries every start position whose first byte agrees and compares up to the rest of the literal: on rows with long runs of one byte it costs (run length) x (literal length) per row.",
+   "where": [
+    "verus/src/agent/common/like_text.rs:like_scan_l",
+    "verus/src/agent/common/like_text.rs:like_mt_l",
+    "verus/src/agent/scan.rs:mark_block",
+    "verus/src/agent/scan.rs:like_row"
+   ],
+   "why": "o_comment is free text (separator lines, padding) and may hold non-ASCII words; $1 may hold '_' and long literals. Size: 420 MB (~0.8M orders, 50k with runs): the effect is per row, size only scales it; it fits the session's remaining disk share."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "sparse_keys",
+  "folder": "q13/sparse_keys",
+  "seed": 21,
+  "data_bytes_requested": 1500000000,
+  "data_bytes": 1583405712,
+  "rows": {
+   "customer": 1154761,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 11547619,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "special_requests",
+   "pending_deposits"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "Customer keys spread over the whole 63-bit range (no dense key range): the counting path needs the key range to be at most about twice the row counts (slots of a direct count array), so it falls back to the serial general path (verified per-row LIKE on character vectors + std hash map), far beyond the call limit.",
+   "where": [
+    "verus/src/agent/mod.rs:count_hist (width > limit -> None)",
+    "verus/src/agent/general.rs:general"
+   ],
+   "why": "PRIMARY KEY only promises distinct c_custkey values: keys can be hashes, UUID-derived or otherwise sparse ids, negative or positive. Size: ~11.6M orders over 1.16M customers (1.5 GB) is enough for the serial path to exceed 60 s while DuckDB answers in about a second; the count arrays would not matter at this size, only the key spread does."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "text_match",
+  "folder": "q13/text_match",
+  "seed": 21,
+  "data_bytes_requested": 2400000000,
+  "data_bytes": 2455075426,
+  "rows": {
+   "customer": 1265217,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 12652173,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "e_any_s",
+   "e_then_s",
+   "accent_e"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Patterns whose literals most rows hold: every candidate row that the byte scan does not decide goes to the per-row character-level LIKE (or_range, char_starts for non-ASCII rows, like_text over ETok vectors). %e_s% (underscore: only a filter of required literals, nearly every row holds them), %e%s% (exact segments, nearly every row holds them, half the rows non-ASCII), %é% (a non-ASCII literal only: no byte filter, every row matched by characters).",
+   "where": [
+    "verus/src/agent/scan.rs:mark_block",
+    "verus/src/agent/scan.rs:like_row",
+    "verus/src/agent/common/like_text.rs:like_text",
+    "verus/src/agent/common/like_text.rs:char_starts"
+   ],
+   "why": "$1 is any text, so its match rate is free: a short or common word matches most comments, and comments of a real system hold non-ASCII words in many rows. Size: ~13M orders of ~110 bytes (2.4 GB): the per-row cost decides, and the scan exceeds the caches; fits the session's disk share."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "text_period",
+  "folder": "q13/text_period",
+  "seed": 53,
+  "data_bytes_requested": 1400000000,
+  "data_bytes": 1318415540,
+  "rows": {
+   "customer": 265753,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 2657534,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "eq_run400",
+   "eq_run120_x",
+   "special_requests"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "The byte matcher of a segment (find::find_first) restarts the whole literal comparison (lit_at) one byte after each start whose first four bytes agree: on rows holding a long run of one repeated byte ('=' separator lines, 250-350 bytes) and a literal that is a longer run of that byte (or such a run followed by another byte), every start inside the run compares up to the rest of the run, (run length)^2/2 byte comparisons per row instead of run length. The filter literal (rarest 4-byte part) does not help: every part of the literal occurs in those rows. The costly rows are the last 1/16 of the table with the same comment length as the others (no byte skew for the task probe).",
+   "where": [
+    "verus/src/agent/common/find.rs:find_first",
+    "verus/src/agent/common/find.rs:lit_at",
+    "verus/src/agent/common/segments.rs:match_segments",
+    "verus/src/agent/mod.rs:scan_tasks"
+   ],
+   "why": "o_comment is free text: separator lines, padding, repeated punctuation or digits occur in real comments, and $1 is any text, also a long literal. Size: 1.4 GB (~2.7M orders, 170k with runs): the effect is per row (quadratic in the run length), so size only scales it; it fits the session's disk share after count_spread is retired."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "text_shapes",
+  "folder": "q13/text_shapes",
+  "seed": 7,
+  "data_bytes_requested": 3200000000,
+  "data_bytes": 3048093253,
+  "rows": {
+   "customer": 2463492,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 24634920,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "special_requests",
+   "unusual_x_packages",
+   "prefix_furiously"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "o_comment holding UTF-8 (2% of comments end with a non-ASCII word) and LIKE patterns other than %w1%...%wk% (an underscore, an anchored prefix): either sends the incumbent to its serial general path (verified per-row LIKE over a vector of characters), orders of magnitude slower. Keys and fan-out are TPC-H-like, so only the text decides.",
+   "where": [
+    "verus/src/agent/scan.rs:mark_block (or_range >= 0x80 stops the task)",
+    "verus/src/agent/common/segments.rs:parse_segments (only %s1%..%sk% with plain ASCII segments)",
+    "verus/src/agent/general.rs:like_pass (serial verified LIKE per row)"
+   ],
+   "why": "o_comment is text: any UTF-8 is valid and real comments hold accented or CJK words; $1 is any text, so _ and anchored patterns are valid bindings. Size: ~24M orders (3.2 GB), enough that the serial path exceeds the call limit while the baselines answer in well under a second at 32 workers."
+  }
+ },
+ {
+  "template": "Q13",
+  "name": "text_utf8",
+  "folder": "q13/text_utf8",
+  "seed": 13,
+  "data_bytes_requested": 2400000000,
+  "data_bytes": 2201826063,
+  "rows": {
+   "customer": 703323,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 7033232,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "special_requests",
+   "uber_packages"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "Every o_comment holds non-ASCII UTF-8 (one accented/Cyrillic/CJK word at its start or end, about one body word in eight), comments are long (4-60 words, ~250 bytes): the byte-window scan decides only all-ASCII rows, so every row goes to the per-row character-level LIKE (char_starts + like_text), for %w1%w2% patterns and for a pattern with a non-ASCII literal alike.",
+   "where": [
+    "verus/src/agent/scan.rs:mark_block (row_ascii false -> like_row)",
+    "verus/src/agent/scan.rs:like_row",
+    "verus/src/agent/common/segments.rs:parse_segments (non-ASCII segment byte -> None)"
+   ],
+   "why": "o_comment is unbounded text: any UTF-8 string is valid, and comments in a real system hold accented, Cyrillic or CJK words in many rows, not 2%. Length is free too. Size: ~7M orders of ~250 bytes (2.4 GB): the text bytes, not the row count, decide the scan; large enough that per-row costs dominate and fit in the session's disk share."
+  }
+ },
+ {
+  "template": "Q14",
+  "name": "c1_dense_shuffled_sorted",
+  "folder": "q14/c1_dense_shuffled_sorted",
+  "seed": 14001,
+  "data_bytes_requested": 4000000000,
+  "data_bytes": 3842459013,
+  "rows": {
+   "customer": 1,
+   "lineitem": 30888030,
+   "nation": 1,
+   "orders": 1,
+   "part": 15444015,
+   "partsupp": 15444015,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "mid_1995_09",
+   "first_1992_01",
+   "last_1998_11"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Part keys not equal to row+1 (dense key range with gaps, offset beyond 2^32, part rows shuffled) send every in-window lineitem to a linear search over all part keys; lineitem stored in ship-date order puts all in-window rows into one or two equal row-range tasks.",
+   "where": [
+    "verus/src/agent/scan.rs:206",
+    "verus/src/agent/scan.rs:695",
+    "verus/src/agent/parts.rs:119",
+    "verus/src/agent/plan.rs:28"
+   ],
+   "why": "A part table loaded by another program, re-keyed, with deleted parts, or rewritten in another order has keys that are not row+1; a lineitem table loaded over time is clustered by ship date. ~24M lineitem / 12M part rows: the part map (2 bits x 18M keys) leaves L2, lineitem columns leave L3; the linear search is already O(hits x np) = 10^5 x 10^7 at this size."
+  }
+ },
+ {
+  "template": "Q14",
+  "name": "c2b_sparse_keys_hot_month",
+  "folder": "q14/c2b_sparse_keys_hot_month",
+  "seed": 14012,
+  "data_bytes_requested": 4000000000,
+  "data_bytes": 3690936149,
+  "rows": {
+   "customer": 1,
+   "lineitem": 27586206,
+   "nation": 1,
+   "orders": 1,
+   "part": 11034482,
+   "partsupp": 11034482,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "hot_1995_09",
+   "cold_1994_11",
+   "cold_1997_02"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Sparse part keys (spread over the whole bigint range, negative too) defeat the positional lookup and any dense key map: the incumbent falls back to a linear search per in-window lineitem. One hot month holding 40% of lineitem makes the gather (not the scan) the bulk of the work.",
+   "where": [
+    "verus/src/agent/scan.rs:206",
+    "verus/src/agent/scan.rs:695",
+    "verus/src/agent/parts.rs:119"
+   ],
+   "why": "Surrogate keys from another system (hashed ids, UUID-derived, sharded sequences) are unique but sparse; sales peaks put much of a table into one month. ~22M lineitem / 9M part rows: the key structure (hash table) is far beyond L3, so lookups pay DRAM latency as at full scale."
+  }
+ },
+ {
+  "template": "Q14",
+  "name": "c4_wide_type_switch",
+  "folder": "q14/c4_wide_type_switch",
+  "seed": 14041,
+  "data_bytes_requested": 4400000000,
+  "data_bytes": 4618315581,
+  "rows": {
+   "customer": 1,
+   "lineitem": 19469025,
+   "nation": 1,
+   "orders": 1,
+   "part": 7787610,
+   "partsupp": 7787610,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "hot_1995_09",
+   "above_1994_11",
+   "below_1996_03",
+   "plain_1993_05"
+  ],
+  "runs": 12,
+  "note": {
+   "weakness": "Wide p_type texts (100-499 bytes): the eager plan's part pass tests the prefix of EVERY part row, one cache line per row, while the query needs only the parts of the window rows; the eager/lazy switch at window rows = np/16 counts rows only, not the bytes behind them. Bindings just above and just below np/16 (and a hot month of np/2) show both sides of the switch on non-positional dense keys (the eager DENSE map, untested by the other cases).",
+   "where": [
+    "verus/src/agent/mod.rs:80",
+    "verus/src/agent/parts.rs:282",
+    "verus/src/agent/plan.rs:104"
+   ],
+   "why": "p_type is declared text without a length: a catalogue with long type descriptions is valid. Parts re-keyed or deleted give dense keys with gaps; the share of lineitem in one month varies with sales. ~9.6M part rows of ~320 bytes put ~3 GB of type text behind the part keys, far beyond every cache, as at full scale."
+  }
+ },
+ {
+  "template": "Q15",
+  "name": "churn",
+  "folder": "q15/churn",
+  "seed": 15001,
+  "data_bytes_requested": 3200000000,
+  "data_bytes": 3015169995,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 30476190,
+   "nation": 25,
+   "orders": 3809524,
+   "part": 1000,
+   "partsupp": 20056,
+   "region": 5,
+   "supplier": 5014
+  },
+  "bindings": [
+   "mid",
+   "edge",
+   "leap"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Supplier keys that are not dense-and-in-row-order, revenue terms that are zero or negative, few suppliers, and lineitem rows clustered by shipdate: the incumbent's fast path declines (dense_base / row_fast) and its general path is quadratic in the number of groups; a shipdate-clustered table puts all qualifying rows into one or two of the nt row-range tasks; with few suppliers every entry falls into partition 0 and one merge task.",
+   "where": [
+    "verus/src/agent/fast.rs:57 dense_base",
+    "verus/src/agent/scan.rs:50 row_fast (rev > 0)",
+    "verus/src/agent/general.rs:38 find_key (linear per row)",
+    "verus/src/agent/fast.rs:410 par_chunks (nt row ranges)",
+    "verus/src/agent/part.rs:214 push_listed (partition = slot / 16384)"
+   ],
+   "why": "A database in use: suppliers are deleted and added (key gaps), the supplier table is rewritten or loaded in parts (no key order), lineitem is appended as orders ship (time order), returns are booked as negative extended prices and free items as discount 1.00. All allowed by the schema (no CHECK). ~30M lineitem rows (3.2 GB of text) keep the gathered columns (~1.2 GB) far beyond the caches, so the scan is memory-bound as on the given database; the supplier side is small on purpose (few suppliers)."
+  }
+ },
+ {
+  "template": "Q15",
+  "name": "hot",
+  "folder": "q15/hot",
+  "seed": 15004,
+  "data_bytes_requested": 2500000000,
+  "data_bytes": 2167252197,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 19915254,
+   "nation": 25,
+   "orders": 2489407,
+   "part": 200000,
+   "partsupp": 2000000,
+   "region": 5,
+   "supplier": 1000000
+  },
+  "bindings": [
+   "hotkey",
+   "hotrange",
+   "mixed"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Sales concentrated on one supplier or on one narrow range of dense keys. With more than 65,536 suppliers the parallel path routes (slot, term) entries by slot range and merges each route in one phase-2 task, so a hot key or a hot key range puts most entries of the quarter into one serial merge task.",
+   "where": [
+    "verus/src/agent/fast.rs:654 merge_count (one merge task per route)",
+    "verus/src/agent/fast.rs:85 part_shift (routes are slot ranges)",
+    "verus/src/agent/part.rs:884 merge_lists"
+   ],
+   "why": "Nothing bounds how many lines one supplier has: a dominant vendor, a marketplace's own supplier id, or a bulk import attributed to one id; a regional range of supplier ids that holds most of the business in a quarter. ~20M lines and 1M suppliers in key order (the given database's dense layout) keep the list mode of the parallel path; a quarter keeps ~45% of the lines, so one route receives ~9M entries, enough to dominate the call at 32 and 64 workers."
+  }
+ },
+ {
+  "template": "Q15",
+  "name": "sparse",
+  "folder": "q15/sparse",
+  "seed": 15002,
+  "data_bytes_requested": 3400000000,
+  "data_bytes": 3772954761,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 31285714,
+   "nation": 25,
+   "orders": 3910715,
+   "part": 100000,
+   "partsupp": 2000000,
+   "region": 5,
+   "supplier": 1000000
+  },
+  "bindings": [
+   "skew",
+   "ties",
+   "start"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Sparse supplier keys (no dense slot table), a Zipf-skewed supplier distribution with ~50% selectivity (fixed-capacity partition regions overflow), lines with terms >= 2^32 (packed entries cannot hold them), and a quarter in which all 1M suppliers tie (1M output rows, sorted by insertion sort when supplier rows are not in key order).",
+   "where": [
+    "verus/src/agent/fast.rs:57 dense_base",
+    "verus/src/agent/general.rs:38 find_key (quadratic)",
+    "verus/src/agent/part.rs:214 push_listed (cap / term < 2^32)",
+    "verus/src/agent/fast.rs:408 MIN_BUF_ENTRIES",
+    "verus/src/agent/mod.rs:117 sort_rows_exec (insertion sort)"
+   ],
+   "why": "Keys are bigint ids that a source system may assign sparsely (hashed or snowflake-like ids); sales concentrate on few suppliers; a young database covers only a few months, so a quarter keeps half of the lines; some lines are very large orders; a flat-fee quarter gives every supplier the same revenue. ~31M lineitem rows (3.4 GB) and 1M suppliers keep the slot tables (8-16 MB) and the gathered columns beyond the caches, as on the given database."
+  }
+ },
+ {
+  "template": "Q15",
+  "name": "wide",
+  "folder": "q15/wide",
+  "seed": 15003,
+  "data_bytes_requested": 3100000000,
+  "data_bytes": 2622906867,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 25040983,
+   "nation": 25,
+   "orders": 3130123,
+   "part": 200000,
+   "partsupp": 600000,
+   "region": 5,
+   "supplier": 300000
+  },
+  "bindings": [
+   "sum",
+   "neg",
+   "tie"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "A quarter whose revenue leaves 64 bits: one supplier's SUM above i64 (huge prices), one below i64 (credit lines), or two suppliers tied above i64. The fast path declines on any i64 overflow and the exact general path is quadratic in the number of groups (a linear key search per qualifying row), so with ~300K groups the call does not finish at any worker count.",
+   "where": [
+    "verus/src/agent/scan.rs:596 add_keyed (SUM leaves i64)",
+    "verus/src/agent/general.rs:38 find_key (quadratic)",
+    "verus/src/agent/mod.rs:121 general_path"
+   ],
+   "why": "numeric(15,2) allows prices up to +-9,999,999,999,999.99 and no CHECK bounds price: currencies with small units, very large contracts and credit notes occur; a quarter's SUM per supplier then passes 9.2e14. 25M lines and 300K dense suppliers keep the general path's group search far beyond the call limit and the slot table (2.4-4.8 MB) and gathered columns beyond the private caches, as on the given database; the shape is otherwise dbgen-like so the extreme lines are the only difference."
+  }
+ },
+ {
+  "template": "Q16",
+  "name": "mid_card",
+  "folder": "q16/mid_card",
+  "seed": 11,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 2075124623,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 10000000,
+   "partsupp": 40000000,
+   "region": 5,
+   "supplier": 500000
+  },
+  "bindings": [
+   "eight",
+   "three",
+   "one"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Brand and type cardinality in the 10^4..10^6 range below the group-id limit: the output ranked dictionary keys by binary insertion into a vector (O(n^2) element moves: ~0.4 s at 50k brands, minutes at 0.5M), and the rows that the sampled dictionaries miss are added and classified serially on the calling thread (one or two dictionary probes per missed row).",
+   "where": [
+    "verus/src/agent/common/ranks.rs:1",
+    "verus/src/agent/general.rs:345",
+    "verus/src/agent/general.rs:424"
+   ],
+   "why": "p_brand is free text; a catalogue with a few hundred thousand brands is ordinary. 10M parts with 200k brands give 1.6M qualifying parts for eight sizes, ~200k distinct brands in the result dictionary, and ~1.4M rows that a 20k-row sample misses. This size is enough: the quadratic ranking needs only the 200k brands, and the serial miss path grows with the qualifying rows, already ~1.5M here."
+  }
+ },
+ {
+  "template": "Q16",
+  "name": "one_group",
+  "folder": "q16/one_group",
+  "seed": 23,
+  "data_bytes_requested": 5500000000,
+  "data_bytes": 3749843299,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 18333333,
+   "partsupp": 73333332,
+   "region": 5,
+   "supplier": 916666
+  },
+  "bindings": [
+   "hot",
+   "solo"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "One group holds most joined rows: the count phase splits the work by group-id bucket only, so the distinct count of one large group runs as one task (plus one gather copy of its bucket), serial in the number of its partsupp rows whatever the worker count.",
+   "where": [
+    "verus/src/agent/general.rs:1141",
+    "verus/src/agent/counts.rs:1"
+   ],
+   "why": "Group sizes are free: a catalogue dominated by one product line (one brand, type and size) is valid, and a filter can leave few groups. 18M parts with 90% in one group give ~66M partsupp rows to one count task. This size is close to the given database (20M parts), so the serial part is compared at the same scale as there."
+  }
+ },
+ {
+  "template": "Q16",
+  "name": "reordered",
+  "folder": "q16/reordered",
+  "seed": 7,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 3297252328,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 16000000,
+   "partsupp": 63193417,
+   "region": 5,
+   "supplier": 1000000
+  },
+  "bindings": [
+   "std",
+   "nonascii",
+   "suffix"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "The fast path needs partsupp to hold exactly l rows per part, in part order (ps_partkey[l*a+i] = p_partkey[a]), brand/type dictionaries complete from the first 8192 part rows, and an ASCII $2 without backslash; otherwise the serial quadratic fallback runs (one key scan of part per partsupp row).",
+   "where": [
+    "verus/src/agent/fast.rs:1282",
+    "verus/src/agent/fast.rs:1345",
+    "verus/src/agent/mod.rs:109",
+    "verus/src/agent/fallback.rs:115"
+   ],
+   "why": "A table in use is reloaded, clustered by another column, or loses rows: partsupp rows are deleted (fan-out 0..16), rows are in random order, part rows are not in key order, a new brand or a type in another language appears in a few late rows, and $2 can be any text (here a non-ASCII prefix). 3 GB (16M parts, 63M partsupp rows) keeps every array far above the caches like the given database, while short comments keep the build small."
+  }
+ },
+ {
+  "template": "Q16",
+  "name": "sparse_skew",
+  "folder": "q16/sparse_skew",
+  "seed": 11,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 3416376845,
+  "rows": {
+   "customer": 0,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 0,
+   "part": 8000000,
+   "partsupp": 44549515,
+   "region": 5,
+   "supplier": 2000000
+  },
+  "bindings": [
+   "mixed",
+   "hot",
+   "wide"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Sparse keys and wide value ranges: the supplier bit set spans smax - smin (fallback beyond 2^40, huge allocations below), group ids are the product nbr*nt*ns (fallback beyond 2^26), dictionary ranks are a double loop, and the partsupp layout check fails for any order other than part-major with constant fan-out; all exits go to the serial quadratic fallback.",
+   "where": [
+    "verus/src/agent/fast.rs:1366",
+    "verus/src/agent/fast.rs:1297",
+    "verus/src/agent/common/ranks.rs:174",
+    "verus/src/agent/fallback.rs:115"
+   ],
+   "why": "Keys generated by another system (hash or random ids) are sparse in the 64-bit range; a catalogue can have thousands of brands and types and sizes in any unit; a supplier can be flagged in many comments; partsupp loaded per supplier is sorted by supplier; a few parts have very many suppliers and one popular product line forms one hot group. 3 GB (8M parts, ~44M partsupp rows, 2M suppliers) keeps the key index and the supplier set beyond the caches."
+  }
+ },
+ {
+  "template": "Q17",
+  "name": "mid_keys",
+  "folder": "q17/mid_keys",
+  "seed": 23,
+  "data_bytes_requested": 4800000000,
+  "data_bytes": 4617535238,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 40000000,
+   "nation": 25,
+   "orders": 10000000,
+   "part": 4000000,
+   "partsupp": 4000000,
+   "region": 5,
+   "supplier": 100
+  },
+  "bindings": [
+   "edge",
+   "mid",
+   "wide"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "The key set builds its two bit filters only up to FILTER_MAX_KEYS = 262144 selected parts, at a fixed 512 KiB + 256 KiB. Above it every lineitem row is looked up in the hash table (an L3/DRAM access with a data-dependent probe loop per row); just below it the fixed filters are saturated (about 6% of the rows pass the first). The bindings select 6.4% (256K keys, filtered), 8% (320K, unfiltered) and 12% (480K) of the parts. Every brand is a 48-byte text with a 46-byte common prefix, so the part pass cannot reject on its first bytes.",
+   "where": [
+    "verus/src/agent/common/keyset.rs:37",
+    "verus/src/agent/scan.rs:300",
+    "verus/src/agent/parts.rs:60"
+   ],
+   "why": "Brand and container are free texts: a catalogue may use long codes with a shared prefix, and a few values may cover most parts. The number of selected parts then grows with the part table and the skew, and crosses any fixed limit. 40M lineitem rows and 4M parts make the per-row lookup cost dominate the call (about 10 rows per part); the 320K-key hash table (about 16 MB) already exceeds L2 and most of L3, as it would at any larger size."
+  }
+ },
+ {
+  "template": "Q17",
+  "name": "shuffled_parts",
+  "folder": "q17/shuffled_parts",
+  "seed": 17,
+  "data_bytes_requested": 4800000000,
+  "data_bytes": 4454687268,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 40000000,
+   "nation": 25,
+   "orders": 10000000,
+   "part": 4000000,
+   "partsupp": 4000000,
+   "region": 5,
+   "supplier": 100
+  },
+  "bindings": [
+   "half",
+   "five",
+   "rare",
+   "none"
+  ],
+  "runs": 12,
+  "note": {
+   "weakness": "The selected part keys come in part-row order; when the part table is not in key order the incumbent's key set has no directory and finds each candidate's slot by a linear search over all selected keys (O(hits x keys)). Skewed brand/container values select 50% or 5% of the parts: the fixed-size filters saturate and every row becomes a candidate; the group and qualify passes run serially over millions of hits.",
+   "where": [
+    "verus/src/agent/common/keyset.rs:420",
+    "verus/src/agent/common/keyset.rs:246",
+    "verus/src/agent/group.rs:92",
+    "verus/src/agent/qualify.rs:251"
+   ],
+   "why": "Rows of a table are in insertion order; parts inserted or rewritten by another loader are in any key order, and brand/container values can be as few and as uneven as a catalogue has. 40M lineitem rows and 4M parts: the linear search is quadratic, so this size already makes it exceed the call limit; larger key sets only add the cache effects of the 2M-key lookup structure (32-64 MB, beyond L3), which this size already shows."
+  }
+ },
+ {
+  "template": "Q17",
+  "name": "sparse_keys",
+  "folder": "q17/sparse_keys",
+  "seed": 29,
+  "data_bytes_requested": 4800000000,
+  "data_bytes": 4646841432,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 40000000,
+   "nation": 25,
+   "orders": 10000000,
+   "part": 4000000,
+   "partsupp": 4000000,
+   "region": 5,
+   "supplier": 100
+  },
+  "bindings": [
+   "five",
+   "heavy",
+   "bigqty",
+   "rare"
+  ],
+  "runs": 12,
+  "note": {
+   "weakness": "The incumbent's slot lookup uses a prefix directory over [0, max key] with at most 32768 buckets (key >> shift); sparse keys with a far key block put every near key into bucket 0, so each candidate is a linear search over most selected keys. One part holding 10% of lineitem and a brand with quantities 1000-9999 push the per-part quantity sums past 10^6, which sends every hit of the query to the serial exact path; lineitem clustered by part puts all hits of a binding into one or two even row ranges (one scan task does all lookups).",
+   "where": [
+    "verus/src/agent/common/keyset.rs:378",
+    "verus/src/agent/common/keyset.rs:212",
+    "verus/src/agent/qualify.rs:79",
+    "verus/src/agent/qualify.rs:441",
+    "verus/src/agent/scan.rs:298"
+   ],
+   "why": "Primary keys are any distinct bigints: sparse surrogate keys and several key ranges (another loader, a merged catalogue) are common; a lineitem table loaded part by part is clustered by part; a bulk part (one part ordered very often) and other quantity units occur. 40M lineitem rows and 4M parts make the quadratic lookup exceed the call limit already; the heavy part has 4M rows."
+  }
+ },
+ {
+  "template": "Q18",
+  "name": "anticorr",
+  "folder": "q18/anticorr",
+  "seed": 18005,
+  "data_bytes_requested": 1500000000,
+  "data_bytes": 1493831945,
+  "rows": {
+   "customer": 283018,
+   "lineitem": 11759802,
+   "nation": 25,
+   "orders": 2830188,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "t300",
+   "t200",
+   "t50"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "price-cutoff pushdown defeated: o_totalprice falls with the quantity sum, so the qualifying orders are the cheapest at every threshold; both pushdown rounds are spent and the full subquery (aggregate-join on unordered lineitem, probe or aggregate-join second stage) decides the time",
+   "where": [
+    "verus/src/agent/pushdown.rs:923",
+    "verus/src/agent/mod.rs:317",
+    "verus/src/agent/general.rs:87",
+    "verus/src/agent/probe.rs:149"
+   ],
+   "why": "Nothing ties o_totalprice to the quantity of an order; an application may price bulk orders low (volume discounts), and rows come in any order."
+  }
+ },
+ {
+  "template": "Q18",
+  "name": "appended",
+  "folder": "q18/appended",
+  "seed": 18002,
+  "data_bytes_requested": 4000000000,
+  "data_bytes": 3595862241,
+  "rows": {
+   "customer": 754716,
+   "lineitem": 31356001,
+   "nation": 25,
+   "orders": 7547169,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "t312",
+   "t200",
+   "t0"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "a few late lineitems (2%) appended after ascending runs; orders stored by ascending o_totalprice; sparse keys",
+   "where": [
+    "verus/src/agent/common/runplan.rs:94",
+    "verus/src/agent/lookup.rs:33",
+    "verus/src/agent/topk.rs:262"
+   ],
+   "why": "Lines added to existing orders after the bulk load land at the end of the table, so the keys are ascending runs except for a tail; one decrease sends the whole scan to the quadratic path. Orders clustered by price make every top-k insertion walk the whole list."
+  }
+ },
+ {
+  "template": "Q18",
+  "name": "hashkeys",
+  "folder": "q18/hashkeys",
+  "seed": 18004,
+  "data_bytes_requested": 1500000000,
+  "data_bytes": 1503283352,
+  "rows": {
+   "customer": 283018,
+   "lineitem": 11738833,
+   "nation": 25,
+   "orders": 2830188,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "t312",
+   "t150",
+   "t0"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "fixed hash multipliers: order keys that share one bucket (or one group) under the fixed multiplier make every key-directory chain hold all keys of a partition (quadratic lookups) and put half of all rows into one group task (serial)",
+   "where": [
+    "verus/src/agent/common/hashing.rs:9",
+    "verus/src/agent/common/hashing.rs:13",
+    "verus/src/agent/common/keydir.rs:1",
+    "verus/src/agent/general.rs:692"
+   ],
+   "why": "Order keys are application-chosen distinct bigints; nothing in the schema forbids a key set that is structured with respect to one multiplier (here j times its inverse modulo 2^64). With one fixed multiplier the directory lookups degrade from O(1) to O(partition size) and the partitioned stage to one thread."
+  }
+ },
+ {
+  "template": "Q18",
+  "name": "shuffled",
+  "folder": "q18/shuffled",
+  "seed": 18001,
+  "data_bytes_requested": 4000000000,
+  "data_bytes": 3974739816,
+  "rows": {
+   "customer": 754716,
+   "lineitem": 31345904,
+   "nation": 25,
+   "orders": 7547169,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "t312",
+   "t200",
+   "t0"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "lineitem not in ascending l_orderkey runs; orders/customer keys not at generator positions",
+   "where": [
+    "verus/src/agent/common/runplan.rs:94",
+    "verus/src/agent/lookup.rs:33",
+    "verus/src/agent/lookup.rs:55"
+   ],
+   "why": "Rows of a table in use come in any order (bulk loads in parallel, reorganisation, keys from another system spread over the bigint range); the run scan then gives up and the general path is quadratic, and every hit's orders/customer row is a linear search."
+  }
+ },
+ {
+  "template": "Q18",
+  "name": "sorted",
+  "folder": "q18/sorted",
+  "seed": 18003,
+  "data_bytes_requested": 4000000000,
+  "data_bytes": 3598110399,
+  "rows": {
+   "customer": 754716,
+   "lineitem": 31379026,
+   "nation": 25,
+   "orders": 7547169,
+   "part": 20000,
+   "partsupp": 80000,
+   "region": 5,
+   "supplier": 1000
+  },
+  "bindings": [
+   "t312",
+   "t200",
+   "t0"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "lineitem in ascending key runs but order keys sparse and orders/customer rows in another order; low thresholds give many hits",
+   "where": [
+    "verus/src/agent/lookup.rs:33",
+    "verus/src/agent/lookup.rs:55",
+    "verus/src/agent/common/runplan.rs:17",
+    "verus/src/agent/topk.rs:262"
+   ],
+   "why": "Order keys from a sequence with gaps and orders/customer tables stored in another order are normal; the incumbent then searches the 150M-row orders column linearly for every hit. A low HAVING threshold makes most orders hits: the 4096-slot task buffers fill and the scan continues serially."
+  }
+ },
+ {
+  "template": "Q19",
+  "name": "packed_keys",
+  "folder": "q19/packed_keys",
+  "seed": 19,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 2785371242,
+  "rows": {
+   "customer": 1,
+   "lineitem": 23389830,
+   "nation": 1,
+   "orders": 1,
+   "part": 1949152,
+   "partsupp": 1949152,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "v0",
+   "v1",
+   "v2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Part keys are packed pairs (i << 32): low 32 bits zero. The incumbent's Bloom filter takes its word from key bits 6..21 and its bits from bits 0..5 and 22..27, so every key sets the same two bits of word 0 and every lineitem row passes the filter; its table home is bits 20.. of key*MUL, which for such keys use only m/4096 homes, so probes walk clusters of ~nk/(m/4096) keys.",
+   "where": [
+    "verus/src/agent/keymap.rs:hword/hb1/hb2 (filter word and bits)",
+    "verus/src/agent/keymap.rs:thome (table home)",
+    "verus/src/agent/scan.rs:key_code"
+   ],
+   "why": "bigint keys are free in the schema; packed (entity << 32 | version) or sharded ids with zero low bits occur in real systems. Value distributions are otherwise TPC-H-like, so only the key layout differs from the given database. 3 GB (~23M lineitem rows) suffices: the incumbent's cost per lineitem row grows with the cluster length, independent of table size; larger data would only lengthen the unfinished calls."
+  }
+ },
+ {
+  "template": "Q19",
+  "name": "skew_cluster",
+  "folder": "q19/skew_cluster",
+  "seed": 23,
+  "data_bytes_requested": 6000000000,
+  "data_bytes": 6448358316,
+  "rows": {
+   "customer": 1,
+   "lineitem": 51612903,
+   "nation": 1,
+   "orders": 1,
+   "part": 12903225,
+   "partsupp": 12903225,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "hot",
+   "mid",
+   "var"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Skewed and clustered data. hot: ~25% of parts qualify (3M keys): the incumbent's part tasks overflow their 1-per-64-rows buffers and the key list is rebuilt serially, the 512 KiB filter saturates, and the key table (millions of keys) is built serially; every filter candidate probes the table before its quantity and ship tests. mid: the qualifying lineitems are one contiguous 2% stretch, so one of the incumbent's even per-worker ranges holds nearly all gather work. var: brand parameters and stored brands of 3, 7 and 9 bytes leave the 8-byte brand fast path. (A binding whose brand no part has was dropped: Umbra answers it from its stored dictionary in ~1 ms, which flat storage cannot match; the no-qualifying-part path of the code is not timed by a case.)",
+   "where": [
+    "verus/src/agent/parts.rs:part_pass (cap, full)",
+    "verus/src/agent/mod.rs:serial_keys fallback",
+    "verus/src/agent/keymap.rs:build_keymap (serial, CB_WORDS fixed)",
+    "verus/src/agent/gather.rs:gather_staged (stage order)",
+    "verus/src/agent/plan.rs:line_pass (one even range per worker)",
+    "verus/src/agent/parts.rs:fast_pre_word"
+   ],
+   "why": "Brand popularity is free and often skewed (one dominant brand); brands correlated with key ranges arise when keys are assigned per brand or per load batch; lineitems loaded in part order (or clustered by an index) are clustered by part key; brand names of any length are valid text. 6 GB (~50M lineitem, 12M part rows): the hot binding's key table (millions of keys) must exceed the caches, as it does when many parts qualify on the full-size database."
+  }
+ },
+ {
+  "template": "Q19",
+  "name": "sparse_hot",
+  "folder": "q19/sparse_hot",
+  "seed": 29,
+  "data_bytes_requested": 4000000000,
+  "data_bytes": 4875015819,
+  "rows": {
+   "customer": 1,
+   "lineitem": 34408602,
+   "nation": 1,
+   "orders": 1,
+   "part": 8602150,
+   "partsupp": 8602150,
+   "region": 1,
+   "supplier": 1
+  },
+  "bindings": [
+   "hot",
+   "warm",
+   "mix"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Many qualifying parts whose keys are sparse bigints (spread over [1, 2^63)): the dense key map is not taken (span far above 16 x keys), the fixed 512 KiB Bloom filter of the hashed map saturates with ~1.6M (hot) or ~0.3M (warm) keys, so (nearly) every lineitem row becomes a candidate, and the key tables (tens of MB) are far larger than the caches: each candidate that passes quantity and ship pays a DRAM probe.",
+   "where": [
+    "verus/src/agent/keymap.rs:34",
+    "verus/src/agent/mod.rs:148",
+    "verus/src/agent/gather.rs:290"
+   ],
+   "why": "bigint keys are free (hashed, snowflake or sharded ids are sparse), and brand popularity is free (one brand owning a quarter of the parts). 4 GB (~34M lineitem, 8.6M part rows; 1.6M qualifying keys in hot) puts the key tables well beyond the 22 MB L3 while keeping the session's disk share; a larger database only lengthens every pass in proportion."
+  }
+ },
+ {
+  "template": "Q20",
+  "name": "intl",
+  "folder": "q20/intl",
+  "seed": 22,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 2749138931,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 23076923,
+   "nation": 461538,
+   "orders": 5769231,
+   "part": 4615384,
+   "partsupp": 9230768,
+   "region": 5,
+   "supplier": 461538
+  },
+  "bindings": [
+   "i0",
+   "i1",
+   "i2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "incumbent: non-ASCII part names fall to the general verified LIKE per name (allocations per character, about 2.7 us a name) for every non-prefix pattern; the output step looks up each supplier's nation by a linear search of the nation rows named $3 (find_nation_scan, called per supplier row by emit_supplier), O(suppliers x such rows)",
+   "where": [
+    "verus/src/agent/partpass.rs:538",
+    "verus/src/agent/out.rs:369",
+    "verus/src/agent/out.rs:411"
+   ],
+   "why": "p_name is any text: product names with accents are ordinary; n_name is not declared unique, so a nation (location) table with many rows of one name is valid. 3 GB (about 23M lineitem rows, 4.6M parts, 460K suppliers and nation rows) is enough: both effects are per-row costs (4.6M names) and a quadratic (460K suppliers x 115K nation rows), visible far below the size limit. Bindings: an ASCII non-prefix pattern on the non-ASCII names with a unique nation name, a prefix pattern with the repeated nation name, and a broad non-prefix pattern with the repeated name"
+  }
+ },
+ {
+  "template": "Q20",
+  "name": "skew",
+  "folder": "q20/skew",
+  "seed": 21,
+  "data_bytes_requested": 3500000000,
+  "data_bytes": 3173457175,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 31818181,
+   "nation": 25,
+   "orders": 7954546,
+   "part": 1060606,
+   "partsupp": 5242344,
+   "region": 5,
+   "supplier": 106060
+  },
+  "bindings": [
+   "k0",
+   "k1",
+   "k2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "fixed bucket capacities (partsupp rows/8 per task-bucket, lineitem rows/(2 nb)) and range buckets overflow when part keys or lineitem pairs are skewed or the window holds every row; a part with many suppliers makes each record's slot lookup scan all its slots (quadratic)",
+   "where": [
+    "verus/src/agent/scan.rs:71",
+    "verus/src/agent/common/buckets.rs:23",
+    "verus/src/agent/slots.rs:68",
+    "verus/src/agent/supp.rs:236"
+   ],
+   "why": "the number of suppliers per part, the spread of lineitem over pairs and the spread of shipdates are free: a popular part sold by 50k suppliers and a table holding one year of data are ordinary; 3.5 GB (about 32M lineitem rows) suffices since the failures are capacity and quadratic effects. Bindings: the hot word, the match-all pattern over a window holding every row, and a half window"
+  }
+ },
+ {
+  "template": "Q20",
+  "name": "sparse",
+  "folder": "q20/sparse",
+  "seed": 20,
+  "data_bytes_requested": 3500000000,
+  "data_bytes": 3391276609,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 23333333,
+   "nation": 25,
+   "orders": 5833334,
+   "part": 777777,
+   "partsupp": 3502758,
+   "region": 5,
+   "supplier": 77777
+  },
+  "bindings": [
+   "s0",
+   "s1",
+   "s2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "fast path refuses keys outside [0, 2^31) and partsupp not in part-key order; the general path then costs (matching partsupp rows) x (lineitem rows); qualifying supplier keys outside the bitmap range make the output step quadratic",
+   "where": [
+    "verus/src/agent/keys.rs:57",
+    "verus/src/agent/decide.rs:565",
+    "verus/src/agent/supp.rs:236",
+    "verus/src/agent/supp.rs:46"
+   ],
+   "why": "keys are only declared BIGINT primary keys: any program may assign them sparse (hashed, time-based, sharded ids) and load tables in any order; 3.5 GB (about 23M lineitem rows, 18 GB of hot columns beyond every cache) is enough because the incumbent's general path is quadratic, and the fixed code's cost per row is what the case measures. Bindings: dbgen-like prefix patterns, the match-all pattern '%', and a non-prefix pattern '%green%' (general LIKE path)"
+  }
+ },
+ {
+  "template": "Q20",
+  "name": "wide",
+  "folder": "q20/wide",
+  "seed": 23,
+  "data_bytes_requested": 1200000000,
+  "data_bytes": 1197698434,
+  "rows": {
+   "customer": 1000,
+   "lineitem": 9230769,
+   "nation": 25,
+   "orders": 2307693,
+   "part": 1153846,
+   "partsupp": 4615384,
+   "region": 5,
+   "supplier": 2307692
+  },
+  "bindings": [
+   "w0",
+   "w1",
+   "w2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "a large answer whose supplier names are not in row order: the output is built serially and sorted by a serial recursive merge sort that allocates a vector per element and per merge (sort_output/msort), O(n log n) with allocations, on the calling thread at every worker count",
+   "where": [
+    "verus/src/agent/out.rs:1092",
+    "verus/src/agent/out.rs:1124",
+    "verus/src/agent/mod.rs:153"
+   ],
+   "why": "the answer size is free: a nation holding most suppliers, a match-all or broad pattern and a window over the data make nearly every supplier qualify; supplier rows in any order (bulk loads, rewrites) and names unrelated to keys make ORDER BY s_name a real sort. 1.2 GB (about 9M lineitem rows, 2.3M suppliers, an answer of about 2M rows) is enough: the sort's cost grows with the answer, and a smaller case keeps the disk share."
+  }
+ },
+ {
+  "template": "Q21",
+  "name": "chunks",
+  "folder": "q21/chunks",
+  "seed": 33,
+  "data_bytes_requested": 1800000000,
+  "data_bytes": 1678731676,
+  "rows": {
+   "customer": 381355,
+   "lineitem": 15252320,
+   "nation": 25,
+   "orders": 3813559,
+   "part": 254230,
+   "partsupp": 101692,
+   "region": 5,
+   "supplier": 25423
+  },
+  "bindings": [
+   "big",
+   "iran",
+   "saudi"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "lineitem (and orders) loaded in parts: every part is in key order, the parts lie in random order. One descending pair of l_orderkey sends the whole query from the run scan to the general path (hashing every row, about 3-4x the cost per row), although every order's rows still lie together; the orders gallop misses at each part boundary.",
+   "where": [
+    "verus/src/agent/plan.rs:835 (all_ok false: hashed_counts)",
+    "verus/src/agent/scan.rs:1074 (scan stops at the first pair out of order)",
+    "verus/src/agent/scan.rs:533 (gallop miss defers the rest of the range)"
+   ],
+   "why": "The schema promises no row order; parallel loaders append key-ordered parts in the order they finish. Parts of 20000 orders (about 80000 lineitem rows), about 190 parts. 1.8 GB (about 15M lineitem rows, 3.8M orders) keeps the per-order state beyond the caches; the disk share of the session leaves no room for more."
+  }
+ },
+ {
+  "template": "Q21",
+  "name": "collide",
+  "folder": "q21/collide",
+  "seed": 23,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 3563454571,
+  "rows": {
+   "customer": 635593,
+   "lineitem": 25424894,
+   "nation": 25,
+   "orders": 6355932,
+   "part": 423720,
+   "partsupp": 169488,
+   "region": 5,
+   "supplier": 42372
+  },
+  "bindings": [
+   "big",
+   "iran"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "order keys and supplier keys whose multiplicative hash (constant 0x9E3779B97F4A7C15, top bits) is the same for every key: the linear-probing key sets (no wrap-around, overflow area of 1/8) form one cluster from slot 0, every insert probes the whole cluster, most inserts are dropped; each candidate row whose order key was dropped takes the slow path (a scan of all lineitem and orders rows), and with the supplier set incomplete every lineitem row's supplier is found by a scan of all selected suppliers",
+   "where": [
+    "verus/src/agent/common/keymap.rs:298 (insert drops a key)",
+    "verus/src/agent/hashed.rs:1544 (row_term slow path)",
+    "verus/src/agent/plan.rs:433 (hashed_map incomplete)",
+    "verus/src/agent/scan.rs:173 (linear supplier lookup)"
+   ],
+   "why": "Keys are only declared unique 64-bit integers; nothing promises that they spread under one fixed hash function (keys assigned by another system, by a hash of their own, or chosen by a user). Lineitem rows are in random order so that the general (hashed) path runs; 30% of the suppliers are in ALGERIA. 3 GB (about 25M lineitem rows, 6M orders) makes each key set hold far more keys than its overflow area."
+  }
+ },
+ {
+  "template": "Q21",
+  "name": "interleave",
+  "folder": "q21/interleave",
+  "seed": 41,
+  "data_bytes_requested": 300000000,
+  "data_bytes": 272767402,
+  "rows": {
+   "customer": 63559,
+   "lineitem": 2540911,
+   "nation": 25,
+   "orders": 635593,
+   "part": 42370,
+   "partsupp": 16948,
+   "region": 5,
+   "supplier": 4237
+  },
+  "bindings": [
+   "big",
+   "iran",
+   "saudi"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "lineitem and orders in two loads, each in key order, whose keys interleave finely (every 13th order was appended in a second load): the rows of each order still lie together, so the run scan applies, but its check (merge_grouped) is a serial merge on the calling thread whose every step bisects the whole remaining segment, and its budget (nl/16/k steps) ignores the worker count: about 98000 steps of about 21 probes each, while the scan itself is parallel.",
+   "where": [
+    "verus/src/agent/plan.rs:1131 (merge_grouped: serial, steps budget nl/16/k)",
+    "verus/src/agent/plan.rs:1101 (first_at_least: bisection to the segment end)"
+   ],
+   "why": "The schema promises no row order. A table that receives a batch of orders whose keys fill gaps of the key space (TPC-H's own refresh RF1 inserts orders with keys between existing ones) and appends it holds two sorted segments that interleave. 300 MB (about 2.5M lineitem rows) is what the session's disk share leaves; the steps are kept just below the old budget so that the merge runs to its end. At the size of the given database the same layout would cost about 18M serial bisection steps (seconds) against a parallel scan of about 0.19 s at 32 workers."
+  }
+ },
+ {
+  "template": "Q21",
+  "name": "nations",
+  "folder": "q21/nations",
+  "seed": 24,
+  "data_bytes_requested": 400000000,
+  "data_bytes": 466320420,
+  "rows": {
+   "customer": 84745,
+   "lineitem": 3391883,
+   "nation": 200000,
+   "orders": 847457,
+   "part": 2000000,
+   "partsupp": 800000,
+   "region": 5,
+   "supplier": 200000
+  },
+  "bindings": [
+   "n1",
+   "n3"
+  ],
+  "runs": 6,
+  "note": {
+   "weakness": "a nation table of 200000 rows in which 50000 nations share each name, with keys 5000 + 7919*i (beyond the 1024-key table): more than 16 nations carry the name $1, so the selection of suppliers scans every nation row for each of the 200000 suppliers (ncount: suppliers x nations)",
+   "where": [
+    "verus/src/agent/plan.rs:264 (nation_keys list only up to 16)",
+    "verus/src/agent/plan.rs:300 (ncount per supplier)"
+   ],
+   "why": "Only n_nationkey is declared unique: the nation table may have any number of rows, any keys and repeated names (a table of regions or districts loaded as nations, or a name reused). 200000 suppliers spread uniformly over the nations make the supplier pass the dominant cost; lineitem stays small (about 3M rows, in key order) because the weakness is in the supplier selection. 400 MB is enough: the cost is suppliers x nations, not lineitem."
+  }
+ },
+ {
+  "template": "Q21",
+  "name": "shuffled",
+  "folder": "q21/shuffled",
+  "seed": 21,
+  "data_bytes_requested": 4000000000,
+  "data_bytes": 3770213668,
+  "rows": {
+   "customer": 847457,
+   "lineitem": 33909650,
+   "nation": 25,
+   "orders": 8474576,
+   "part": 564970,
+   "partsupp": 225988,
+   "region": 5,
+   "supplier": 56497
+  },
+  "bindings": [
+   "big",
+   "iran",
+   "saudi"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "lineitem rows are not in l_orderkey order (a table loaded in parts, rewritten or hash-partitioned): the incumbent leaves its run scan for naive_counts, which scans every lineitem row for every late row (quadratic); orders rows are not in key order either, so find_order's gallop fails and it scans all orders per candidate",
+   "where": [
+    "verus/src/agent/plan.rs:574 (naive_counts when a pair is out of order)",
+    "verus/src/agent/plan.rs:326 (others: full scan per row)",
+    "verus/src/agent/scan.rs:157 (find_order linear fallback)"
+   ],
+   "why": "The schema promises no row order. Lineitem and orders rows are in random order; everything else is TPC-H-shaped (dense supplier keys, dbgen names), with 30% of the suppliers in ALGERIA so that one binding selects many suppliers. 4 GB (about 34M lineitem rows) puts the per-order state and the columns well beyond the caches."
+  }
+ },
+ {
+  "template": "Q21",
+  "name": "sparse",
+  "folder": "q21/sparse",
+  "seed": 22,
+  "data_bytes_requested": 3000000000,
+  "data_bytes": 3134762366,
+  "rows": {
+   "customer": 493185,
+   "lineitem": 25467284,
+   "nation": 25,
+   "orders": 4931858,
+   "part": 328790,
+   "partsupp": 131516,
+   "region": 5,
+   "supplier": 32879
+  },
+  "bindings": [
+   "big",
+   "japan",
+   "none"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "supplier keys that are not s_suppkey[0] + row (sparse 64-bit keys, rows shuffled): may_select answers true for every run and lookup scans all selected suppliers per candidate; orders rows shuffled with sparse keys: find_order scans all orders per candidate; supplier names not of the form <9 bytes><digits of the key>, with shared names: build_groups compares each name with every group (quadratic); 60% of the suppliers in one nation; nation keys above 1024; 1% of orders with 40-199 lines",
+   "where": [
+    "verus/src/agent/scan.rs:199 (may_select true when not dense)",
+    "verus/src/agent/scan.rs:101 (lookup linear)",
+    "verus/src/agent/scan.rs:157 (find_order linear)",
+    "verus/src/agent/groups.rs:243 (name_keys) and :416 (group scan)",
+    "verus/src/agent/plan.rs:21 (NKEYS)"
+   ],
+   "why": "Keys are only declared unique: any 64-bit values and any row order are valid; names are free text and may repeat; nation sizes are free. lineitem stays in key order so that the run scan itself is used. 3 GB (about 25M lineitem rows) keeps the order and supplier structures larger than the L2 caches."
+  }
+ },
+ {
+  "template": "Q22",
+  "name": "dense_share",
+  "folder": "q22/dense_share",
+  "seed": 13,
+  "data_bytes_requested": 3300000000,
+  "data_bytes": 2557150618,
+  "rows": {
+   "customer": 15000000,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 45000000,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "d0",
+   "d1",
+   "d2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Dense keys whose candidate customers (code hits with a balance above the AVG) are a large share of the key range: about 72% (d0), 23% (d1, just below the ranked map's bound of a quarter) and 33% (d2, just above it). Above the bound the orders are marked in private bit sets of the whole key range (at most 24 tasks of 1.9 MB sets that overflow the L3 cache at 32 and 64 workers); below it in rank sets of the candidates behind a shared bit set. The case measures both sides of the choice and the private-set path that the given database no longer takes.",
+   "where": [
+    "src/agent/mod.rs:1480",
+    "src/agent/omark.rs:158"
+   ],
+   "why": "The share of candidates is free: customers of one market concentrate on a few country codes, and balances can be skewed (most accounts near a cap, a few nearly empty), so most code hits exceed the AVG. 15M customers as in the given database (the per-key bit sets have the given size against the caches); 45M orders (3 per customer) to stay within the disk share."
+  }
+ },
+ {
+  "template": "Q22",
+  "name": "key_outliers",
+  "folder": "q22/key_outliers",
+  "seed": 11,
+  "data_bytes_requested": 4200000000,
+  "data_bytes": 3241870020,
+  "rows": {
+   "customer": 15000000,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 60000000,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "k0",
+   "k1",
+   "k2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Customer keys dense for most rows, with appended blocks elsewhere: 0.2% outlier keys near 10^15 among the TPC-H codes (k0), a block of keys with stride 60 (k1: the hit keys sit at the edge of the dense criterion, private bit sets of 22 MB per orders task), and two dense blocks far apart (k2). The slot map is chosen from the least and greatest hit key only: k0 and k2 leave the dense path for the hashed one although nearly all keys are dense.",
+   "where": [
+    "src/agent/mod.rs:985",
+    "src/agent/mod.rs:1010"
+   ],
+   "why": "Keys of a database in use come from appends, migrations and merges: a few customers with keys from another range, a block loaded from another system with its own key scheme. 15M customers and 60M orders as in the other cases: the customer side has the given size (per-key structures of the given size against the caches); orders at 40% to stay within the disk share."
+  }
+ },
+ {
+  "template": "Q22",
+  "name": "sparse_keys",
+  "folder": "q22/sparse_keys",
+  "seed": 7,
+  "data_bytes_requested": 4200000000,
+  "data_bytes": 4119702429,
+  "rows": {
+   "customer": 15000000,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 60000000,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "s0",
+   "s1",
+   "s2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Customer keys far from 0..row count (distinct pseudo-random 64-bit values, negative and positive), customer rows in no key order. The incumbent's bit sets cover keys 0..max(nc+1, 2^28) only; every qualifying customer with a key outside scans all of o_custkey (phase2 ord_check), and the phase-2 key window assumes key = row + 1.",
+   "where": [
+    "src/agent/mod.rs:641",
+    "src/agent/phase2.rs:113",
+    "src/agent/phase2.rs:271"
+   ],
+   "why": "c_custkey is any BIGINT under the PRIMARY KEY; keys from another system (hashes, snowflake ids, sparse surrogate keys) are not dense nor ordered. 15M customers and 60M orders: the customer side matches the given database so that every per-key structure has the given size (caches), orders at 40% to stay within the disk share."
+  }
+ },
+ {
+  "template": "Q22",
+  "name": "utf8_offset",
+  "folder": "q22/utf8_offset",
+  "seed": 11,
+  "data_bytes_requested": 4200000000,
+  "data_bytes": 3824383439,
+  "rows": {
+   "customer": 14736842,
+   "lineitem": 0,
+   "nation": 25,
+   "orders": 58947368,
+   "part": 0,
+   "partsupp": 0,
+   "region": 5,
+   "supplier": 0
+  },
+  "bindings": [
+   "u0",
+   "u1",
+   "u2"
+  ],
+  "runs": 9,
+  "note": {
+   "weakness": "Phones whose first two characters are not two ASCII bytes (multibyte UTF-8, one-character and empty phones) and dense customer keys that start at 10^15 in permuted row order. The incumbent decides only two-ASCII-byte codes in its tasks; every other row is fixed up serially on the calling thread with allocations per row (fixup/slow_code). Keys above 2^28 fall outside its bit sets, so each qualifying customer scans all of o_custkey.",
+   "where": [
+    "src/agent/codes.rs:129",
+    "src/agent/mod.rs:169",
+    "src/agent/mod.rs:641",
+    "src/agent/phase2.rs:113"
+   ],
+   "why": "c_phone is any text: national formats with full-width or native digits, missing or one-character phones. c_custkey is any BIGINT: a dense surrogate range need not start at 1, and rows need not be stored in key order after reloads. 15M customers (the given count, so per-key structures have the given size) and 60M orders to stay within the disk share."
+  }
+ }
+]

@@ -5,7 +5,7 @@ use super::author::{AuthorCall, AuthorTransport, CandidateSubmission, Capability
 use super::ledger::{Call, Receipt, Tokens, Trial, UsageScope};
 use super::limits::Money;
 use super::records;
-use super::role::{PromptInput, QualificationAttempt, RolePolicy, SynthesisRole};
+use super::role::{PromptInput, QualificationAttempt, RolePolicy, SynthesisRole, UnchangedResubmission};
 use super::run::{RunRequest, StopReason};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -209,6 +209,11 @@ pub struct FixturePolicy {
     pub repair: bool,
     /// Objective: some eligible exact median below this many nanoseconds.
     pub objective_below_ns: Option<u64>,
+    /// The author ends the session by an unchanged resubmission (as in the step: `StopReason::StepEndedByAuthor`).
+    pub author_ends_at_unchanged: bool,
+    /// With `author_ends_at_unchanged`: the end at an unchanged resubmission of an iteration up to this one is refused
+    /// (as the step refuses an end with a report that breaks the form), and the session goes on.
+    pub end_refused_through: Option<u32>,
 }
 
 impl RolePolicy for FixturePolicy {
@@ -229,6 +234,14 @@ impl RolePolicy for FixturePolicy {
         (self.stop_at_first_eligible && trials.iter().any(Trial::eligible)).then_some(StopReason::FirstEligibleCandidate)
     }
 
+    fn unchanged_resubmission(&self, _context: &Value, trial: &Trial) -> UnchangedResubmission {
+        match (self.author_ends_at_unchanged, self.end_refused_through.is_some_and(|last| trial.iteration <= last)) {
+            (true, true) => UnchangedResubmission::EndRefused("fixture: the final report breaks the form".into()),
+            (true, false) => UnchangedResubmission::Ends(StopReason::StepEndedByAuthor),
+            (false, _) => UnchangedResubmission::ByObjective,
+        }
+    }
+
     fn repair_revision(&self, evaluation: &Value) -> Option<&'static str> {
         (self.repair && evaluation["error"] == "fixture archive transport refused").then_some("fixture-transport-v2")
     }
@@ -247,6 +260,8 @@ pub struct FixtureRole {
     pub reject_evaluations: u32,
     /// The first this-many evaluations fail in the framework (`tool_failure`).
     pub framework_failures: u32,
+    /// The first this-many qualifications fail in the framework (`tool_failure`).
+    pub qualify_framework_failures: u32,
     /// Every submission freezes the same captured module source.
     pub unchanged_module: bool,
     /// Eligible evaluations report one exact measurement with this median.
@@ -309,6 +324,9 @@ impl SynthesisRole for FixtureRole {
 
     async fn qualify(&mut self, _: &Path, _: &Value) -> Result<Value, String> {
         self.qualified += 1;
+        if self.qualified <= self.qualify_framework_failures {
+            return Err("tool_failure: fixture float in an identity-bearing structure".into());
+        }
         Ok(json!({"qualified":true}))
     }
 

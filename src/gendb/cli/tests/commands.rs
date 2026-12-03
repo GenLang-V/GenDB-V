@@ -1,8 +1,8 @@
 //! The `gendb` binary through its real command line: help and usage exit codes, `gendb sql translate` with the pinned
-//! parser, a format 1 workload request of the earlier GenDB version refused by `gendb synthesize` before anything is written or any author is
-//! inspected, `gendb author-tools mcp` failing on stderr only, `gendb exclude-storage` recording an exclusion a later
-//! request honors, and `gendb worker` both refusing a saved request of the earlier GenDB version and
-//! (with saved inputs) running a build and a query job as the child of `gendb_runtime::worker::spawn`.
+//! parser, a format 1 workload request of the earlier GenDB version refused by `gendb synthesize` before anything is
+//! written or any author is inspected, `gendb author-tools mcp` failing on stderr only, `gendb exclude-storage`
+//! recording an exclusion a later request honors, and `gendb worker` both refusing a saved request of the earlier GenDB
+//! version and (with saved inputs) running a build and a query job as the child of `gendb_runtime::worker::spawn`.
 //!
 //! Scratch goes under Cargo's per-target temporary directory. The worker round trip runs only when
 //! `GENDB_CLI_SAVED_WORKER_CASE` names a JSON file `{"library": <compiled candidate .so>, "case": <saved tiny case

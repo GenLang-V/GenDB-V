@@ -1,0 +1,1125 @@
+{
+  "format_version": 1,
+  "crate_dir": "engine",
+  "storage_uses": [],
+  "modules": [
+    {
+      "file": "mod.rs",
+      "role": "entry",
+      "items": [
+        "engine"
+      ]
+    },
+    {
+      "file": "execution/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "execution/query_evaluator.rs",
+      "role": "kernel",
+      "items": [
+        "eval_q",
+        "eval_src"
+      ]
+    },
+    {
+      "file": "execution/order_by_limit.rs",
+      "role": "kernel",
+      "items": [
+        "finish"
+      ]
+    },
+    {
+      "file": "execution/top_k_groups.rs",
+      "role": "helper",
+      "items": [
+        "eval_top"
+      ]
+    },
+    {
+      "file": "execution/interpreter_fallback.rs",
+      "role": "helper",
+      "items": [
+        "query_in",
+        "pred_in",
+        "expr_in",
+        "exprs_in",
+        "agg_in",
+        "aggs_in",
+        "interpret"
+      ]
+    },
+    {
+      "file": "subqueries/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "subqueries/subquery_plans.rs",
+      "role": "helper",
+      "items": [
+        "plan_subs",
+        "is_full",
+        "ev_conj"
+      ]
+    },
+    {
+      "file": "subqueries/in_subquery_sets.rs",
+      "role": "helper",
+      "items": [
+        "block_in_set"
+      ]
+    },
+    {
+      "file": "subqueries/derived_table_reuse.rs",
+      "role": "helper",
+      "items": [
+        "plan_cmp_reuse"
+      ]
+    },
+    {
+      "file": "subqueries/single_input_subqueries.rs",
+      "role": "helper",
+      "items": [
+        "sub_mask"
+      ]
+    },
+    {
+      "file": "subqueries/memoized_subqueries.rs",
+      "role": "helper",
+      "items": [
+        "plan_memo_cmp"
+      ]
+    },
+    {
+      "file": "subqueries/indexed_correlated_aggregates.rs",
+      "role": "helper",
+      "items": [
+        "plan_magg"
+      ]
+    },
+    {
+      "file": "subqueries/semi_join_reduction.rs",
+      "role": "helper",
+      "items": [
+        "eval_block_dom",
+        "outer_keys"
+      ]
+    },
+    {
+      "file": "subqueries/batched/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "subqueries/batched/batched_subquery_conjuncts.rs",
+      "role": "helper",
+      "items": [
+        "sub_mask"
+      ]
+    },
+    {
+      "file": "subqueries/batched/batched_scan_subqueries.rs",
+      "role": "helper",
+      "items": [
+        "batch_phase"
+      ]
+    },
+    {
+      "file": "subqueries/batched/batched_join_residuals.rs",
+      "role": "helper",
+      "items": [
+        "par_finish_rows"
+      ]
+    },
+    {
+      "file": "subqueries/batched/deferred_exists.rs",
+      "role": "helper",
+      "items": [
+        "eval_block_d"
+      ]
+    },
+    {
+      "file": "subqueries/batched/candidate_row_answers.rs",
+      "role": "helper",
+      "items": [
+        "add_pres"
+      ]
+    },
+    {
+      "file": "subqueries/batched/index_bucket_rows.rs",
+      "role": "helper",
+      "items": [
+        "bix_rows"
+      ]
+    },
+    {
+      "file": "subqueries/batched/batched_scalar_comparisons.rs",
+      "role": "helper",
+      "items": [
+        "run_ajob",
+        "thresholds"
+      ]
+    },
+    {
+      "file": "aggregation/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "aggregation/general_group_by.rs",
+      "role": "kernel",
+      "items": [
+        "eval_group_by",
+        "eval_aggregate",
+        "eval_distinct"
+      ]
+    },
+    {
+      "file": "aggregation/group_by_key_columns.rs",
+      "role": "helper",
+      "items": [
+        "eval_group_by_cols"
+      ]
+    },
+    {
+      "file": "aggregation/aggregation_routing.rs",
+      "role": "helper",
+      "items": [
+        "dgroup_block",
+        "group_proj",
+        "proj_leaves"
+      ]
+    },
+    {
+      "file": "aggregation/derived_table_counts.rs",
+      "role": "helper",
+      "items": [
+        "mat_count_group"
+      ]
+    },
+    {
+      "file": "aggregation/having_recognition.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "aggregation/fused_having.rs",
+      "role": "helper",
+      "items": [
+        "having_group"
+      ]
+    },
+    {
+      "file": "aggregation/having_subquery_reuse.rs",
+      "role": "helper",
+      "items": [
+        "having_reuse_group"
+      ]
+    },
+    {
+      "file": "aggregation/eager_aggregation.rs",
+      "role": "helper",
+      "items": [
+        "ea_group"
+      ]
+    },
+    {
+      "file": "aggregation/eager_aggregation_correctness.rs",
+      "role": "helper",
+      "items": [
+        "merged_out_l"
+      ]
+    },
+    {
+      "file": "aggregation/left_join_match_counts.rs",
+      "role": "helper",
+      "items": [
+        "lj_count_vals"
+      ]
+    },
+    {
+      "file": "aggregation/dense/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "aggregation/dense/dense_group_by.rs",
+      "role": "helper",
+      "items": [
+        "par_group_by",
+        "par_aggregate"
+      ]
+    },
+    {
+      "file": "aggregation/dense/computed_key_group_by.rs",
+      "role": "helper",
+      "items": [
+        "dgroup",
+        "dagg"
+      ]
+    },
+    {
+      "file": "aggregation/dense/columnar_accumulation.rs",
+      "role": "helper",
+      "items": [
+        "acc_block"
+      ]
+    },
+    {
+      "file": "aggregation/dense/chunked_accumulation.rs",
+      "role": "helper",
+      "items": [
+        "chunk_groups"
+      ]
+    },
+    {
+      "file": "aggregation/dense/range_partitioning.rs",
+      "role": "helper",
+      "items": [
+        "part_rows"
+      ]
+    },
+    {
+      "file": "aggregation/dense/partition_local_grouping.rs",
+      "role": "helper",
+      "items": [
+        "part_groups"
+      ]
+    },
+    {
+      "file": "aggregation/dense/radix_sort_pass.rs",
+      "role": "helper",
+      "items": [
+        "radix_pass"
+      ]
+    },
+    {
+      "file": "aggregation/dense/injective_row_id_keys.rs",
+      "role": "helper",
+      "items": [
+        "check_inj"
+      ]
+    },
+    {
+      "file": "aggregation/dense/clustered_key_runs.rs",
+      "role": "helper",
+      "items": [
+        "run_ident"
+      ]
+    },
+    {
+      "file": "aggregation/dense/parallel_having.rs",
+      "role": "helper",
+      "items": [
+        "hv_scan"
+      ]
+    },
+    {
+      "file": "aggregation/dense/clustered_key_having.rs",
+      "role": "helper",
+      "items": [
+        "hv_scan_direct"
+      ]
+    },
+    {
+      "file": "aggregation/dense/case_argument_check.rs",
+      "role": "helper",
+      "items": [
+        "has_case",
+        "has_case_list",
+        "aggs_case"
+      ]
+    },
+    {
+      "file": "aggregation/hash/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "aggregation/hash/partitioned_hash_group_by.rs",
+      "role": "helper",
+      "items": [
+        "hg_plan"
+      ]
+    },
+    {
+      "file": "aggregation/hash/hash_group_by_driver.rs",
+      "role": "helper",
+      "items": [
+        "hgroup_out"
+      ]
+    },
+    {
+      "file": "aggregation/hash/stored_key_hashing.rs",
+      "role": "helper",
+      "items": [
+        "key_hash"
+      ]
+    },
+    {
+      "file": "aggregation/hash/sorted_partition_pass.rs",
+      "role": "helper",
+      "items": [
+        "gather"
+      ]
+    },
+    {
+      "file": "aggregation/hash/hash_table_partition_pass.rs",
+      "role": "helper",
+      "items": [
+        "part_hash"
+      ]
+    },
+    {
+      "file": "aggregation/hash/few_groups_aggregation.rs",
+      "role": "helper",
+      "items": [
+        "hg_few"
+      ]
+    },
+    {
+      "file": "aggregation/hash/partition_radix_sort.rs",
+      "role": "helper",
+      "items": [
+        "sort_by"
+      ]
+    },
+    {
+      "file": "aggregation/hash/hash_group_top_k.rs",
+      "role": "helper",
+      "items": [
+        "htop_val"
+      ]
+    },
+    {
+      "file": "aggregation/scan/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "aggregation/scan/fused_scan_aggregation.rs",
+      "role": "helper",
+      "items": [
+        "fscan"
+      ]
+    },
+    {
+      "file": "aggregation/scan/dense_block_accumulation.rs",
+      "role": "helper",
+      "items": [
+        "acc_dense"
+      ]
+    },
+    {
+      "file": "aggregation/scan/interleaved_lane_sums.rs",
+      "role": "helper",
+      "items": [
+        "acc_col_lanes"
+      ]
+    },
+    {
+      "file": "aggregation/scan/partitioned_accumulation.rs",
+      "role": "helper",
+      "items": [
+        "run_part"
+      ]
+    },
+    {
+      "file": "aggregation/scan/direct_partitioned_accumulation.rs",
+      "role": "helper",
+      "items": [
+        "p1_direct"
+      ]
+    },
+    {
+      "file": "aggregation/scan/accumulator_tree_merge.rs",
+      "role": "helper",
+      "items": [
+        "tree_merge",
+        "acc_clear"
+      ]
+    },
+    {
+      "file": "aggregation/scan/min_max_accumulators.rs",
+      "role": "helper",
+      "items": [
+        "ext_block"
+      ]
+    },
+    {
+      "file": "aggregation/scan/group_key_ranges.rs",
+      "role": "helper",
+      "items": [
+        "key_bounds"
+      ]
+    },
+    {
+      "file": "aggregation/count_distinct/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "aggregation/count_distinct/count_distinct_by_sorting.rs",
+      "role": "helper",
+      "items": [
+        "cdgroup",
+        "cd_chunk"
+      ]
+    },
+    {
+      "file": "aggregation/count_distinct/count_distinct_bitmaps.rs",
+      "role": "helper",
+      "items": [
+        "run_bits"
+      ]
+    },
+    {
+      "file": "aggregation/count_distinct/count_distinct_with_aggregates.rs",
+      "role": "helper",
+      "items": [
+        "cdmix"
+      ]
+    },
+    {
+      "file": "aggregation/count_distinct/scan_count_distinct.rs",
+      "role": "helper",
+      "items": [
+        "fscan_cd"
+      ]
+    },
+    {
+      "file": "joins/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/from_block.rs",
+      "role": "kernel",
+      "items": [
+        "eval_block"
+      ]
+    },
+    {
+      "file": "joins/from_block_correctness.rs",
+      "role": "helper",
+      "items": [
+        "lemma_block_bag"
+      ]
+    },
+    {
+      "file": "joins/join_cost_estimates.rs",
+      "role": "helper",
+      "items": [
+        "step_est"
+      ]
+    },
+    {
+      "file": "joins/join_loop.rs",
+      "role": "helper",
+      "items": [
+        "join_loop",
+        "join_loop_w"
+      ]
+    },
+    {
+      "file": "joins/deferred_filters.rs",
+      "role": "helper",
+      "items": [
+        "lazy_filter",
+        "lazy_rows"
+      ]
+    },
+    {
+      "file": "joins/chunked_tuple_lists.rs",
+      "role": "helper",
+      "items": [
+        "cx_rows",
+        "emit"
+      ]
+    },
+    {
+      "file": "joins/tuple_list_flattening.rs",
+      "role": "helper",
+      "items": [
+        "flat_extend",
+        "run_flat_ext"
+      ]
+    },
+    {
+      "file": "joins/unfiltered_first_input.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/filtered_first_input.rs",
+      "role": "helper",
+      "items": [
+        "kern_blocks",
+        "kscan_join"
+      ]
+    },
+    {
+      "file": "joins/tuple_locality_sort.rs",
+      "role": "helper",
+      "items": [
+        "sort_list",
+        "sort_cols"
+      ]
+    },
+    {
+      "file": "joins/scan_fused_join.rs",
+      "role": "helper",
+      "items": [
+        "kd_first"
+      ]
+    },
+    {
+      "file": "joins/fact_last_join.rs",
+      "role": "helper",
+      "items": [
+        "fl_plan",
+        "fl_run",
+        "rev_step"
+      ]
+    },
+    {
+      "file": "joins/hash_join_keys.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/parallel_build_keys.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/parallel_hash_table.rs",
+      "role": "helper",
+      "items": [
+        "build_table_par"
+      ]
+    },
+    {
+      "file": "joins/typed_key_join.rs",
+      "role": "helper",
+      "items": [
+        "mx_step"
+      ]
+    },
+    {
+      "file": "joins/parallel_key_translation.rs",
+      "role": "helper",
+      "items": [
+        "px_codes"
+      ]
+    },
+    {
+      "file": "joins/wide_key_probe.rs",
+      "role": "helper",
+      "items": [
+        "w_probe_pieces"
+      ]
+    },
+    {
+      "file": "joins/few_probe_index_join.rs",
+      "role": "helper",
+      "items": [
+        "ix_step"
+      ]
+    },
+    {
+      "file": "joins/join_chain_flattening.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/join_tree_flattening.rs",
+      "role": "helper",
+      "items": [
+        "eval_flat"
+      ]
+    },
+    {
+      "file": "joins/left/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/left/left_join.rs",
+      "role": "helper",
+      "items": [
+        "eval_left_join"
+      ]
+    },
+    {
+      "file": "joins/left/index_left_join.rs",
+      "role": "helper",
+      "items": [
+        "index_left_join"
+      ]
+    },
+    {
+      "file": "joins/left/right_row_pass_flags.rs",
+      "role": "helper",
+      "items": [
+        "flags_from_ids",
+        "like_flags",
+        "like_conj",
+        "flag_at"
+      ]
+    },
+    {
+      "file": "joins/left/left_side_conditions.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/left/dictionary_join_keys.rs",
+      "role": "helper",
+      "items": [
+        "pcode_exec",
+        "bcode_exec"
+      ]
+    },
+    {
+      "file": "joins/left/partitioned_code_set.rs",
+      "role": "helper",
+      "items": [
+        "build_pset"
+      ]
+    },
+    {
+      "file": "joins/left/dense_code_ids.rs",
+      "role": "helper",
+      "items": [
+        "left_dense",
+        "right_dense"
+      ]
+    },
+    {
+      "file": "joins/left/dictionary_key_left_join.rs",
+      "role": "helper",
+      "items": [
+        "dk_left_join"
+      ]
+    },
+    {
+      "file": "joins/anti/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "joins/anti/anti_join.rs",
+      "role": "helper",
+      "items": [
+        "filter_left_join"
+      ]
+    },
+    {
+      "file": "joins/anti/scan_fused_anti_join.rs",
+      "role": "helper",
+      "items": [
+        "anti_fused"
+      ]
+    },
+    {
+      "file": "joins/anti/anti_join_correctness.rs",
+      "role": "helper",
+      "items": [
+        "lemma_anti_link"
+      ]
+    },
+    {
+      "file": "joins/anti/unmatched_rows.rs",
+      "role": "helper",
+      "items": [
+        "lemma_anti_range",
+        "lemma_anti_split"
+      ]
+    },
+    {
+      "file": "joins/anti/open_addressing_code_set.rs",
+      "role": "helper",
+      "items": [
+        "build_oset",
+        "anti_probe_o"
+      ]
+    },
+    {
+      "file": "filters/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "filters/scan_kernels.rs",
+      "role": "helper",
+      "items": [
+        "kernel_filter"
+      ]
+    },
+    {
+      "file": "filters/nullable_kernel_leaves.rs",
+      "role": "helper",
+      "items": [
+        "nleaf_eval",
+        "nleaf_mask"
+      ]
+    },
+    {
+      "file": "filters/kernel_bitmasks.rs",
+      "role": "kernel",
+      "items": [
+        "kmask",
+        "kmask_block"
+      ]
+    },
+    {
+      "file": "filters/block_selection.rs",
+      "role": "kernel",
+      "items": [
+        "select",
+        "sel_plan"
+      ]
+    },
+    {
+      "file": "filters/single_table_filter.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "filters/materialized_input_filter.rs",
+      "role": "helper",
+      "items": [
+        "mat_cmp_rows"
+      ]
+    },
+    {
+      "file": "planning/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "planning/subquery_conjunct_plans.rs",
+      "role": "helper",
+      "items": [
+        "plain_subs"
+      ]
+    },
+    {
+      "file": "planning/conjunct_totality.rs",
+      "role": "helper",
+      "items": [
+        "check_total",
+        "env_classes"
+      ]
+    },
+    {
+      "file": "planning/column_references.rs",
+      "role": "helper",
+      "items": [
+        "expr_avoids",
+        "exprs_avoid",
+        "pred_avoids",
+        "agg_avoids",
+        "aggs_avoid",
+        "query_avoids",
+        "pred_short"
+      ]
+    },
+    {
+      "file": "planning/allowed_column_references.rs",
+      "role": "helper",
+      "items": [
+        "query_rd",
+        "pred_rd",
+        "col_pred",
+        "col_query"
+      ]
+    },
+    {
+      "file": "planning/implied_predicates.rs",
+      "role": "helper",
+      "items": [
+        "cmp_op_same",
+        "arith_op_same",
+        "num_kind_same",
+        "int_kind_same",
+        "cast_op_same",
+        "scalar_fn_same",
+        "lit_same",
+        "expr_same",
+        "eq_query"
+      ]
+    },
+    {
+      "file": "expressions/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "expressions/row_evaluation.rs",
+      "role": "kernel",
+      "items": [
+        "ev_expr",
+        "ev_exprs",
+        "ev_pred"
+      ]
+    },
+    {
+      "file": "expressions/compiled_expressions.rs",
+      "role": "helper",
+      "items": [
+        "nx_eval",
+        "compile_num"
+      ]
+    },
+    {
+      "file": "expressions/key_expressions.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "expressions/bounded_block_evaluation.rs",
+      "role": "helper",
+      "items": [
+        "eval64"
+      ]
+    },
+    {
+      "file": "expressions/block_evaluation.rs",
+      "role": "kernel",
+      "items": [
+        "bx_eval",
+        "bc_eval",
+        "ba_eval",
+        "bk_eval",
+        "padded"
+      ]
+    },
+    {
+      "file": "expressions/projection.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "expressions/text/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "expressions/text/like_and_substring.rs",
+      "role": "helper",
+      "items": [
+        "is_ascii_exec",
+        "text_call",
+        "like_compile"
+      ]
+    },
+    {
+      "file": "expressions/text/like_matcher.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "expressions/text/literal_like_matcher.rs",
+      "role": "kernel",
+      "items": [
+        "like_range",
+        "ascii_fast"
+      ]
+    },
+    {
+      "file": "expressions/text/prefix_like.rs",
+      "role": "helper",
+      "items": [
+        "like_prefix"
+      ]
+    },
+    {
+      "file": "expressions/text/substring_keys.rs",
+      "role": "helper",
+      "items": [
+        "sub_key",
+        "sub_slice"
+      ]
+    },
+    {
+      "file": "relations/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "relations/inputs_and_tuples.rs",
+      "role": "helper",
+      "items": [
+        "read_col"
+      ]
+    },
+    {
+      "file": "relations/tuple_lists.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "relations/conjunct_reads.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "relations/sources.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "relations/from_block_shape.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "storage_access/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "storage_access/base_tables.rs",
+      "role": "reader",
+      "items": [
+        "open_tables",
+        "cell"
+      ]
+    },
+    {
+      "file": "storage_access/key_indexes.rs",
+      "role": "helper",
+      "items": [
+        "kix_range",
+        "kix_row_exec"
+      ]
+    },
+    {
+      "file": "storage_access/dictionary_search.rs",
+      "role": "helper",
+      "items": [
+        "dk_find",
+        "dk_cmp_codes"
+      ]
+    },
+    {
+      "file": "storage_access/dictionary_translation.rs",
+      "role": "helper",
+      "items": [
+        "dk_map"
+      ]
+    },
+    {
+      "file": "storage_access/parallel_dictionary_translation.rs",
+      "role": "helper",
+      "items": [
+        "dk_map_par"
+      ]
+    },
+    {
+      "file": "storage_access/typed_column_reads.rs",
+      "role": "helper",
+      "items": [
+        "ty_col",
+        "chk_eval"
+      ]
+    },
+    {
+      "file": "storage_access/parallel_row_index.rs",
+      "role": "helper",
+      "items": [
+        "par_index",
+        "pix_rows"
+      ]
+    },
+    {
+      "file": "values/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "values/sql_values.rs",
+      "role": "helper",
+      "items": [
+        "compare_sval",
+        "cmp_truth_sval",
+        "sval_same",
+        "sval_hash",
+        "arith_sval",
+        "to_eval"
+      ]
+    },
+    {
+      "file": "support/mod.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "support/chunk_bounds.rs",
+      "role": "helper",
+      "items": [
+        "lemma_chunk",
+        "lemma_cbnd"
+      ]
+    },
+    {
+      "file": "support/radix_digits.rs",
+      "role": "helper",
+      "items": [
+        "dig_exec",
+        "st_get"
+      ]
+    },
+    {
+      "file": "support/zeroed_buffers.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "support/bit_words.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "support/checked_arithmetic.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "support/worker_counts.rs",
+      "role": "helper",
+      "items": []
+    },
+    {
+      "file": "support/hash_mixing.rs",
+      "role": "helper",
+      "items": []
+    }
+  ],
+  "compiler": {
+    "opt_level": 3,
+    "target_cpu": "native"
+  },
+  "notes": "general engine: FROM blocks as tuple lists over base tables (chunked parallel hash/index joins), parallel dense and range-partitioned GROUP BY, index LEFT JOIN, compiled CASE/EXTRACT aggregates, batched and lazy subquery plans, verified interpreter as fallback",
+  "families": [
+    {
+      "name": "colpack",
+      "source": "storages/colpack/verus-family.json"
+    }
+  ],
+  "default_modules": [
+    {
+      "file": "mod.rs",
+      "role": "reader",
+      "items": [
+        "open_stored",
+        "lemma_stored_unique",
+        "lemma_table_count"
+      ]
+    }
+  ]
+}

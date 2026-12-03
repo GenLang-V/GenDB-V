@@ -42,10 +42,10 @@ pub use statement::{
 
 use crate::abi::{ABI_VERSION, CallOutcome, StatementArgument};
 use crate::answer::{AnswerError, QueryAnswer};
-use crate::worker::{MappedStorageUse, ProcessIoDelta, StorageUseInput};
+use crate::worker::{KeptAnswers, MappedStorageUse, ProcessIoDelta, StorageUseInput, answer_record};
 use gendb_artifacts::verus::{
     ADMITTED_ABI_V4_VERSION, ResolvedVerusPackageV3, ResolvedVerusPackageV4, VerusStatementKeyV1, VerusStatementKeyV2, library_path,
-    query_entry_identity, resolve_package_v3, resolve_package_v4,
+    resolve_package_v3, resolve_package_v4, serves_query_entry,
 };
 use gendb_artifacts::{ContentId, ObjectStore};
 use gendb_frontend::params::{Instance, ParamValue, parse_arguments};
@@ -54,7 +54,8 @@ use gendb_storage::versions::{CurrentCapture, resolve_storage_assets};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
-/// Trusted items of serving, `(id, statement)`, for the TCB list of admitted v3 packages (ids unchanged from the earlier GenDB version).
+/// Trusted items of serving, `(id, statement)`, for the TCB list of admitted v3 packages (ids unchanged from the
+/// earlier GenDB version).
 pub const TRUSTED_ITEMS: [(&str, &str); 2] = [
     (
         "host_arguments",
@@ -153,8 +154,20 @@ impl Served {
     /// call's dispatch and wall time. The saved route's form is unchanged; the v4 route adds `route`, the storage
     /// assets, the verified request counters (extent requests, not device I/O), the stored bytes and the process I/O.
     pub fn record(&self) -> Result<Value, AnswerError> {
+        self.record_with(self.answer.record()?)
+    }
+
+    /// [`Self::record`] for a record that stores its answers under the record rule (`kept`: the answers it holds so
+    /// far; `crate::worker::answer_record`): a rows answer carries its digest, and its rows only when it is the first
+    /// of the record with that digest and its result wire is within the bound.
+    pub fn record_kept(&self, kept: &mut KeptAnswers) -> Result<Value, AnswerError> {
+        self.record_with(answer_record(&self.answer, &self.outcome, kept)?)
+    }
+
+    /// The record form with `answer` as its answer.
+    fn record_with(&self, answer: Value) -> Result<Value, AnswerError> {
         let mut record = json!({
-            "answer": self.answer.record()?,
+            "answer": answer,
             "argument_texts": self.argument_texts,
             "arguments": self.arguments,
             "statement": self.statement,
@@ -183,7 +196,7 @@ impl Served {
             DeclaredConstraints::None => {}
             DeclaredConstraints::Assumed { digest } => {
                 record["integrity_constraints"] = json!({"package":"assumed","constraints_digest":digest.to_hex(),
-                    "basis":"the package's claim assumes exactly the request's declared constraints (user declared, never checked against the data)"});
+                    "basis":"the package's claim assumes exactly the request's declared constraints (user declared; tested once on the source data with DuckDB when loaded through a workload folder, not proved)"});
             }
             DeclaredConstraints::Unused => {
                 record["integrity_constraints"] = json!({"package":"none",
@@ -270,7 +283,8 @@ pub fn serve(
 ) -> Result<Served, ServeError> {
     match admitted_package(store, instance)?.ok_or(ServeError::NoPackage)? {
         AdmittedPackage::StoredDataV4 { statement, key, resolved, constraints } => {
-            let same_entry = resolved.package.entry_identity == query_entry_identity(&key);
+            // The key's entry, or its entry before the pool runtime (packages admitted before it serve unchanged).
+            let same_entry = serves_query_entry(&key, &resolved.package.entry_identity);
             // Defensive: admission already required every storage's assumed declarations to be exactly the key's.
             let assumptions_agree = resolved.storages.iter().all(|s| s.check_declared_constraints(key.constraints_digest()).is_ok());
             if resolved.package.abi_version != ADMITTED_ABI_V4_VERSION || resolved.key != key || !same_entry || !assumptions_agree {
@@ -412,9 +426,9 @@ mod tests {
 
     impl Library {
         fn new(name: &str) -> Library {
-            let lane = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required"));
+            let tmpdir = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required"));
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let dir = lane.join("gendb-runtime-tests").join(format!("{name}-{}-{nanos}", std::process::id()));
+            let dir = tmpdir.join("gendb-runtime-tests").join(format!("{name}-{}-{nanos}", std::process::id()));
             let store = ObjectStore::open(dir.join("library")).unwrap();
             let tcb = store.put(1, VERUS_TCB_KIND, &VerusTcbV1 { items: vec![], refusal_rules: json!([]) }).unwrap();
             let schema = statement_key_v4(&instance("[]")).unwrap().schema;

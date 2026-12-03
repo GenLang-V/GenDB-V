@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 31, "trial_bytes": 30000000, "data_bytes": 2600000000,
+ "note": {"weakness": "The incumbent's scan ranges end only at a change of ps_partkey, so one part with very many partsupp rows makes one task scan all of them: at 32 and 64 workers the call waits for that task. The data keeps the incumbent on its fast path (dense supplier keys, partsupp in part-key order).",
+          "where": ["verus/src/agent/mod.rs:87", "verus/src/agent/mod.rs:88"],
+          "why": "The schema bounds the suppliers of one part only by the supplier count (primary key (ps_partkey, ps_suppkey)). Here 3 parts are offered by every one of ~9M suppliers, 100 parts by 1% of them, 10000 by 100, the rest by 1..7: ~81M partsupp rows, a third of them in three groups, each about 7 times a 64-worker range. The size is close to the given database so that per-task ranges are as large as there."}}

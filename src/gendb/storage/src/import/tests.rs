@@ -21,9 +21,9 @@ use std::{
 /// A fresh, not yet existing path `$TMPDIR/gendb-storage-import-tests/<pid>-<nanos>-<n>`.
 fn scratch() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let lane = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required; /tmp is forbidden"));
-    assert!(!lane.starts_with("/tmp"), "TMPDIR must be a scratch directory, not /tmp");
-    let root = lane.join("gendb-storage-import-tests");
+    let tmpdir = PathBuf::from(std::env::var_os("TMPDIR").expect("a scratch TMPDIR is required; /tmp is forbidden"));
+    assert!(!tmpdir.starts_with("/tmp"), "TMPDIR must be a scratch directory, not /tmp");
+    let root = tmpdir.join("gendb-storage-import-tests");
     fs::create_dir_all(&root).unwrap();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -592,4 +592,45 @@ fn widening_extension_links_base_and_refuses_changed_declarations() {
     let refused = prepare(&mistyped, &demand(&mistyped, &[("sales", &[0])]), Some(&root.join("a")), &registry, &root.join("z"));
     assert!(matches!(refused, Err(ImportError::Source { .. })), "{refused:?}");
     assert!(!root.join("z").exists());
+}
+
+/// A labelled import records each table's saved label as its source version; the capture then opens with its files
+/// removed and after files are written again at the same locations, and a request naming it reuses it with the same
+/// row order and versions (so asset keys over it are unchanged). A missing, empty or stamp-like label is refused before
+/// any write.
+#[test]
+fn a_labelled_capture_survives_its_files_being_removed_and_written_again() {
+    let root = scratch();
+    let dataset = fixture(&root.join("source")).with_canonical_locations().unwrap();
+    let wanted = demand(&dataset, &[("sales", &[0, 1, 2, 3, 4]), ("other", &[0])]);
+    let labels: std::collections::BTreeMap<String, String> = [("sales", "case-content-v1:a"), ("other", "case-content-v1:b")].map(|(t, l)| (t.to_string(), l.to_string())).into();
+    for (refused_labels, what) in [
+        (std::collections::BTreeMap::from([("sales".to_string(), "case-content-v1:a".to_string())]), "a table without a label"),
+        (std::collections::BTreeMap::from([("sales".to_string(), "[x]".to_string()), ("other".to_string(), "l".to_string())]), "a stamp-like label"),
+        (std::collections::BTreeMap::from([("sales".to_string(), String::new()), ("other".to_string(), "l".to_string())]), "an empty label"),
+    ] {
+        assert!(matches!(import_labelled(&dataset, &wanted, &refused_labels, &root.join("refused")), Err(ImportError::Declaration { .. })), "{what}");
+        assert!(!root.join("refused").exists(), "{what}: nothing written");
+    }
+    let (imported, report) = import_labelled(&dataset, &wanted, &labels, &root.join("capture")).unwrap();
+    assert_eq!(report.method, PreparationMethod::Imported);
+    assert_eq!((imported.source_version("sales"), imported.source_version("other")), (Some("case-content-v1:a"), Some("case-content-v1:b")));
+    let order = imported.row_order_identity("sales").unwrap();
+    drop(imported);
+    // The files go; the capture still opens (a saved label is not checked against files).
+    let saved: Vec<(PathBuf, Vec<u8>)> = dataset.tables.iter().flat_map(|t| t.locations.clone()).map(|p| (p.clone(), fs::read(&p).unwrap())).collect();
+    for (path, _) in &saved {
+        fs::remove_file(path).unwrap();
+    }
+    let reopened = PreparedSource::open(&root.join("capture"), &dataset).unwrap();
+    assert_eq!(reopened.row_order_identity("sales"), Some(order.clone()));
+    drop(reopened);
+    // Written again (new inodes and times), a request naming the capture reuses it unchanged.
+    for (path, bytes) in &saved {
+        fs::write(path, bytes).unwrap();
+    }
+    let (reused, report) = prepare(&dataset, &demand(&dataset, &[("sales", &[0, 3])]), Some(&root.join("capture")), &root.join("registry"), &root.join("run")).unwrap();
+    assert_eq!(report.method, PreparationMethod::ReusedNamed);
+    assert_eq!((reused.source_version("sales"), reused.row_order_identity("sales")), (Some("case-content-v1:a"), Some(order)));
+    assert_eq!(native_i64(&reused.project(&[("sales".into(), vec![0])]).unwrap(), 0), vec![10, 11, 12, 13, 14]);
 }

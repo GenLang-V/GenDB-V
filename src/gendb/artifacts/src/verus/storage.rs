@@ -6,7 +6,8 @@
 //! records the exact declaration set its builder assumes (`assumed_constraints`); it may be built, offered or composed
 //! only in a run that declares exactly that set ([`VerusStoragePackageV1::check_declared_constraints`]), and its assets
 //! are keyed by the package, so they never serve another set. Its record names the build, the
-//! dependency closure of its interface (the files every query build that reads it must carry byte for byte) and the
+//! dependency closure of its interface (the files every query build that reads it must carry, byte for byte up to the
+//! bodies of generated proofs: [`super::identity_form`]) and the
 //! build's check configuration. Admission appends the package to the stream `verus-storage.<name>`: the stream's
 //! versions are the admitted packages of that name, the head is the current one, and query packages pin the exact
 //! package they were checked against, so an older version stays resolvable.

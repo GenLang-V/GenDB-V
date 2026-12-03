@@ -1,0 +1,6 @@
+{"queries": {"Q17": [
+ {"binding_id": "half", "arguments": ["Brand#11", "SM CASE"]},
+ {"binding_id": "five", "arguments": ["Brand#12", "LG BOX"]},
+ {"binding_id": "rare", "arguments": ["Brand#23", "MED BOX"]},
+ {"binding_id": "none", "arguments": ["Brand#99", "MED BOX"]}
+]}}

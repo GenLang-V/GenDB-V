@@ -1,0 +1,123 @@
+{
+  "format_version": 1,
+  "name": "colpack",
+  "crate_dir": "crate",
+  "compiler": {
+    "opt_level": 3,
+    "target_cpu": "native"
+  },
+  "layout": {
+    "summary": "the one stored copy of every column of every table of the schema, each table in canonical row order, each column encoded by its declared type in the encoding the workload's plan chose (checked against the data): integers I32/I64 (a NOT NULL bigint as I32 when the plan narrows and every value fits), dates I32 days, numerics I32 coefficients (plan, NOT NULL, every value fits), I64 (NOT NULL, every value fits) or I128 (+U8 validity when nullable); text as a sorted dictionary (U64 offsets + U8 bytes) with one code per row in the narrowest of U8/U16/U32/U64 (code = entry count is NULL), or, when the plan asks, a NOT NULL text column of at most 256 distinct values as a small sorted dictionary (U8 codes, U32 offsets) and any other NOT NULL text column as plain U32 offsets (bytes that fit) or I64 offsets with its U8 bytes; an own-table key index (U32 bucket starts per key value from the smallest key, U32 stable permutation of the rows by key, dropped when the column is already sorted) of the leading integer columns the plan names, when NOT NULL, keys in the i32 range and the key range at most 4 * rows + 1024; part 0 (the first table's layout slot) is the layout of the whole store: per table where its column entries start, then 8 U64 per column (encoding kind, first part, scale, validity part, index status, smallest key + 2^31, index starts part, index permutation part); the other tables' layout slots and every unused slot are empty parts",
+    "units": "integer I32 (or I64 for bigint), date I32 days since 1970-01-01, numeric coefficients at the declared scale (I32, I64 or I128), text codes as unsigned integers indexing a dictionary whose offsets are U64 (or U32 for the small dictionary) byte offsets into U8 UTF-8 bytes, plain text offsets U32 or I64 byte offsets from 0, validity U8 per row (0: NULL), index starts U32 positions per key value, index permutation U32 row numbers, layout entries U64 (part indexes, kinds, scales, entry positions, index status and biased smallest key)",
+    "choice": "one generic family for every schema; the default plan keeps the encodings of the per-table dictpack storages it replaced (repeated text values stored once with narrow integer codes whose order is value order; non-text columns at their flat width), and a plan reproduces the narrowpack storages' layout (narrowest integers and numerics, small dictionaries else plain text offsets, own-table key indexes on key columns) for a workload whose engine paths read those; expected stored size well under half of the flat storage (sec about 2.1 GB against 7.7 GB flat; tpch with indexes about 91 GB)"
+  },
+  "parts": {
+    "table": [
+      {
+        "label": "{table} layout (U64; part 0 holds the layout of every table, the other tables' slots are empty)",
+        "kind": "layout_offsets_counts",
+        "why": "the layout of the representation: where each table's column entries start and, per column, its encoding kind, the part its data starts at, its numeric scale and its validity part; positions and kinds only, no column values"
+      }
+    ],
+    "column": {
+      "int4": [
+        {
+          "label": "{table}.{column} I32",
+          "kind": "base_payload",
+          "why": "the column's one stored copy, one integer per row in canonical order, as declared"
+        },
+        {
+          "label": "{table}.{column} key index bucket starts U32 (empty without an index)",
+          "kind": "index_keys",
+          "why": "own-table key index of one integer key column: per key value of this table's own rows (from the smallest key), the start of its range of positions (row counts below each key); equality joins and correlated lookups on the key find the table's own matching rows without scanning; no other column's values; an empty part when the plan asks no index for {table}.{column} or the data does not allow one"
+        },
+        {
+          "label": "{table}.{column} key index permutation U32 (empty without an index or when sorted)",
+          "kind": "permutation",
+          "why": "row positions only: this table's own rows ordered by one key column (stable), giving the rows of each key range of the index; empty when the stored order is already sorted by the key or there is no index"
+        }
+      ],
+      "int8": [
+        {
+          "label": "{table}.{column} I32 (when narrowed; else empty)",
+          "kind": "base_payload",
+          "why": "the column's one stored copy as I32, one bigint per row in canonical order, when the plan narrows, the column is NOT NULL and every value fits; empty otherwise"
+        },
+        {
+          "label": "{table}.{column} I64 (empty when narrowed)",
+          "kind": "base_payload",
+          "why": "the column's one stored copy, one bigint per row in canonical order, when the I32 slot is not used; empty otherwise"
+        },
+        {
+          "label": "{table}.{column} key index bucket starts U32 (empty without an index)",
+          "kind": "index_keys",
+          "why": "own-table key index of one integer key column: per key value of this table's own rows (from the smallest key), the start of its range of positions (row counts below each key); equality joins and correlated lookups on the key find the table's own matching rows without scanning; no other column's values; an empty part when the plan asks no index for {table}.{column} or the data does not allow one"
+        },
+        {
+          "label": "{table}.{column} key index permutation U32 (empty without an index or when sorted)",
+          "kind": "permutation",
+          "why": "row positions only: this table's own rows ordered by one key column (stable), giving the rows of each key range of the index; empty when the stored order is already sorted by the key or there is no index"
+        }
+      ],
+      "numeric": [
+        {
+          "label": "{table}.{column} I32 coefficients (when narrowed; else empty)",
+          "kind": "base_payload",
+          "why": "the column's one stored copy as I32 coefficients at the declared scale, one per row, when the plan narrows, the column is NOT NULL and every value fits; empty otherwise"
+        },
+        {
+          "label": "{table}.{column} I64 coefficients (empty when held as I32 or I128)",
+          "kind": "base_payload",
+          "why": "the column's one stored copy as I64 coefficients at the declared scale, one per row, when the column is NOT NULL, every value fits and the I32 slot is not used; empty otherwise"
+        },
+        {
+          "label": "{table}.{column} I128 coefficients (empty when held as I32 or I64)",
+          "kind": "base_payload",
+          "why": "the column's one stored copy as I128 coefficients at the declared scale, one per row, when neither narrower slot is used; empty otherwise"
+        }
+      ],
+      "date": [
+        {
+          "label": "{table}.{column} I32 days",
+          "kind": "base_payload",
+          "why": "the column's one stored copy, one date per row in canonical order as days since 1970-01-01"
+        }
+      ],
+      "text": [
+        {
+          "label": "{table}.{column} codes (U8/U16/U32/U64, narrowest holding every code; entry count = NULL; U8 for a small dictionary; empty for plain text)",
+          "kind": "base_payload",
+          "why": "dictionary codes of a text column, one per row in canonical order, in the narrowest of U8/U16/U32/U64 holding the entry count (the code of NULL), or U8 codes of a small dictionary: part of the column's one stored copy, read for equality, grouping and joins on integer codes; the dictionary is sorted, so code order is value order; empty for plain text"
+        },
+        {
+          "label": "{table}.{column} dictionary offsets U64 (entries + 1; empty for a small dictionary or plain text)",
+          "kind": "base_payload",
+          "why": "offsets of the sorted dictionary of a text column (its distinct values, each once): decodes codes to text; part of the column's one stored copy; empty when the column is held as a small dictionary or plain text"
+        },
+        {
+          "label": "{table}.{column} bytes U8 (dictionary entries, or every row's bytes for plain text)",
+          "kind": "base_payload",
+          "why": "the bytes of a text column: of its sorted dictionary (each distinct value once) or, for plain text, of every row in canonical order; part of the column's one stored copy"
+        },
+        {
+          "label": "{table}.{column} offsets U32 (small dictionary entries + 1, or rows + 1 for plain text; else empty)",
+          "kind": "base_payload",
+          "why": "U32 byte offsets of a small sorted dictionary's entries or of every row of a plain text column whose bytes fit U32 offsets: part of the column's one stored copy; empty otherwise"
+        },
+        {
+          "label": "{table}.{column} offsets I64 (rows + 1 for plain text whose bytes exceed U32 offsets; else empty)",
+          "kind": "base_payload",
+          "why": "I64 byte offsets of every row of a plain text column whose bytes do not fit U32 offsets: part of the column's one stored copy; empty otherwise"
+        }
+      ]
+    },
+    "nullable": [
+      {
+        "label": "{table}.{column} validity U8 (0: NULL; empty for text, whose NULL is a code)",
+        "kind": "base_payload",
+        "why": "the NULL flags of a nullable non-text column, one byte per row (0: NULL), part of the column's one stored copy; an empty part for a text column"
+      }
+    ]
+  },
+  "notes": "builder and interface generic over the schema (table id, column id, crate::schema_exec, crate::whole_schema); the plan (plan_data::Plan: narrow, text, key_indexes; sort_keys reserved) chooses encodings and key indexes, checked by the builder against the data; the default plan (default_plan.rs) keeps declared widths, dictionaries and no indexes"
+}

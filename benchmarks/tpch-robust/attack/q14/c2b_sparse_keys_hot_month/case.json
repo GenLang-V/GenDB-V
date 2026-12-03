@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 14012,
+ "trial_bytes": 60000000,
+ "data_bytes": 4000000000,
+ "note": {
+  "weakness": "Sparse part keys (spread over the whole bigint range, negative too) defeat the positional lookup and any dense key map: the incumbent falls back to a linear search per in-window lineitem. One hot month holding 40% of lineitem makes the gather (not the scan) the bulk of the work.",
+  "where": [
+   "verus/src/agent/scan.rs:206",
+   "verus/src/agent/scan.rs:695",
+   "verus/src/agent/parts.rs:119"
+  ],
+  "why": "Surrogate keys from another system (hashed ids, UUID-derived, sharded sequences) are unique but sparse; sales peaks put much of a table into one month. ~22M lineitem / 9M part rows: the key structure (hash table) is far beyond L3, so lookups pay DRAM latency as at full scale."
+ }
+}

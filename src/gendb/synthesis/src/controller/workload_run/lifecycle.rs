@@ -68,6 +68,8 @@ pub enum Route {
     Engine,
     /// `import` (a published run's packages admitted without an author, `workload_run::import`).
     Import,
+    /// `prepare-designed-storage` (the admitted storages' assets over a new capture, `workload_run::designed_preparation`).
+    DesignedPreparation,
 }
 
 impl Route {
@@ -78,6 +80,7 @@ impl Route {
             Route::FlatPreparation => "flat_storage_preparation",
             Route::Engine => "engine",
             Route::Import => "import",
+            Route::DesignedPreparation => "designed_storage_preparation",
         }
     }
 }
@@ -269,7 +272,7 @@ fn check_one_engine_change(root: &Path, recorded: &Value, request: &Value) -> Re
 /// `request-change[-N].json` (field, from, to, when) and accepted: from this launch on the run's development timings
 /// make that many hot calls per cell (cells timed before keep their recorded calls, `race.json` `calls_per_cell`).
 fn check_timed_calls_change(root: &Path, recorded: &Value, request: &Value) -> Result<(), RecordError> {
-    let timed_calls = |request: &Value| request.pointer("/engine/timed_calls").and_then(Value::as_u64).unwrap_or(u64::from(crate::engine::protocol::DEFAULT_TIMED_CALLS));
+    let timed_calls = |request: &Value| request.pointer("/engine/timed_calls").and_then(Value::as_u64).unwrap_or(u64::from(crate::evaluation::protocol::DEFAULT_TIMED_CALLS));
     let current = match latest_change(root, TIMED_CALLS_FIELD)? {
         Some((change, path)) => change["to"].as_u64().ok_or_else(|| RecordError::new(&path, "a timed-calls change without a number `to`"))?,
         None => timed_calls(recorded),

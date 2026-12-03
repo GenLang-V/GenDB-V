@@ -1,0 +1,392 @@
+[
+  {
+    "fields": [
+      {
+        "name": "l_orderkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "l_partkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "l_suppkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "l_linenumber",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "l_quantity",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "l_extendedprice",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "l_discount",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "l_tax",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "l_returnflag",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "l_linestatus",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "l_shipdate",
+        "nullable": false,
+        "ty": "Date32"
+      },
+      {
+        "name": "l_commitdate",
+        "nullable": false,
+        "ty": "Date32"
+      },
+      {
+        "name": "l_receiptdate",
+        "nullable": false,
+        "ty": "Date32"
+      },
+      {
+        "name": "l_shipinstruct",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "l_shipmode",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "l_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "lineitem"
+  },
+  {
+    "fields": [
+      {
+        "name": "o_orderkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "o_custkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "o_orderstatus",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "o_totalprice",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "o_orderdate",
+        "nullable": false,
+        "ty": "Date32"
+      },
+      {
+        "name": "o_orderpriority",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "o_clerk",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "o_shippriority",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "o_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "orders"
+  },
+  {
+    "fields": [
+      {
+        "name": "c_custkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "c_name",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "c_address",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "c_nationkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "c_phone",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "c_acctbal",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "c_mktsegment",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "c_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "customer"
+  },
+  {
+    "fields": [
+      {
+        "name": "p_partkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "p_name",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "p_mfgr",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "p_brand",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "p_type",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "p_size",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "p_container",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "p_retailprice",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "p_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "part"
+  },
+  {
+    "fields": [
+      {
+        "name": "ps_partkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "ps_suppkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "ps_availqty",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "ps_supplycost",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "ps_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "partsupp"
+  },
+  {
+    "fields": [
+      {
+        "name": "s_suppkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "s_name",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "s_address",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "s_nationkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "s_phone",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "s_acctbal",
+        "nullable": false,
+        "ty": {
+          "Decimal": {
+            "p": 15,
+            "s": 2
+          }
+        }
+      },
+      {
+        "name": "s_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "supplier"
+  },
+  {
+    "fields": [
+      {
+        "name": "n_nationkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "n_name",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "n_regionkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "n_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "nation"
+  },
+  {
+    "fields": [
+      {
+        "name": "r_regionkey",
+        "nullable": false,
+        "ty": "I64"
+      },
+      {
+        "name": "r_name",
+        "nullable": false,
+        "ty": "Utf8"
+      },
+      {
+        "name": "r_comment",
+        "nullable": false,
+        "ty": "Utf8"
+      }
+    ],
+    "name": "region"
+  }
+]

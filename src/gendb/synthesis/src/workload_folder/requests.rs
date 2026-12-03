@@ -33,7 +33,7 @@ use crate::controller::benchmark_inputs::apply_benchmark_inputs;
 use crate::controller::hardware::Hardware;
 use crate::controller::limits::{Limits, Money, SpendPolicy, UNSET_COUNT, UNSET_SECONDS};
 use crate::controller::request::{
-    DataAllowance, EngineRequest, EngineScale, EngineStorageSeed, EngineWorkloads, MemberRole, PauseCadence, QueryObjective, QueryRequest, REQUEST_FORMAT, Seed, SeedVersion,
+    CasesRequest, DataAllowance, EngineRequest, EngineScale, EngineStorageSeed, EngineWorkloads, MemberRole, PauseCadence, QueryObjective, QueryRequest, REQUEST_FORMAT, Seed, SeedVersion,
     WorkloadMember, WorkloadRequest, WorkloadStorageRequest,
 };
 use crate::providers::AuthorModel;
@@ -295,6 +295,7 @@ fn base_request(folder: &WorkloadFolder, ctx: &RunContext, locations: &BTreeMap<
         integrity_constraints: folder.schema.constraints.clone(),
         validation: ValidationPolicy::FormalProofs { numeric_relative_tolerance: settings.numeric_tolerance(), required_engines: vec![], saved_answers: vec![] },
         engine: None,
+        cases: None,
     })
 }
 
@@ -317,6 +318,8 @@ fn query_requests(folder: &WorkloadFolder) -> Result<Vec<QueryRequest>, FolderEr
             preflight_from: None,
             reselect_from: None,
             continue_from: None,
+            cases_from: None,
+            findings: None,
         })
         .collect())
 }
@@ -434,7 +437,42 @@ pub fn templates_request(folder: &WorkloadFolder, ctx: &RunContext, scale: &Scal
             saved_answers: answers,
         };
     }
+    request.cases = cases_request(folder)?;
+    // The run's sessions that can hold cases, fixed now: each one's share of the cases' disk limit is the limit over them.
+    let sessions = request.queries.len() as u64 + u64::from(request.workload_storage.is_some());
+    if let Some(cases) = &mut request.cases {
+        cases.sessions = Some(sessions);
+    }
+    if settings.generalize() {
+        // The step stops by its own rule; its hard limits are the session budget and, when the user sets it, the
+        // submission limit. With designed storage its storage session (first) has the same limits.
+        let Some(budget) = settings.session_budget_usd.as_ref().map(|d| d.text()) else {
+            return Err(FolderError::new("settings_invalid", "generalize: set session_budget_usd, the step's hard limit (the budget of each adversarial session)"));
+        };
+        for query in &mut request.queries {
+            query.limits.max_iterations = settings.max_submissions.unwrap_or(UNSET_COUNT);
+            if let QueryObjective::ExecutionTime { early_stop, .. } = &mut query.objective {
+                *early_stop = None;
+            }
+        }
+        if let Some(storage) = &mut request.workload_storage {
+            storage.limits = session_limits(settings.max_submissions.unwrap_or(UNSET_COUNT), Some(&budget))?;
+        }
+    }
     Ok(request)
+}
+
+/// The request's `cases` (`controller::request::CasesRequest`): with `case_disk_bytes` (or `generalize`), in either
+/// mode (templates mode: either storage setting), the folder itself, the size limit (`case::Limits`: `case_data_bytes`,
+/// else a tenth of the scale's data size), the disk limit (it covers the storage assets built over the cases too), the
+/// call limit and `generalize`; none otherwise.
+fn cases_request(folder: &WorkloadFolder) -> Result<Option<CasesRequest>, FolderError> {
+    let settings = &folder.settings;
+    if settings.case_disk_bytes.is_none() && !settings.generalize() {
+        return Ok(None);
+    }
+    let limits = super::case::Limits::of(folder)?;
+    Ok(Some(CasesRequest { workload: folder.root.clone(), data_bytes: limits.data_bytes, disk_bytes: limits.disk_bytes, call_limit_seconds: settings.call_limit_seconds(), generalize: settings.generalize(), sessions: None, workers: None }))
 }
 
 /// The `gendb prepare-flat-storage` request of engine mode at `scale`: the dataset at that scale, one query per query
@@ -544,6 +582,10 @@ pub fn engine_request(folder: &WorkloadFolder, ctx: &RunContext, scales: &[Scale
         seed_version,
         workloads,
     });
+    // The run's cases are the primary's request's (a member's request is one workload of the run).
+    if member.is_none() {
+        request.cases = cases_request(folder)?;
+    }
     Ok(request)
 }
 
@@ -576,6 +618,8 @@ pub fn write_inputs(folder: &WorkloadFolder, paths: &WorkloadPaths, scales: &[Sc
 /// `request` with every query served at each of its visible bindings (`queries[].arguments`; a concrete statement at its
 /// one binding): the `gendb serve` request of a run.
 pub fn serve_request(mut request: WorkloadRequest, visible: &Value) -> WorkloadRequest {
+    // Serving runs admitted packages: a synthesis request's cases are not its.
+    request.cases = None;
     for query in &mut request.queries {
         let name = query.name.clone().unwrap_or_default();
         if query.is_template() {

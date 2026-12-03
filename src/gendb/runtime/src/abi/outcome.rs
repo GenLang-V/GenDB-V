@@ -1,7 +1,8 @@
 //! What one call returns: status, exact SQL error code, the result wire, dispatch evidence and usage; and the check
 //! that status, error code and wire agree.
 //!
-//! JSON forms are unchanged from the earlier version's `execution_runtime::verus_abi` (saved run results decode as they are).
+//! JSON forms are unchanged from the earlier version's `execution_runtime::verus_abi` (saved run results decode as they
+//! are).
 
 use super::error::AbiError;
 use serde::{Deserialize, Serialize};
@@ -108,10 +109,40 @@ pub struct StorageRequestCounts {
     pub bytes: u64,
 }
 
+/// One phase of a call on the pool runtime: one `fork_join`, from its first spawn to the return of its last join (the
+/// pool's profile, `gendb_rt::Phase`; times in ns). Descriptive only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolPhase {
+    /// From the call's start (the shim's `begin_call`) to the phase's first spawn.
+    pub start_ns: u64,
+    pub wall_ns: u64,
+    pub tasks: u64,
+    /// Sum and maximum of the tasks' run times.
+    pub task_ns: u64,
+    pub task_max_ns: u64,
+    /// From the first spawn to the first task's start.
+    pub first_start_ns: u64,
+    /// Pool threads that ran a task of the phase, and tasks the calling thread ran.
+    pub pool_threads: u64,
+    pub calling_thread_tasks: u64,
+}
+
+/// The pool's profile of one call (a profile run of a library on the pool runtime that exports it): the call's time from
+/// the shim's `begin_call` to its `end_call`, its phases in order, and the phases the pool did not record beyond its cap.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolProfile {
+    pub call_ns: u64,
+    pub phases: Vec<PoolPhase>,
+    pub phases_not_recorded: u64,
+}
+
 /// One call. `result_wire` is the GSQLRS1 wire exactly as delivered (statuses `Ok`, `SqlError` and `Capacity` only,
 /// JSON lowercase hex); `sql_error` is the exact error code of a `SqlError` (equal to the wire's code byte, checked
 /// by [`check_query_wire`]). `storage_requests` (v4 query calls only; absent from the JSON when empty, so a v3 call
 /// keeps its saved form): the request counters of every storage-use handle the entry reported, in use order.
+/// `pool_profile` (profile runs of pool-runtime libraries only; absent otherwise): the pool's phases of the call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallOutcome {
@@ -124,6 +155,8 @@ pub struct CallOutcome {
     pub usage: CallUsage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub storage_requests: Vec<StorageRequestCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_profile: Option<PoolProfile>,
 }
 
 /// The agreement of status, error code and wire, checked for every query call. `Ok` carries a rows wire (magic, 0;

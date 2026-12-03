@@ -1,0 +1,3742 @@
+{
+ "Q01": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 21534.431
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 11749.994
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 5078.0554
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 9865.542447
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 944.927
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 802.635
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 763.637264
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 941.283574
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 851.373
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 827.16
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 724.336848
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 905.083435
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 22208.836
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 11782.273
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 5071.106503
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 8807.570146
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1056.043
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 811.08
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 713.962253
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1055.781257
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 838.901
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 896.35
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 726.303269
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 935.958057
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 21519.658
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 11536.934
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 5098.713571
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 8854.483247
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 975.776
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 862.986
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 743.125543
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1052.350872
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 831.346
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 820.388
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 750.231377
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 951.902403
+    }
+   }
+  }
+ },
+ "Q02": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2194.763
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 244.284
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 134.819927
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 122.633427
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 328.556
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 35.022
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 26.815868
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 20.972318
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 376.434
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 156.835
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 25.374842
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 19.397852
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2467.033
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 285.119
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 167.687106
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 122.178388
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 291.089
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 55.411
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 23.369481
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 19.714905
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 279.46
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 165.725
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 24.22683
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 21.004611
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2191.634
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 283.025
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 167.533289
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 120.85423
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 298.179
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 55.958
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 23.828634
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 20.172575
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 279.656
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 183.568
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 29.526745
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 20.722015
+    }
+   }
+  }
+ },
+ "Q03": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 14908.74
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 7863.293
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1883.079355
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1671.792468
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 840.964
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 453.462
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 135.780114
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 167.126791
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 678.051
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 527.796
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 116.57512
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 163.402638
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 15242.126
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 7642.732
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1925.135209
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1743.241179
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 814.314
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 452.579
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 132.905869
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 172.518655
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 658.196
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 535.288
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 121.899113
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 166.675552
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 14687.117
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 7755.264
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2059.294191
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1739.758111
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 864.029
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 453.172
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 129.547123
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 176.317391
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 575.928
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 523.89
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 124.938736
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 159.546266
+    }
+   }
+  }
+ },
+ "Q04": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 15737.103
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 7949.909
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1828.521214
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1753.745299
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 859.427
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 428.606
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 140.012951
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 186.782202
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 569.252
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 484.836
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 143.506045
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 172.807304
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 15846.04
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 7986.617
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1830.043431
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1758.55757
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 794.392
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 427.027
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 131.032122
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 196.545401
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 583.12
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 496.248
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 129.884437
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 183.722208
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 16019.945
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 3634.298
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1832.323522
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1734.221014
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 787.345
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 216.752
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 121.03654
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 183.424269
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 533.442
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 234.501
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 110.856727
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 174.320888
+    }
+   }
+  }
+ },
+ "Q05": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 14623.132
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 9922.124
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2239.623285
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1901.664851
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 915.32
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 527.292
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 141.020561
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 163.309606
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 666.911
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 600.156
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 147.021394
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 180.786935
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 15183.488
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 9907.972
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2248.151373
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1907.193084
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 922.082
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 528.45
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 143.676236
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 177.644376
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 673.742
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 624.057
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 133.401877
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 197.171654
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 15372.471
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 9854.635
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2232.235741
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1946.506855
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 866.753
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 528.665
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 152.242044
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 176.545579
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 632.65
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 611.718
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 145.32648
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 170.738029
+    }
+   }
+  }
+ },
+ "Q06": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 4189.096
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 622.389
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2549.23047
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2374.244628
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 243.645
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 45.788
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 179.63298
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 180.482217
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 159.392
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 67.77
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 163.711611
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 138.670996
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 5007.228
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 631.642
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2593.063748
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2301.121418
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 250.106
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 45.107
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 181.523871
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 183.365592
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 170.938
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 75.707
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 154.020897
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 139.184969
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 4100.675
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 615.486
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2537.725621
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2287.998195
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 220.718
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 44.937
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 186.814978
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 191.526421
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 152.235
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 72.205
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 217.062014
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 144.635569
+    }
+   }
+  }
+ },
+ "Q07": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 14169.853
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 6031.087
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2152.880217
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2262.81422
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 869.443
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 330.23
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 185.058113
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 248.081283
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 731.57
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 432.196
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 176.212337
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 247.633797
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 14674.735
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 6068.587
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2164.880189
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2281.419391
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 833.872
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 332.42
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 154.611412
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 239.283584
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 654.736
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 475.373
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 155.28474
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 251.417872
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 14442.895
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 6141.108
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2180.203553
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2336.417949
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 851.013
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 332.58
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 168.866891
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 259.406458
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 710.443
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 423.708
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 161.342022
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 244.560879
+    }
+   }
+  }
+ },
+ "Q08": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 17158.953
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 6791.745
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1692.555688
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2024.488492
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 996.445
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 371.297
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 111.515923
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 209.383417
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 818.04
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 495.725
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 106.669439
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 159.693945
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 17150.237
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 6633.27
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1662.937571
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1948.663811
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1223.018
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 373.384
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 108.041937
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 204.638522
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 787.419
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 493.465
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 87.196384
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 160.030662
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 17195.201
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 6679.111
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1624.277537
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1924.420881
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 949.325
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 272.623
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 108.674226
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 170.968521
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 723.663
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 411.934
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 95.360764
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 153.198483
+    }
+   }
+  }
+ },
+ "Q09": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 46668.218
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 29790.089
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 10269.184207
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 11334.681661
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2731.6
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1663.497
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 456.311443
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 758.25808
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2192.051
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1790.941
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 353.230542
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 552.699237
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 46677.141
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 29867.039
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 8569.131126
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 11414.80618
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2530.862
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1666.955
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 427.718816
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 705.105532
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2156.359
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1797.518
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 371.523076
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 613.203674
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 46441.292
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 29541.977
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 8435.636237
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 11416.502372
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2550.775
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1660.337
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 534.686616
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 780.329331
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2189.093
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1776.797
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 413.046008
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 539.848153
+    }
+   }
+  }
+ },
+ "Q10": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 19690.368
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 10099.988
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2149.461615
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2051.830938
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1649.351
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 599.619
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 174.471403
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 209.389393
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1101.136
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 678.887
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 151.561851
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 198.634901
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 20153.445
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 10198.998
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2137.30125
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2009.721054
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1359.662
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 599.213
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 152.873801
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 192.697891
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 990.985
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 691.033
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 187.618156
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 203.329332
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 19647.363
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 10170.721
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2163.660087
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2008.907838
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1290.088
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 586.796
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 162.906444
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 212.179229
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1025.275
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 670.228
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 184.958284
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 192.882304
+    }
+   }
+  }
+ },
+ "Q11": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1615.749
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1185.387
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 292.451482
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 336.258557
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 136.653
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 77.007
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 51.580461
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 52.782211
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 117.022
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 171.475
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 44.51682
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 57.412764
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1607.745
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1188.981
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 293.41782
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 340.982473
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 131.258
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 77.833
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 45.026593
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 52.559534
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 118.853
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 149.647
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 44.499329
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 48.897305
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1679.751
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1196.349
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 297.15148
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 333.16616
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 133.468
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 79.672
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 46.599962
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 52.934728
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 108.121
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 180.321
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 43.807889
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 55.481152
+    }
+   }
+  }
+ },
+ "Q12": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 12650.927
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 4096.491
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1483.339049
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1460.60028
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 726.577
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 224.9
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 169.585576
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 233.184696
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 513.361
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 268.332
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 195.446606
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 225.8191
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 11727.857
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 4038.625
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1493.779371
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1457.332579
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 715.076
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 224.702
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 167.200306
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 220.072043
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 521.761
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 283.844
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 160.764495
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 231.073001
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 11407.228
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 4034.964
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1505.090284
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1465.554452
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 728.105
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 225.31
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 182.409901
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 217.872981
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 509.916
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 283.099
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 167.60366
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 208.515154
+    }
+   }
+  }
+ },
+ "Q13": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 39955.04
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 16557.057
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 3196.384964
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2945.660682
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2138.6
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1063.286
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 222.648706
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 173.50151
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1835.523
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1106.478
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 201.268707
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 163.461669
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 38647.777
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 16064.083
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 3181.740909
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2971.903345
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2097.622
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1034.621
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 204.199539
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 177.473146
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1659.521
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1124.503
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 189.679275
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 177.815123
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 38368.08
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 15935.944
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 3102.669941
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2962.949468
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2018.358
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1039.642
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 184.139672
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 179.502473
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1649.278
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1095.683
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 183.383873
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 179.64962
+    }
+   }
+  }
+ },
+ "Q14": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 8462.604
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1733.656
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1054.069465
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 956.338899
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 516.877
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 112.624
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 66.303975
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 80.98912
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 390.879
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 159.779
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 55.631356
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 76.358593
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 9018.065
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1743.607
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1043.270967
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 971.891947
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 544.687
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 112.403
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 67.229855
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 81.843347
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 415.524
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 162.918
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 59.794329
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 76.984062
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 8427.957
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1774.673
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1077.405355
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 996.20319
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 571.963
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 114.436
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 71.451855
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 81.782914
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 406.841
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 179.872
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 55.972538
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 77.017718
+    }
+   }
+  }
+ },
+ "Q15": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 5646.256
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1509.527
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1798.771055
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1459.426689
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 326.499
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 109.097
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 140.023688
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 136.490652
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 312.779
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 147.527
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 131.527583
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 119.632994
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 6070.288
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1527.156
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1810.719567
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1479.261947
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 406.03
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 110.192
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 143.253952
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 136.596422
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 301.4
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 147.608
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 133.426517
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 113.071889
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 6209.351
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1532.753
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1772.180828
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1653.207819
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 430.279
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 109.556
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 144.606299
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 139.204387
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 314.286
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 139.626
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 133.435533
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 120.419522
+    }
+   }
+  }
+ },
+ "Q16": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 8957.988
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 3656.52
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 531.145645
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1151.178033
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 679.479
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 282.674
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 78.505189
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 80.600529
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 559.979
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 362.776
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 76.329969
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 85.162046
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 9347.368
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 3654.369
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 527.294974
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1032.091478
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 650.346
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 283.358
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 55.951376
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 76.12231
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 453.909
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 364.907
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 68.499966
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 90.208203
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 8057.997
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 3621.88
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 532.000264
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1047.397447
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 637.853
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 282.028
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 56.036351
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 75.792139
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 541.642
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 356.6
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 58.628027
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 86.590082
+    }
+   }
+  }
+ },
+ "Q17": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 13008.363
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 805.518
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1470.666119
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1066.001519
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 787.894
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 44.611
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 102.787703
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 85.915302
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 546.394
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 83.324
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 107.252453
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 76.84616
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 13293.969
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 807.876
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1524.790629
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1053.651639
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 835.194
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 44.548
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 109.676118
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 80.892395
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 535.825
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 67.594
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 82.785288
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 82.102161
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 13127.128
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 818.03
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1435.395398
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1074.907584
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 838.724
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 44.458
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 103.819632
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 85.957908
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 608.866
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 75.297
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 87.397012
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 82.187527
+    }
+   }
+  }
+ },
+ "Q18": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 43273.172
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 22605.779
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2560.381533
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1452.699101
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1953.544
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1757.765
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 364.743187
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 150.625813
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1736.458
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1835.623
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 216.306427
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 154.459771
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 42277.667
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 22513.681
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2514.107484
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1496.869419
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1842.107
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1761.296
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 364.0684
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 153.440742
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1497.402
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1823.695
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 231.740931
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 164.65803
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 43166.205
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 22692.197
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2518.397961
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1471.805154
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1687.572
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1756.771
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 371.329052
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 151.621598
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1599.659
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1819.685
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 243.970213
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 170.00354
+    }
+   }
+  }
+ },
+ "Q19": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 19294.909
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 2573.875
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1275.39019
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1267.232876
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1120.399
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 113.503
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 96.495355
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 110.367421
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 836.456
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 175.704
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 72.463298
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 93.707784
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 18457.889
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 2534.184
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1283.455412
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1251.216896
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 926.926
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 124.64
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 86.976667
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 101.364161
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 818.715
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 187.731
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 79.660087
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 98.39622
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 18590.755
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 2581.303
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1264.346261
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1274.48229
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 1089.263
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 126.958
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 87.519935
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 107.557017
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 769.339
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 185.683
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 86.120019
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 90.828775
+    }
+   }
+  }
+ },
+ "Q20": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 9617.122
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 887.143
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1922.070755
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1721.461993
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 772.821
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 51.065
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 156.805452
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 138.741856
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 525.004
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 125.83
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 154.043015
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 172.631109
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 9679.933
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 922.691
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1988.517947
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1494.736609
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 666.373
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 52.068
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 179.090967
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 146.553466
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 508.819
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 138.658
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 151.2372
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 144.756951
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 9378.092
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 2031.565
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 1931.122432
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 1475.962869
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 645.837
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 118.297
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 162.319236
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 139.326123
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 566.485
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 230.709
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 151.877841
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 149.90897
+    }
+   }
+  }
+ },
+ "Q21": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 54188.027
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 18293.038
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2277.615379
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2212.085806
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 3535.64
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1084.196
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 175.597949
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 257.252996
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2730.424
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1080.51
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 171.944849
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 270.520301
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 53778.495
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 18236.069
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2294.053703
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2218.631563
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 3258.429
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1085.26
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 184.615504
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 277.668036
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 3034.424
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1067.875
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 172.796688
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 268.63083
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 53592.97
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 18056.393
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 2277.69882
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 2215.959088
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 3207.404
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1085.976
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 165.537874
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 315.690345
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 2763.358
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 1064.891
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 166.209621
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 263.235141
+    }
+   }
+  }
+ },
+ "Q22": {
+  "v0": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 8716.26
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 3516.237
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 682.945965
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 806.416241
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 527.922
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 192.705
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 91.777626
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 100.720869
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 408.262
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 271.845
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 90.087184
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 89.694094
+    }
+   }
+  },
+  "v1": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 9332.341
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 3505.835
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 669.14347
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 848.402365
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 584.398
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 193.359
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 89.983357
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 100.943959
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 439.697
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 279.8
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 111.620598
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 88.02647
+    }
+   }
+  },
+  "v2": {
+   "1": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 8826.395
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 3460.517
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 667.580257
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 836.552349
+    }
+   },
+   "32": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 570.963
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 191.013
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 111.320443
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 97.036818
+    }
+   },
+   "64": {
+    "duckdb": {
+     "outcome": "ok",
+     "ms": 419.887
+    },
+    "umbra": {
+     "outcome": "ok",
+     "ms": 283.868
+    },
+    "gendb_v_initial": {
+     "outcome": "ok",
+     "ms": 99.459366
+    },
+    "gendb_v_robust": {
+     "outcome": "ok",
+     "ms": 85.189872
+    }
+   }
+  }
+ }
+}

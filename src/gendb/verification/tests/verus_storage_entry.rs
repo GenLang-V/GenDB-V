@@ -35,8 +35,8 @@ use gendb_runtime::abi::GENDB_STORAGE_SHIM_SOURCE;
 use gendb_verification::obligations::{
     check_storage_composition, compare_storage_closure, derived_storage_crate_files, query_crate_files, query_entry, storage_closure, storage_crate_files,
     with_trusted_shim, Derivation,
-    AssemblyError, ClosureMismatch, CompositionError, DeclaredSource, StorageName, StorageUse, CANDIDATE_CRATE_NAME, QUERY_ENTRY_V5,
-    QUERY_ENTRY_V5_SOURCE, STORAGE_CRATE_NAME, STORAGE_ENTRY_SOURCE, STORAGE_ENTRY_V2_SOURCE,
+    AssemblyError, ClosureMismatch, CompositionError, DeclaredSource, StorageName, StorageUse, CANDIDATE_CRATE_NAME, QUERY_ENTRY_V7,
+    QUERY_ENTRY_V7_SOURCE, STORAGE_CRATE_NAME, STORAGE_ENTRY_SOURCE, STORAGE_ENTRY_V2_SOURCE,
 };
 use gendb_verification::verus::{
     freeze_framework_crate, rule, run_verus, CodegenOptions, FrameworkSource, FreezeError, FrozenCrate, VerusMode, VerusOptions,
@@ -369,7 +369,7 @@ fn query_entry_v5_uses_the_declared_key_and_needs_it() {
     let toolchain = VerusToolchain::from_env().unwrap();
     let f = declared_fixture(&work, "declared", &[SITE_KEY, SENSOR_KEY]);
     // Generation: entry v5 with the generated module; the unconstrained storage composes by the unchanged rule.
-    assert_eq!(text(&f.query, "gendb_entry.rs"), QUERY_ENTRY_V5_SOURCE);
+    assert_eq!(text(&f.query, "gendb_entry.rs"), QUERY_ENTRY_V7_SOURCE);
     let module = text(&f.query, "gendb_constraints.rs");
     assert!(module.contains("Constraint::Key { cols: seq![0nat], primary: true, nulls_distinct: true }"), "{module}");
     assert_eq!(compare_storage_closure(&f.storage, &f.query, &f.name), Ok(()));
@@ -389,7 +389,7 @@ fn query_entry_v5_uses_the_declared_key_and_needs_it() {
     let without_key = declared_fixture(&work, "without-key", &[SITE_KEY]);
     let (doc, requests) = translated_over(&work.join("without-key-schema.sql"));
     let inst = instantiate(&doc, &declare(&doc, &requests).unwrap()).unwrap();
-    assert_eq!(query_entry(&inst), QUERY_ENTRY_V5);
+    assert_eq!(query_entry(&inst), QUERY_ENTRY_V7);
     let mut without_conjunct = f.query.clone();
     let entry = without_conjunct.iter_mut().find(|s| s.path == "gendb_entry.rs").unwrap();
     assert_eq!(entry.text.matches(CONSTRAINT_CONJUNCT).count(), 1);

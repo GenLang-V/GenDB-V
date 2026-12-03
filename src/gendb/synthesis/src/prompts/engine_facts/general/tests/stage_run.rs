@@ -50,7 +50,7 @@ fn goal_version_zero_cells(training: &Value) -> Value {
     json!(cells)
 }
 
-/// A score record (`engine::score::ScaleScore` as JSON) of `cells` over `training` with G `g`.
+/// A score record (`evaluation::score::ScaleScore` as JSON) of `cells` over `training` with G `g`.
 pub(super) fn scored(training: &Value, cells: &Value, g: &str) -> Value {
     let faster = |template: &Value, w: &Value| -> u64 {
         let t = training["templates"].as_array().unwrap().iter().find(|t| t["name"] == *template).unwrap();
@@ -65,10 +65,10 @@ pub(super) fn scored(training: &Value, cells: &Value, g: &str) -> Value {
     let totals: Vec<Value> = training["baseline_totals"].as_array().unwrap().iter().map(|t| json!({"workers":t["workers"],"umbra_ns":t["umbra_ns"],"duckdb_ns":t["duckdb_ns"],
         "target_ns":t["target_ns"],"target_engine":t["target_engine"]})).collect();
     json!({"binding":"v0","call_limit_ns":LIMIT_NS,"score":{"finished":finished_count,"normalized_time":g},"cells_total":cells.as_array().unwrap().len(),"workers":totals,"cells":scored,
-        "beats_both":false,"rule":crate::engine::score::SCORE_RULE})
+        "beats_both":false,"rule":crate::evaluation::score::SCORE_RULE})
 }
 
-/// A race report (`engine::race`, `race.json`) of `parent` against `candidate` cells over `training`, in a window of
+/// A race report (`evaluation::race`, `race.json`) of `parent` against `candidate` cells over `training`, in a window of
 /// `window_ms`.
 pub(super) fn race(training: &Value, parent_name: &str, parent: (&Value, &str), candidate: (&Value, &str), window_ms: u64) -> Value {
     let pairs: Vec<Value> = candidate.0.as_array().unwrap().iter().enumerate().map(|(i, c)| {
@@ -80,7 +80,7 @@ pub(super) fn race(training: &Value, parent_name: &str, parent: (&Value, &str), 
             "parent":{"status":p["status"],"source":source},"candidate":{"status":c["status"],"source":"measured"},"candidate_over_parent":ratio})
     }).collect();
     json!({"parent":parent_name,"candidate":"b1 iteration 1","binding":"v0","calls_per_cell":2,"window_start_unix_ms":1_000_000,"window_end_unix_ms":1_000_000 + window_ms,"pairs":pairs,
-        "parent_score":scored(training, parent.0, parent.1),"candidate_score":scored(training, candidate.0, candidate.1),"candidate_better":true,"rule":crate::engine::race::RACE_RULE})
+        "parent_score":scored(training, parent.0, parent.1),"candidate_score":scored(training, candidate.0, candidate.1),"candidate_better":true,"rule":crate::evaluation::race::RACE_RULE})
 }
 
 /// A version folder of the stage run: code, notes, the goal's cells at sf3 and `extra` records, its README and node.

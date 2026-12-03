@@ -1,0 +1,16 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 20,
+ "trial_bytes": 60000000,
+ "data_bytes": 3500000000,
+ "note": {
+  "weakness": "fast path refuses keys outside [0, 2^31) and partsupp not in part-key order; the general path then costs (matching partsupp rows) x (lineitem rows); qualifying supplier keys outside the bitmap range make the output step quadratic",
+  "where": [
+   "verus/src/agent/keys.rs:57",
+   "verus/src/agent/decide.rs:565",
+   "verus/src/agent/supp.rs:236",
+   "verus/src/agent/supp.rs:46"
+  ],
+  "why": "keys are only declared BIGINT primary keys: any program may assign them sparse (hashed, time-based, sharded ids) and load tables in any order; 3.5 GB (about 23M lineitem rows, 18 GB of hot columns beyond every cache) is enough because the incumbent's general path is quadratic, and the fixed code's cost per row is what the case measures. Bindings: dbgen-like prefix patterns, the match-all pattern '%', and a non-prefix pattern '%green%' (general LIKE path)"
+ }
+}

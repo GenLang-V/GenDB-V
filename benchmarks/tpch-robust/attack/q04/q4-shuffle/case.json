@@ -1,0 +1,15 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 4404,
+ "trial_bytes": 60000000,
+ "data_bytes": 2400000000,
+ "note": {
+  "weakness": "o_orderkey ascends with o_orderdate (keys assigned in time order) but orders are stored in a random row order, lineitem in key order: the window keys are one narrow key range in no row order, so the run searches from the previous run are random (the sorted path pays a binary search per window order), and a merge path that splits the window keys only at lineitem row positions puts nearly all of them into one or two partitions (one task sorts and walks them all)",
+  "where": [
+   "verus/src/agent/plan.rs:run_path",
+   "verus/src/agent/runmark.rs:RunTask::run",
+   "verus/src/agent/task.rs:run_start"
+  ],
+  "why": "Keys from a sequence at insert time with rows later rewritten in another order (a parallel reload, a clustered rewrite by another column, a partition merge) give this layout; the schema promises no row order. 2.4 GB (~5.3M orders, ~21M lines): ~200K window orders, enough that one task doing the whole window (sort + walk) is visible against 32 parallel ones, and lineitem (170 MB of keys) is far beyond the caches."
+ }
+}

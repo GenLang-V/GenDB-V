@@ -25,6 +25,10 @@
 //! | `model` | `claude-opus-5-5` | `author_model` |
 //! | `start_from` | none | engine: `RUN:VERSION` (`engine.seed_version`) or an exported engine folder (the primary seed); templates: a work folder |
 //! | `capture` | the run's own | `prepared_workload` (another run's capture) |
+//! | `validate_constraints` | `true` | test the declared constraints on the data with DuckDB once per scale, after the data step (`data::constraint_validation`; a test, not a proof) |
+//! | `case_data_bytes` | a tenth of the target scale's data size | the size limit of one case (`case::Limits`) |
+//! | `case_disk_bytes` | none; required for cases | the disk limit of every case together: data, stores, storages (`case::Limits`); in either mode, and in templates mode with either storage: the request's `cases` (`requests::cases_request`), so the authors get the case tools |
+//! | `generalize` | `false` | the step of robust code synthesis on the result `start_from` names: in templates mode an earlier run, in engine mode `RUN:VERSION` (one branch, the root `v000` is E0) (request `cases.generalize`; needs `case_disk_bytes` and `session_budget_usd`, the step's hard limits) |
 //! | `timing_binding`, `branches`, `call_limit_seconds`, `memory_limit_bytes`, `emphasis`, `one_engine`, `reuse` | `v0`, `1`, `60`, the host's memory, none, false, none | the engine section's fields of the same meaning |
 //! | `timed_calls` | `3` | `engine.timed_calls`: the hot calls of every timed cell during the run (a cell's time is their median) |
 //! | `[[members]]` `folder`, `role`, `start_from` | none | `engine.workloads.members[]` |
@@ -125,6 +129,10 @@ pub struct Settings {
     pub model: Option<String>,
     pub start_from: Option<String>,
     pub capture: Option<PathBuf>,
+    pub validate_constraints: Option<bool>,
+    pub case_data_bytes: Option<u64>,
+    pub case_disk_bytes: Option<u64>,
+    pub generalize: Option<bool>,
     pub timing_binding: Option<String>,
     pub branches: Option<u32>,
     pub call_limit_seconds: Option<u64>,
@@ -168,11 +176,13 @@ impl Settings {
         Ok(settings)
     }
 
-    /// One settings file, its relative paths resolved against its directory.
+    /// One settings file, its relative paths resolved against its directory, made absolute (a resolved path is written
+    /// into requests that are read from other directories).
     pub fn parse_file(file: &Path) -> Result<Settings, FolderError> {
         let text = std::fs::read_to_string(file).map_err(|e| FolderError::new("settings_invalid", format!("{}: {e}", file.display())))?;
         let settings: Settings = toml::from_str(&text).map_err(|e| FolderError::new("settings_invalid", format!("{}: {e}", file.display())))?;
-        Ok(settings.resolved(file.parent().unwrap_or(Path::new("."))))
+        let file = std::path::absolute(file).map_err(|e| FolderError::new("settings_invalid", format!("{}: {e}", file.display())))?;
+        Ok(settings.resolved(file.parent().unwrap_or(Path::new("/"))))
     }
 
     /// Every setting `top` gives replaces this one's.
@@ -182,7 +192,8 @@ impl Settings {
         }
         pick!(
             name, mode, queries, scale, scales, threads, goal, storage, storage_budget_bytes, max_submissions, session_budget_usd, budget_usd, speedup,
-            compare_with, baselines, numeric_tolerance, parallel_queries, parallel_preparations, model, start_from, capture, timing_binding, branches,
+            compare_with, baselines, numeric_tolerance, parallel_queries, parallel_preparations, model, start_from, capture, validate_constraints, case_data_bytes,
+            case_disk_bytes, generalize, timing_binding, branches,
             call_limit_seconds, timed_calls, memory_limit_bytes, emphasis, one_engine, reuse, members,
         )
     }
@@ -302,6 +313,14 @@ impl Settings {
 
     pub fn one_engine(&self) -> bool {
         self.one_engine.unwrap_or(false)
+    }
+
+    pub fn validate_constraints(&self) -> bool {
+        self.validate_constraints.unwrap_or(true)
+    }
+
+    pub fn generalize(&self) -> bool {
+        self.generalize.unwrap_or(false)
     }
 
     pub fn start(&self) -> Option<StartFrom> {

@@ -11,6 +11,7 @@ use super::AdmissionError;
 use gendb_artifacts::ObjectStore;
 use gendb_runtime::answer::QueryAnswer;
 use gendb_runtime::serve::{WorkerExecutor, serve};
+use gendb_runtime::worker::KeptAnswers;
 use gendb_storage::io::PartAccess;
 use gendb_storage::versions::CurrentCapture;
 use gendb_sqlspec::codec::SqlErrorKind;
@@ -23,7 +24,9 @@ pub const SERVING_PATH: &str = "gendb_runtime::serve resolves the admitted packa
 /// Serve the admitted package at every admission binding queried on the full data (under the validation policy
 /// `formal_proofs` the benchmark bindings only) and every count of `workers` (one call each, evidence under `work`),
 /// and compare each answer with that binding's reference, or else its saved answers
-/// (`StatementValidation::judge_without_reference`). Returns one record per served cell.
+/// (`StatementValidation::judge_without_reference`). Returns one record per served cell; the records together store
+/// their answers under the record rule (`gendb_runtime::worker::AnswerStorage::CURRENT`: each distinct answer once, in
+/// full only when its result wire is small; every answer keeps its digest), after every comparison of the cell.
 pub fn check_served_bindings(
     store: &ObjectStore,
     runner: &CandidateRunner,
@@ -36,6 +39,7 @@ pub fn check_served_bindings(
     let statement = &preflight.statement;
     let current = CurrentCapture::of(&inputs.source).map_err(AdmissionError::tool)?;
     let mut served = vec![];
+    let mut kept = KeptAnswers::default();
     for i in preflight.validation.full_data_bindings(statement) {
         let binding = &statement.bindings[i];
         let reference = references.get(i).ok_or_else(|| AdmissionError::tool("reference absent"))?;
@@ -68,7 +72,7 @@ pub fn check_served_bindings(
                     preflight.validation.judge_without_reference(&preflight.window, i, answer, &what, &reason.0)?
                 }
             };
-            let mut record = answer.record().map_err(AdmissionError::tool)?;
+            let mut record = answer.record_kept(&mut kept).map_err(AdmissionError::tool)?;
             record["binding"] = json!(binding.name);
             record["workers"] = json!(w);
             record["status"] = json!(status);
@@ -101,7 +105,8 @@ impl std::fmt::Display for FinalCellError {
 /// bindings) with `workers` workers: one warm and three hot calls in one child, every call compared with that
 /// binding's exact `reference`, or without one judged by the validation policy (saved answers of other engines;
 /// `StatementValidation::judge_without_reference`). The caller holds the host timing lease and measures any baselines
-/// in the same window.
+/// in the same window. The record names each call's answer by the SHA-256 of its result wire (`answer_sha256`, warm call
+/// first); the rows stay out of it.
 #[allow(clippy::too_many_arguments)]
 pub fn final_served_cell(
     store: &ObjectStore,
@@ -146,6 +151,7 @@ pub fn final_served_cell(
     let mut ordered = samples.clone();
     ordered.sort_unstable();
     Ok(json!({"admission":served.admission,"package":served.package,"asset":served.asset,"storage_assets":served.asset_ids(),
-        "status":status,"comparisons":comparisons,"warm_ns":calls.first().map(|o| o.usage.wall_ns),"samples_ns":samples,"median_ns":ordered.get(ordered.len() / 2),
+        "status":status,"comparisons":comparisons,"answer_sha256":executor.answer_digests().iter().map(|d| d.as_ref().map(|d| d.wire_sha256.clone())).collect::<Vec<_>>(),
+        "warm_ns":calls.first().map(|o| o.usage.wall_ns),"samples_ns":samples,"median_ns":ordered.get(ordered.len() / 2),
         "usage":calls.iter().map(|o| &o.usage).collect::<Vec<_>>(),"boundary":"wall time of one library query call over the admitted asset (hot); process start and decoding excluded"}))
 }

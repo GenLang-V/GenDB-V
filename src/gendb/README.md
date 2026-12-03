@@ -11,10 +11,10 @@ The GenDB-V system, one Cargo workspace. This file is for developers: the source
 | `registry/` | `gendb-registry` | `src/lib.rs` (definition index); `verus/stored.rs` (stored-parts read handle) |
 | `artifacts/` | `gendb-artifacts` | `src/lib.rs`, `src/object_store.rs`, `src/asset_directory.rs`, `src/verus/` (records) |
 | `storage/` | `gendb-storage` | `src/import.rs` (trusted Parquet import), `src/io.rs`, `src/versions.rs` |
-| `runtime/` | `gendb-runtime` | `src/lib.rs`, `src/serve.rs` (`serve/engine.rs`: serving from an admitted engine version), `src/worker.rs` (per-call limits `worker/watchdog.rs`, profile sampling `worker/sampler.rs`), `src/process_stop.rs`; Verus shims `verus/` (engine: `engine_shim.rs`, `engine_codec.rs`), `verus/shim_v4/` |
-| `verification/` | `gendb-verification` | `src/obligations.rs` and fixed entries in `obligations/` (`storage_entry.rs`, `query_entry.rs`; with declared integrity constraints `query_entry_v5.rs` and the opt-in `storage_entry_v2.rs`); `src/admission.rs` (`admission/integrity_constraints.rs`, tiny cases `admission/cases/`, the request's validation policy and saved-answer agreement `admission/validation.rs`); `src/obligations/claim.rs` (trusted assumptions, author obligations); engine crates: the fixed entry `obligations/engine_entry.rs`, `src/obligations/engine_crate.rs`, version 0 `src/obligations/interpreter_engine.rs`, admission `src/admission/engine.rs`, the engine source rules `src/verus/refusal/engine_rules.rs` |
-| `synthesis/` | `gendb-synthesis` | `src/controller/workload_run.rs` (one workload run), `src/controller/request.rs` (request format 2, its `engine` section), `src/workload/`, `src/query/`, `src/storage/` (storage families `storage/family.rs`), `src/tools.rs`; the engine target `src/engine.rs` (schema line `engine/rounds.rs`, general line `engine/branches.rs`, runs of several workloads `engine/stage.rs`) |
-| `cli/` | `gendb` (binary) | `src/main.rs` |
+| `runtime/` | `gendb-runtime` | `src/lib.rs`, `src/serve.rs` (`serve/engine.rs`: serving from an admitted engine version), `src/worker.rs` (per-call limits `worker/watchdog.rs`, profile sampling `worker/sampler.rs`), `src/process_stop.rs`; Verus shims `verus/` (engine: `engine_shim.rs`, `engine_codec.rs`), `verus/shim_v4/`; the runtime crate `gendb_rt` `verus/rt/` (the worker pool of the query entries v6 and v7; its sources in build order: `src/parallel_runtime.rs`) |
+| `verification/` | `gendb-verification` | `src/obligations.rs` and fixed entries in `obligations/` (`storage_entry.rs` and the opt-in `storage_entry_v2.rs`; the query entry of every query crate that GenDB makes, `query_entry_v6.rs`, with declared integrity constraints `query_entry_v7.rs`: the entries v4 `query_entry.rs` and v5 `query_entry_v5.rs` on the worker pool, `obligations/pool/`); `src/verus/runtime_crate.rs` (the build of `gendb_rt`); `src/admission.rs` (`admission/integrity_constraints.rs`, tiny cases `admission/cases/`, the request's validation policy and saved-answer agreement `admission/validation.rs`); `src/obligations/claim.rs` (trusted assumptions, author obligations); engine crates: the fixed entry `obligations/engine_entry.rs`, `src/obligations/engine_crate.rs`, version 0 `src/obligations/interpreter_engine.rs`, admission `src/admission/engine.rs`, the engine source rules `src/verus/refusal/engine_rules.rs` |
+| `synthesis/` | `gendb-synthesis` | `src/controller/workload_run.rs` (one workload run), `src/controller/request.rs` (request format 2, its `engine` section), `src/workload/`, `src/query/`, `src/storage/` (storage families `storage/family.rs`), `src/tools.rs`; the engine target `src/engine.rs` (schema line `engine/rounds.rs`, general line `engine/branches.rs`, runs of several workloads `engine/stage.rs`); a workload folder `src/workload_folder/` (cases `workload_folder/case.rs`, the data tools `workload_folder/data/`); robust code synthesis `src/generalization/`; timing and comparison of versions `src/evaluation/`; every prompt text `src/prompts/texts.rs` |
+| `cli/` | `gendb` (binary) | `src/main.rs`; `gendb run` `src/run.rs`; `gendb case` `src/case.rs`; the data commands `src/data.rs` |
 
 Dependency order (each depends only on crates to its left): `frontend`, `registry`, `artifacts` → `sqlspec` (frontend), `storage` (artifacts, frontend) → `runtime` → `verification` → `synthesis` → `cli`. Trusted code is named in each crate's `lib.rs` header and in `verification/src/obligations/claim.rs`; folder names do not mark trust.
 
@@ -33,11 +33,22 @@ The [guide](../../GUIDE.md) shows the user commands: `gendb run FOLDER` and the 
 - `gendb import REQUEST.json PUBLISHED_DIR RUN_DIR` admits a published run's packages without an agent ([guide](../../GUIDE.md#run-our-published-packages)).
 - `gendb output ...` and `gendb rebuild QUERY` write and reassemble the readable output home (`synthesis/src/output.rs`); `gendb sql --help` lists the SQLSpec reference workflow.
 
-The request format is documented on `WorkloadRequest` in `synthesis/src/controller/request.rs`, with its optional `integrity_constraints` (declared keys, foreign keys and named CHECKs, trusted as the user's declaration; the `ALTER TABLE` lines of `benchmarks/tpc-h/schema.sql` are the TPC-H list). Verus comes from `GENDB_VERUS_HOME` (default `<repository>/toolchains`, pinned in `verification/verus/toolchain.json`); the SQL parser interpreter is pinned in `frontend/parser/toolchain.json`.
+The data and case commands (also in the [guide](../../GUIDE.md#commands)):
+
+- `gendb validate-constraints FOLDER`, `gendb data-profile FOLDER --out RECORD` and `gendb data-variant FOLDER RECIPE.json --out OUT`: the data tools over DuckDB (`synthesis/src/workload_folder/data/`, helper `baselines/duckdb_data.py`): the test of the declared constraints on the data, the data's profile, and a changed copy of the data as a new workload folder.
+- `gendb case ...`, `gendb step-report RUN [SUBJECT]`: the cases and the readable records of robust code synthesis ([below](#robust-code-synthesis)).
+
+The request format is documented on `WorkloadRequest` in `synthesis/src/controller/request.rs`, with its optional `integrity_constraints` (declared keys, foreign keys and named CHECKs, trusted as the user's declaration; the `ALTER TABLE` lines of `benchmarks/tpc-h/schema.sql` are the TPC-H list) and its optional `cases` (`CasesRequest`: the cases of robust code synthesis). Verus comes from `GENDB_VERUS_HOME` (default `<repository>/toolchains`, pinned in `verification/verus/toolchain.json`); the SQL parser interpreter is pinned in `frontend/parser/toolchain.json`. GenDB builds the runtime crate `gendb_rt` once per pinned toolchain and source text in `GENDB_RT_HOME` (default `<repository>/toolchains/gendb-rt`; `verification/src/verus/runtime_crate.rs`).
 
 ## Tests
 
 Tests are per crate. Tests that need the pinned Verus, the Python frontend or the `gendb` worker are `#[ignore]`d and run with `-- --ignored`. The public-controller fixture also needs `GENDB_WORKER=<path to gendb>`, built from the same source and build profile as the test (a debug `cargo test` needs `target/debug/gendb`), and a short `TMPDIR` path (long paths exceed the Unix socket path limit).
+
+The tests of the cases (`synthesis/tests/cases.rs`) and of the data tools (`synthesis/tests/data_tools.rs`) are ignored too: they need `duckdb` 1.5.6 and `pyarrow` for the frontend's Python (for example on `PYTHONPATH`), and the cases' tests run the generator sandbox (Linux with Landlock and unprivileged user and network namespaces). With `GENDB_TEST_UMBRA=1` the first case's check also times Umbra (Docker and the pinned image). The ignored fixture trials of the robust code step (`synthesis/src/controller/workload_run/step_fixture.rs` and `step_fixture/two_sessions.rs`: scripted authors, no provider) also need `GENDB_HOME` (the host's lock files), `GENDB_WORKER`, `GENDB_STEP_PUBLISHED` (a published plain-array TPC-H run, `results/tpch-sf100/gendb-v-plain-array-storage`) and `GENDB_STEP_WORKLOAD` (`benchmarks/tpc-h`). The ignored test `verus::runtime_crate` builds `gendb_rt` in `GENDB_RT_HOME`. The baselines' Python tests run alone: `python3 baselines/test_call_limit.py` and `python3 baselines/test_like_escape.py` (`duckdb` 1.5.6).
+
+## Robust code synthesis
+
+The step `generalize` (the user side: the [guide](../../GUIDE.md#robust-code-synthesis)) is `synthesis/src/generalization/`; its module documentation lists the stages (open, noise, agent session, close) and maps the files. A request carries it as `cases` with `generalize` (`CasesRequest` in `synthesis/src/controller/request.rs`): in template mode each query session continues from its admitted package (E0), with designed storage after the step's storage session; in engine mode the run's root version is E0 and the run has one branch. The cases: `synthesis/src/workload_folder/case.rs` (a case folder, its build and rebuild), the generator's sandbox `case/sandbox.rs`, the admission and the baselines `case/admission.rs`, the agent's case tools `generalization/case_tools.rs`. The judgement: `generalization/score.rs` (cliff cells, the noise-aware order, success, the stop), with the races and the noise of `synthesis/src/evaluation/`. `gendb step-report` writes the readable records from the JSON records (`synthesis/src/output/generalization.rs`); `gendb case release-assets RUN` releases a finished run's storage assets over its cases (`generalization/case_release.rs`).
 
 ## The general engine
 
@@ -124,9 +135,10 @@ Then, with the run's request and run folder (`WORK/requests/engine.json`, `WORK/
 
 ```text
 gendb engine final-evaluation RUN.json RUN_DIR VERSION [SCALE [WORKLOAD]]   the full protocol of one version
-gendb engine export RUN_DIR VERSION OUT               the engine source: agent/**, workloads/default/**, the families,
-                                                       plans/**, a manifest and a README with every workload's proof and
-                                                       admission digests
+gendb engine export RUN_DIR VERSION OUT               the engine source: engine/** (the module crate::agent of each
+                                                       workload's crate), workloads/default/**, the families, plans/**, a
+                                                       manifest and a README with every workload's proof and admission
+                                                       digests
 ```
 
 ### What is proved, recorded, tested and trusted

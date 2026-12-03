@@ -47,7 +47,8 @@ use gendb_sqlspec::codec::RunOutcome;
 use gendb_storage::import::PreparedSource;
 use gendb_verification::admission::execution::CHILD_TIMEOUT_SECONDS;
 use gendb_verification::admission::{AdmissionError, PreparedMode, Statement};
-use gendb_verification::obligations::{DeclaredSource, FIXED_LINK_DEFINITIONS, PROVED_PROPERTIES, QueryEntry, query_statement_check_files};
+use gendb_verification::obligations::{DeclaredSource, FIXED_LINK_DEFINITIONS, QueryEntry, query_entry, query_statement_check_files};
+use gendb_verification::verus::ParallelRuntime;
 use gendb_verification::verus::FrameworkSource;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -90,6 +91,8 @@ pub struct BriefInputs<'a> {
     pub data_allowance: Option<u64>,
     /// The user's stored-data policy.
     pub storage_policy: &'a StoredDataPolicy,
+    /// A run with cases (`generalization::StepRole`): the session's case facts; the case tools are offered.
+    pub cases: Option<&'a Value>,
 }
 
 /// Paths of the workspace, and the statement-level framework files (byte-equal to every query crate's copies).
@@ -174,7 +177,12 @@ pub fn write_author_contract(workspace_root: &Path, inputs: &BriefInputs) -> Res
     }
     let view = StatementView { session, framework: &ws.statement_files, src: &ws.src };
     write_statement_files(&ws.contract, &view, inputs.capture, inputs.storage_policy)?;
-    write(&ws.contract_file("data.json"), &common::query_data_facts(inputs.capture, &statement.instance.doc.tables))?;
+    let mut data = common::query_data_facts(inputs.capture, &statement.instance.doc.tables);
+    if inputs.cases.is_some_and(|cases| cases["step"] == true) {
+        // The step's agent also reads the given data's profile.
+        data["unavailable"]["source_statistics"] = json!(common::STEP_SOURCE_STATISTICS);
+    }
+    write(&ws.contract_file("data.json"), &data)?;
     write(&ws.contract_file("storages.json"), &storages)?;
     write(&ws.contract_file("stored-data.json"), &common::stored_data(&fixed.stored, inputs.storage_policy, constrained, fixed.nullable))?;
     let obligations_note = if flat {
@@ -185,8 +193,8 @@ pub fn write_author_contract(workspace_root: &Path, inputs: &BriefInputs) -> Res
     write(&ws.contract_file("obligations.json"), &json!({"format_version":1,"query":common::query_obligations(&fixed),"storage":common::storage_obligations(&fixed),
         "note":obligations_note}))?;
     write(&ws.contract_file("registry.json"), &common::registry_index(constrained))?;
-    common::write_proof_library(&ws.contract, &ws.src, &ws.statement_files)?;
-    write(&ws.contract_file("parallel.json"), &common::parallel(&session.worker_counts))?;
+    common::write_proof_library(&ws.contract, &ws.src, &ws.statement_files, fixed.query.runtime)?;
+    write(&ws.contract_file("parallel.json"), &common::parallel(&session.worker_counts, fixed.query.runtime))?;
     write(&ws.contract_file("rules.json"), &common::rules())?;
     let mut toolchain = common::toolchain_file(&ws.root, &ws.crate_dir)?;
     if flat {
@@ -199,21 +207,42 @@ pub fn write_author_contract(workspace_root: &Path, inputs: &BriefInputs) -> Res
     }
     write(&ws.contract_file("toolchain.json"), &toolchain)?;
     write(&ws.contract_file("failure-classes.json"), &common::failure_classes())?;
-    write(&ws.contract_file("tools.json"), &common::tools_file(AuthorRole::Query, &[session], &session.worker_counts, flat))?;
+    write(&ws.contract_file("tools.json"), &common::tools_file(AuthorRole::Query, &[session], &session.worker_counts, flat, inputs.cases.is_some()))?;
     write(&ws.contract_file("validation.json"), &common::validation(AuthorRole::Query, &[session]))?;
     write(&ws.contract_file("accounting.json"), &common::accounting(inputs.limits))?;
     if objective == Objective::Performance {
         write(&ws.contract_file("performance.json"), &performance(&ws, inputs, &library_file))?;
     }
-    write(&ws.contract_file("index.json"), &index(&ws, inputs, objective, constrained, &query_example, &library_file))?;
     let mut context = context(&ws, inputs, objective, &query_example, &library_file, &search_index);
     context["storage_budget"] = common::storage_budget(inputs.store, inputs.capture, &statement.instance.doc.tables, inputs.storage_policy, inputs.data_allowance, &ws.contract_file("storage-budget.json"))?;
     if constrained {
         context["integrity_constraints"] = common::constraints_fact(statement, &ws.contract_file("integrity-constraints.json"));
         if flat {
-            context["integrity_constraints"]["in_words"] = json!("every query crate of this run uses the fixed entry v5: bound_db assumes these declarations on the whole database; the fixed flat storages do not use them (storage entry v1); the declarations are never checked against the data");
+            context["integrity_constraints"]["in_words"] = json!("every query crate of this run uses the fixed entry v5: bound_db assumes these declarations on the whole database; the fixed flat storages do not use them (storage entry v1); the proofs assume the declarations; GenDB tests them once on the source data with DuckDB when the data is loaded through a workload folder (validate_constraints, on by default), a test and not a proof");
         }
     }
+    if let Some(cases) = inputs.cases {
+        // The case facts the policy and the prompt read, and the author's folder of case sources (and the step's report).
+        fs::create_dir_all(ws.root.join(crate::generalization::case_tools::WORKSPACE_CASES)).map_err(AdmissionError::tool)?;
+        context["cases"] = cases.clone();
+        context["files"]["cases"] = json!(ws.root.join(crate::generalization::case_tools::WORKSPACE_CASES));
+        if cases["step"] == true {
+            context["files"]["weakness_report"] = json!(ws.root.join(crate::generalization::report::REPORT_FILE));
+        }
+    }
+    // The direct Verus command line and the library sources among the paths (CURRENT FACTS, Paths).
+    if let Some(script) = toolchain["direct_verus"]["script"].as_str() {
+        context["files"]["direct_verus"] = json!(format!("{script} query {} [options]", ws.crate_dir.display()));
+    }
+    if let Some((home, vstd)) = common::toolchain_paths() {
+        context["toolchain_home"] = json!(home);
+        context["files"]["vstd"] = json!(vstd);
+    }
+    // The reference files of this session's kind (`prompts::assembly`), named in the index as `guides`.
+    let kind = crate::prompts::assembly::Kind::of(&context, crate::prompts::assembly::Subject::Query);
+    let mut index_file = index(&ws, inputs, objective, constrained, &query_example, &library_file);
+    index_file["guides"] = crate::prompts::assembly::write_guides(&ws.contract, &kind).map_err(AdmissionError::tool)?;
+    write(&ws.contract_file("index.json"), &index_file)?;
     Ok(context)
 }
 
@@ -296,10 +325,10 @@ fn task(ws: &Workspace, fixed: &common::FixedFiles, module_root: &Path, query_ex
     task
 }
 
-/// The final claim of the run's query entry `entry` (v4, or v5 under declared integrity constraints), whose text is
-/// at `query_entry`.
+/// The final claim of the run's query entry `entry` (v6, or v7 under declared integrity constraints; v4 and v5 before
+/// the pool runtime), whose text is at `query_entry`.
 pub(super) fn final_claim(query_entry: &Path, entry: QueryEntry) -> Value {
-    let declared = entry == gendb_verification::obligations::QUERY_ENTRY_V5;
+    let declared = entry.constrained;
     let mut claim = json!({"format_version":1,"file":query_entry,"identity":entry.identity,
         "answer":item_text(entry.source, "pub enum Answer"),
         "items":common::QUERY_CLAIM_ITEMS.iter().map(|n| quoted_item(entry.source, n)).collect::<Vec<_>>(),
@@ -321,12 +350,23 @@ pub(super) fn final_claim(query_entry: &Path, entry: QueryEntry) -> Value {
             {"attempt":"call the whole-statement evaluator as the implementation","prevented_by":EVALUATOR_RULE}],
         "trusted_assumptions":entry.trusted_assumptions,
         "theorems":gendb_verification::obligations::QUERY_THEOREMS,
-        "proved_properties":PROVED_PROPERTIES});
+        "proved_properties":entry.proved_properties});
+    if entry.runtime == ParallelRuntime::Pool {
+        // The pool runtime: no code creates WorkerFailed's token, and a worker task's unwind is a process abort too.
+        let words = claim["in_words"].as_str().unwrap_or_default()
+            .replace("The fixed claim also permits WorkerFailed without a condition (only a really failed join of a worker creates its token); under the trusted assumption worker_failure (the thread runtime reports a failed join only when a worker panics; your workers are verified and no_unwind) it does not occur.",
+                "The fixed claim also permits WorkerFailed without a condition; no code creates its token (fork_join's checked postcondition is Ok, and a task that fails aborts the process), so it does not occur (trusted assumption worker_failure).")
+            .replace("A process abort (an allocation failure, stack exhaustion, failed thread creation, an unwind on the calling thread) ends the call with no outcome; only the trusted assumption calling_thread_progress (sufficient memory, stack and threads) excludes it",
+                "A process abort (an allocation failure, stack exhaustion, failed thread creation, an unwind on the calling thread or in a worker task) ends the call with no outcome; only the trusted assumption call_progress (sufficient memory, stack and threads) excludes it");
+        claim["in_words"] = json!(words);
+        claim["per_outcome_obligation"]["Err(WorkerFailed(_))"] = json!("never: no code creates a runtime::WorkerFailure token on the pool runtime");
+        claim["what_you_cannot_do"][2] = json!({"attempt":"fabricate WorkerFailed","prevented_by":"gendb_entry::runtime::WorkerFailure has a private field and no constructor"});
+    }
     if declared {
         claim["in_words"] = json!(claim["in_words"].as_str().unwrap_or_default().replace(
             "(bound_db: schema, db_wf and stored_ok)",
             "(bound_db: schema, db_wf, the request's declared integrity constraints constraints_hold(declared_db(db)) and stored_ok)",
-        ) + ". The declared constraints are the user's assumption about the actual data (trusted assumption declared_integrity_constraints, never checked against the data; integrity-constraints.json): if they are false, nothing is claimed for that data");
+        ) + ". The declared constraints are the user's assumption about the actual data (trusted assumption declared_integrity_constraints; GenDB tests them once on the source data with DuckDB when a workload folder is loaded, a test and not a proof; integrity-constraints.json): if they are false, nothing is claimed for that data");
         claim["what_you_cannot_do"].as_array_mut().expect("a list").push(json!({"attempt":"choose, add or weaken the declared constraints",
             "prevented_by":"gendb_constraints.rs and the entry are framework files generated from the request's declarations and byte-compared at admission"}));
     }
@@ -441,7 +481,7 @@ fn domains(statement: &Statement, framework: &[FrameworkSource], src: &Path) -> 
     if let Some(declared) = &statement.integrity_constraints {
         domains["input_domain"]["meaning"] = json!("db.schema == schema_spec(), db_wf(db): types, NOT NULL, value ranges, text validity; and the request's declared integrity constraints on the whole database: constraints_hold(declared_db(db)) (crate::gendb_constraints), assumed by bound_db of the entry v5");
         domains["input_domain"]["declared_integrity_constraints"] = json!({"trust":declared.trust,
-            "basis":"the user's declaration about the full source tables; never checked against the data; if false, nothing is claimed for that data",
+            "basis":"the user's declaration about the full source tables; tested once on the source data with DuckDB when loaded through a workload folder (validate_constraints, on by default), not proved; if false, nothing is claimed for that data",
             "declarations":declared.declarations,"module":src.join("gendb_constraints.rs"),"constraints_hold":def("constraints_hold"),
             "details":"integrity-constraints.json in the contract directory (the query author's index.json inputs.integrity_constraints; the workload author's contract root): spec positions, bridge lemmas, projection rule, storage opt-in"});
     }
@@ -534,7 +574,7 @@ fn tests(session: &QuerySession, policy: &StoredDataPolicy) -> Value {
 }
 
 fn performance(ws: &Workspace, inputs: &BriefInputs, library_file: &Path) -> Value {
-    let mut protocol = common::measurement_protocol(&inputs.session.worker_counts);
+    let mut protocol = common::measurement_protocol(&inputs.session.worker_counts, query_entry(&inputs.session.statement().instance).runtime);
     let flat = inputs.storage_policy.is_fixed_flat();
     let (assets, stored_data) = if flat {
         protocol["execution_environment"]["asset_build"] = json!("the flat storage assets were prepared once before this run (prepare-flat-storage: the capture's column files, hard-linked or copied; no storage library builds them); no query, trial or evaluation builds an asset, and a use whose asset is missing is refused (flat_storage_not_prepared)");
@@ -614,7 +654,7 @@ fn index(ws: &Workspace, inputs: &BriefInputs, objective: Objective, constrained
         "read_order":read_order(objective, constrained),
         "inputs":input_files(ws, objective, constrained, library_file, flat),
         "hardware":{"configured":inputs.hardware,"observed":inputs.observed_hardware},
-        "commands":{"tools":format!("mcp__{}__{{{}}} (tools.json)", tools::SERVER_NAME, tools::offered_actions(flat).iter().map(|a| a.name()).collect::<Vec<_>>().join(",")),
+        "commands":{"tools":format!("mcp__{}__{{{}}} (tools.json)", tools::SERVER_NAME, tools::offered_actions(flat, inputs.cases.is_some()).iter().map(|a| a.name()).collect::<Vec<_>>().join(",")),
             "api_lookup":common::api_lookup(&ws.contract),
             "direct_verify":"toolchain.json query_crate.verify (after check wrote the framework files for your storage uses); module- or function-scoped diagnostic runs: toolchain.json scoped_verify through the foreground helper toolchain.json direct_verus","direct_compile":"toolchain.json query_crate.compile"},
         "output":{"manifest_schema":QueryManifest::schema(),"manifest_example":query_example,"submission":CandidateSubmission::schema(),"rule":CANDIDATE_MANIFEST_RULE},
@@ -671,9 +711,10 @@ fn context(ws: &Workspace, inputs: &BriefInputs, objective: Objective, query_exa
             "toolchain":ws.contract_file("toolchain.json"),"manifest_example":query_example,"new_storages":ws.root.join("new-storages"),"library":library_file,
             "full_context":ws.root.parent().map(|p| p.join("context.json"))},
         "local_tools":{"transport":"typed stdio MCP sibling","server":tools::SERVER_NAME,"mcp_context":ws.root.join(tools::CONTEXT_FILE),
-            "required_tools":tools::required_tools_of(flat),
-            "actions":tools::offered_actions(flat).iter().map(|a| a.name()).collect::<Vec<_>>()},
-        "output":"Return CandidateSubmission whose candidate_manifest is a verus-query.json inside this workspace; files.author_contract maps every input"});
+            "required_tools":tools::required_tools_of(flat, inputs.cases.is_some()),
+            "actions":tools::offered_actions(flat, inputs.cases.is_some()).iter().map(|a| a.name()).collect::<Vec<_>>()},
+        "output":"Return CandidateSubmission whose candidate_manifest is a verus-query.json inside this workspace; files.author_contract maps every input",
+        "validation":{"kind":if inputs.session.preflight.validation.formal { "formal_proofs" } else { "tests_and_references" }}});
     if flat {
         // No storage is created under fixed_flat: the workspace has no new-storages/ directory.
         context["files"].as_object_mut().expect("files").remove("new_storages");
@@ -697,8 +738,8 @@ mod tests {
 
     #[test]
     fn required_items_match_the_fixed_obligations() {
-        use gendb_verification::obligations::{QUERY_ENTRY_V4, QUERY_ENTRY_V5};
-        for entry in [QUERY_ENTRY_V4, QUERY_ENTRY_V5] {
+        use gendb_verification::obligations::{QUERY_ENTRY_V4, QUERY_ENTRY_V5, QUERY_ENTRY_V6, QUERY_ENTRY_V7};
+        for entry in [QUERY_ENTRY_V4, QUERY_ENTRY_V5, QUERY_ENTRY_V6, QUERY_ENTRY_V7] {
             let names: Vec<&str> = entry.author_obligations.iter().map(|i| i.name).collect();
             assert_eq!(names[..REQUIRED_ITEMS.len()], REQUIRED_ITEMS);
             for item in common::QUERY_CLAIM_ITEMS {
@@ -838,13 +879,13 @@ mod tests {
         (statement, framework, work)
     }
 
-    /// Without declarations every author input keeps its unconstrained text (entry v4/v1, no constraints file, the
+    /// Without declarations every author input keeps its unconstrained text (entry v6/v1, no constraints file, the
     /// input domain says constraints are not assumed). With them both roles' inputs name every declaration, the trust
-    /// basis, the v5 hypothesis, the v2 opt-in, and every cited definition, lemma and file resolves, so no framework
+    /// basis, the v7 hypothesis, the v2 opt-in, and every cited definition, lemma and file resolves, so no framework
     /// source has to be searched.
     #[test]
     fn constrained_inputs_name_the_declarations_and_default_inputs_do_not() {
-        use gendb_verification::obligations::{QUERY_ENTRY_SOURCE, QUERY_ENTRY_V5_SOURCE, STORAGE_ENTRY_SOURCE, STORAGE_ENTRY_V2_SOURCE};
+        use gendb_verification::obligations::{QUERY_ENTRY_V6_SOURCE, QUERY_ENTRY_V7_SOURCE, STORAGE_ENTRY_SOURCE, STORAGE_ENTRY_V2_SOURCE};
         let (plain, plain_files, work) = statement(false, "plain");
         let src = work.join("src");
         let default_domains = domains(&plain, &plain_files, &src);
@@ -852,14 +893,18 @@ mod tests {
         assert!(default_domains["input_domain"].get("declared_integrity_constraints").is_none());
         let fixed = common::write_fixed_files(&work.join("plain-contract"), &plain).unwrap();
         assert!(!fixed.constrained() && fixed.storage_entry_v2.is_none());
-        assert_eq!(std::fs::read_to_string(&fixed.query_entry).unwrap(), QUERY_ENTRY_SOURCE);
+        assert_eq!(std::fs::read_to_string(&fixed.query_entry).unwrap(), QUERY_ENTRY_V6_SOURCE);
         assert_eq!(std::fs::read_to_string(&fixed.storage_entry).unwrap(), STORAGE_ENTRY_SOURCE);
         let claim = final_claim(&fixed.query_entry, fixed.query);
         assert!(!claim["in_words"].as_str().unwrap().contains("integrity constraints") && claim["what_you_cannot_do"].as_array().unwrap().len() == 6);
+        // The pool runtime's claim words: no WorkerFailed token, call_progress for the calling thread and the tasks.
+        let words = claim["in_words"].as_str().unwrap();
+        assert!(words.contains("no code creates its token") && words.contains("or in a worker task") && words.contains("call_progress") && !words.contains("calling_thread_progress"), "{words}");
+        assert!(claim["proved_properties"][0]["relies_on"].as_array().unwrap().iter().any(|r| r == "call_progress"), "{claim}");
         assert!(common::storage_obligations(&fixed).get("storage_entry_v2").is_none());
         let registry = common::registry_index(false);
         assert!(registry.get("storage_crate_uses_declared_constraints").is_none());
-        assert!(!registry["query_crate"].as_array().unwrap().iter().any(|d| d["name"] == "declared_constraints" || d["name"] == "query_entry_v5"));
+        assert!(!registry["query_crate"].as_array().unwrap().iter().any(|d| d["name"] == "declared_constraints" || d["name"] == "query_entry_v7"));
         assert!(common::manifest_schema(false, false)["properties"].get("uses_declared_constraints").is_none());
         // Stored columns: the NOT NULL wording unless the schema has a nullable column .
         let columns = |schema: Value| schema["properties"]["tables"]["items"]["properties"]["columns"]["description"].as_str().unwrap().to_string();
@@ -882,7 +927,7 @@ mod tests {
         assert_eq!(input["declared_integrity_constraints"]["trust"], "user_declared");
         let fixed = common::write_fixed_files(&work.join("declared-contract"), &declared).unwrap();
         assert!(fixed.constrained());
-        assert_eq!(std::fs::read_to_string(&fixed.query_entry).unwrap(), QUERY_ENTRY_V5_SOURCE);
+        assert_eq!(std::fs::read_to_string(&fixed.query_entry).unwrap(), QUERY_ENTRY_V7_SOURCE);
         assert_eq!(std::fs::read_to_string(fixed.storage_entry_v2.as_ref().unwrap()).unwrap(), STORAGE_ENTRY_V2_SOURCE);
         let claim = final_claim(&fixed.query_entry, fixed.query);
         assert_eq!(claim["identity"], fixed.query.identity);
@@ -898,8 +943,8 @@ mod tests {
         assert!(storage["storage_entry_v2"]["claim_items"].as_array().unwrap().iter().all(|i| i["text"] != "absent"));
         let registry = common::registry_index(true);
         let names = |kind: &str| registry[kind].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert!(names("query_crate").contains(&"declared_constraints".to_string()) && names("query_crate").contains(&"query_entry_v5".to_string()));
-        assert!(!names("query_crate").contains(&"query_entry".to_string()));
+        assert!(names("query_crate").contains(&"declared_constraints".to_string()) && names("query_crate").contains(&"query_entry_v7".to_string()));
+        assert!(!names("query_crate").contains(&"query_entry_v6".to_string()));
         assert!(names("storage_crate").contains(&"storage_entry".to_string()) && names("storage_crate_uses_declared_constraints").contains(&"storage_entry_v2".to_string()));
         assert_eq!(common::manifest_schema(true, false)["properties"]["uses_declared_constraints"]["type"], "boolean");
         let record = common::integrity_constraints(&declared, &fixed, &files, &src);

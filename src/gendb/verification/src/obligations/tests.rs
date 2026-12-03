@@ -308,15 +308,21 @@ fn claim_uses_only_the_fixed_link_definitions() {
 
 /// `link::<module>::<name>` for every `crate::link::` path in `text` (`use` lists expanded).
 fn link_names(text: &str) -> Vec<String> {
+    names_under(text, "link")
+}
+
+/// `<root>::<module>::<name>` for every `crate::<root>::` path in `text` (`use` lists expanded).
+fn names_under(text: &str, root: &str) -> Vec<String> {
+    let prefix = format!("crate::{root}::");
     let mut names = Vec::new();
-    for (at, _) in text.match_indices("crate::link::") {
-        let rest = &text[at + "crate::link::".len()..];
+    for (at, _) in text.match_indices(prefix.as_str()) {
+        let rest = &text[at + prefix.len()..];
         let Some((module, tail)) = rest.split_once("::") else { continue };
         let items: Vec<&str> = match tail.strip_prefix('{') {
             Some(list) => list.split('}').next().unwrap_or("").split(',').map(str::trim).collect(),
             None => vec![tail.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("")],
         };
-        names.extend(items.into_iter().filter(|i| !i.is_empty()).map(|i| format!("link::{module}::{i}")));
+        names.extend(items.into_iter().filter(|i| !i.is_empty()).map(|i| format!("{root}::{module}::{i}")));
     }
     names
 }
@@ -488,6 +494,45 @@ fn registry_matches_the_assembled_crates() {
     assert_eq!(text_of(&c.storage, "gendb_entry/stored.rs"), STORED_PARTS_SOURCE);
 }
 
+/// Shared files are compared by the generator's identity form (`gendb_artifacts::verus::identity_form`): read from the
+/// generated `declaration.rs` of each declaration shape here, and from the earlier generator's text (the body of
+/// `lemma_stored_relations` without its two `hide` lines), it is `declaration_identity_form`, the module the generator
+/// writes from the declaration alone with both proof bodies omitted. Of the generated shared files only
+/// `declaration.rs` has proofs. A storage build carrying the earlier generator's `declaration.rs` composes with a query
+/// build of the current one; a changed definition or lemma statement is refused (`Different`).
+#[test]
+fn shared_files_compare_by_the_generators_identity_form() {
+    use gendb_artifacts::verus::{has_generated_proofs, identity_form};
+    const HIDES: &str = "    hide(cols_in_table);\n    hide(rows_in_columns);\n";
+    let name = StorageName::new("t_all").unwrap();
+    let path = "stores/t_all/declaration.rs";
+    let mut nullable = two_tables();
+    nullable.tables[0].columns[0].nullable = true;
+    for declaration in [two_tables(), nullable] {
+        let full = super::declaration_module::declaration_module(&name, &declaration, &[2, 6]);
+        let form = declaration_identity_form(&name, &declaration, &[2, 6]);
+        assert!(full.contains(HIDES) && !form.contains("by (compute);") && !form.contains("lemma_source_in_domain(db"), "both bodies omitted:\n{form}");
+        assert_eq!(identity_form(path, &full), form);
+        assert_eq!(identity_form(path, &full.replace(HIDES, "")), form, "the earlier generator's text");
+    }
+    let c = small_crates();
+    let generated_shared = c.storage.iter().filter(|f| closure_definition(&f.path, c.name.as_str()).is_some_and(|d| matches!(d.origin, Origin::Generated { .. })));
+    let generated_shared: Vec<&FrameworkSource> = generated_shared.collect();
+    assert_eq!(generated_shared.len(), 3, "schema.rs, stores/t_all/mod.rs, stores/t_all/declaration.rs");
+    for f in generated_shared {
+        assert_eq!(f.text.contains("proof fn"), has_generated_proofs(&f.path), "{}", f.path);
+    }
+    let with_declaration = |text: String| -> Vec<FrameworkSource> {
+        c.storage.iter().map(|f| FrameworkSource { path: f.path.clone(), text: if f.path == path { text.clone() } else { f.text.clone() } }).collect()
+    };
+    let current = text_of(&c.storage, path).to_string();
+    assert_eq!(check_storage_composition(&with_declaration(current.replace(HIDES, "")), &c.query, &c.name), Ok(()));
+    for changed in [current.replacen("-> nat {\n    0\n}", "-> nat {\n    1\n}", 1), current.replacen("stored_relations(db).len() == 1,", "stored_relations(db).len() == 2,", 1)] {
+        assert_ne!(changed, current);
+        assert_eq!(compare_storage_closure(&with_declaration(changed), &c.query, &c.name), Err(ClosureMismatch::Different { path: path.into() }));
+    }
+}
+
 /// The statement check crate keeps every storage-independent file of the query crate byte for byte; only its root and
 /// the entry root are reduced (no storages, author module, shim or entry items).
 #[test]
@@ -520,23 +565,23 @@ fn statement_check_files_are_the_query_crate_statement_files() {
     let constrained_check = query_statement_check_files(&small_constrained_statement(), "unit").unwrap();
     assert_eq!(text_of(&constrained_check, "gendb_constraints.rs"), text_of(&constrained.query, "gendb_constraints.rs"));
     assert!(text_of(&constrained_check, "lib.rs").contains("pub mod schema;\npub mod gendb_constraints;\npub mod query;\n"));
-    assert!(text_of(&constrained_check, "lib.rs").contains(QUERY_ENTRY_V5_IDENTITY));
+    assert!(text_of(&constrained_check, "lib.rs").contains(QUERY_ENTRY_V7_IDENTITY));
     for f in check.iter().filter(|f| f.path != "lib.rs") {
         assert_eq!(text_of(&constrained_check, &f.path), f.text, "{}", f.path);
     }
 }
 
-/// The entry is chosen by the instance: v4 and no `gendb_constraints.rs` without declared constraints (the crate is the
-/// one assembled before constraints could be declared), v5 with the generated module, declared in the root, when a
-/// table declares one. The column schema, statement, storage modules and closure are the same in both crates, so the
-/// unconstrained storage composes with the constrained query by the unchanged rule.
+/// The entry is chosen by the instance: v6 and no `gendb_constraints.rs` without declared constraints, v7 with the
+/// generated module, declared in the root, when a table declares one (both on the pool runtime). The column schema,
+/// statement, storage modules and closure are the same in both crates, so the unconstrained storage composes with the
+/// constrained query by the unchanged rule.
 #[test]
-fn declared_constraints_select_entry_v5_and_carry_their_module() {
+fn declared_constraints_select_entry_v7_and_carry_their_module() {
     let (plain, declared) = (small_crates(), small_crates_of(&small_constrained_statement()));
-    assert_eq!(query_entry(&small_statement()), QUERY_ENTRY_V4);
-    assert_eq!(query_entry(&small_constrained_statement()), QUERY_ENTRY_V5);
-    assert_eq!(text_of(&plain.query, "gendb_entry.rs"), QUERY_ENTRY_SOURCE);
-    assert_eq!(text_of(&declared.query, "gendb_entry.rs"), QUERY_ENTRY_V5_SOURCE);
+    assert_eq!(query_entry(&small_statement()), QUERY_ENTRY_V6);
+    assert_eq!(query_entry(&small_constrained_statement()), QUERY_ENTRY_V7);
+    assert_eq!(text_of(&plain.query, "gendb_entry.rs"), QUERY_ENTRY_V6_SOURCE);
+    assert_eq!(text_of(&declared.query, "gendb_entry.rs"), QUERY_ENTRY_V7_SOURCE);
     assert!(!plain.query.iter().any(|f| f.path == "gendb_constraints.rs") && !text_of(&plain.query, "lib.rs").contains("gendb_constraints"));
     let module = text_of(&declared.query, "gendb_constraints.rs");
     assert!(module.contains("pub open spec fn declared_db(db: Database) -> Database") && module.contains("primary: true"), "{module}");
@@ -573,6 +618,37 @@ fn query_entry_v5_is_v4_plus_the_declared_hypothesis() {
     // Each entry names only its own identity (records check the identity by containment).
     assert!(QUERY_ENTRY_V5_SOURCE.contains(QUERY_ENTRY_V5_IDENTITY) && !QUERY_ENTRY_V5_SOURCE.contains(QUERY_ENTRY_IDENTITY));
     assert!(!QUERY_ENTRY_SOURCE.contains(QUERY_ENTRY_V5_IDENTITY));
+}
+
+/// Drift guard: the query entries v6 and v7 are the entries v4 and v5 on the pool runtime, with nothing changed but
+/// their header comments: everything from the first import on, the claim included, is the v4 and v5 text byte for byte
+/// (so v7 is v6 plus the declared hypothesis exactly as v5 is v4 plus it). Each names only its own identity; on the
+/// pool runtime the crates carry the pool's `runtime` and `parallel` submodules, the shim that gives the pool its
+/// worker count, and the claim texts of the pool.
+#[test]
+fn query_entries_v6_and_v7_are_v4_and_v5_on_the_pool_runtime() {
+    let body = |entry: &'static str| &entry[entry.find("use vstd::prelude::*;").expect("an import")..];
+    assert_eq!(body(QUERY_ENTRY_V6_SOURCE), body(QUERY_ENTRY_SOURCE));
+    assert_eq!(body(QUERY_ENTRY_V7_SOURCE), body(QUERY_ENTRY_V5_SOURCE));
+    for (source, identity) in [(QUERY_ENTRY_V6_SOURCE, QUERY_ENTRY_V6_IDENTITY), (QUERY_ENTRY_V7_SOURCE, QUERY_ENTRY_V7_IDENTITY)] {
+        let others = [QUERY_ENTRY_IDENTITY, QUERY_ENTRY_V5_IDENTITY, QUERY_ENTRY_V6_IDENTITY, QUERY_ENTRY_V7_IDENTITY];
+        assert!(source.contains(identity) && others.iter().filter(|o| **o != identity).all(|o| !source.contains(o)), "{identity}");
+    }
+    for entry in [QUERY_ENTRY_V6, QUERY_ENTRY_V7] {
+        assert_eq!((entry.runtime, entry.shim, entry.proved_properties), (crate::verus::ParallelRuntime::Pool, gendb_runtime::abi::GENDB_QUERY_SHIM_POOL_SOURCE, PROVED_PROPERTIES_POOL));
+        let ids: Vec<&str> = entry.trusted_assumptions.iter().map(|a| a.id).collect();
+        assert!(ids.contains(&"call_progress") && !ids.contains(&"calling_thread_progress"), "{ids:?}");
+    }
+    for entry in [QUERY_ENTRY_V4, QUERY_ENTRY_V5] {
+        assert_eq!((entry.runtime, entry.shim, entry.proved_properties), (crate::verus::ParallelRuntime::ThreadsPerCall, gendb_runtime::abi::GENDB_QUERY_SHIM_V4_SOURCE, PROVED_PROPERTIES));
+    }
+    let (plain, threads) = (small_crates(), small_storage_of(&small_statement(), false));
+    assert_eq!(text_of(&plain.query, "gendb_entry/parallel.rs"), include_str!("../../obligations/pool/parallel.rs"));
+    assert_eq!(text_of(&plain.query, "gendb_entry/runtime.rs"), include_str!("../../obligations/pool/runtime.rs"));
+    assert_eq!(text_of(&threads, "gendb_entry/parallel.rs"), include_str!("../../obligations/gendb_entry/parallel.rs"), "storage crates stay on one thread per task");
+    let shim_entry = |shim: &str| shim[shim.find("pub unsafe extern \"C\" fn gendb_verus_query_v4").unwrap()..].to_string();
+    let pool_entry = shim_entry(gendb_runtime::abi::GENDB_QUERY_SHIM_POOL_SOURCE).replacen("        gendb_rt::begin_call(workers);\n", "", 1).replacen("        gendb_rt::end_call();\n", "", 1);
+    assert_eq!(pool_entry, shim_entry(gendb_runtime::abi::GENDB_QUERY_SHIM_V4_SOURCE));
 }
 
 /// The storage crate opting in is the v1 crate with the module, the entry v2 and its identity in generated headers; its
@@ -669,14 +745,14 @@ fn public_names(entry: &str) -> BTreeSet<String> {
     names
 }
 
-/// The storage entry and the query entries v4 and v5 share no public name with each other's crate kind, so interface
+/// The storage entry and the query entries v4 to v7 share no public name with each other's crate kind, so interface
 /// code that names an item of one entry root fails to compile in the other crate; each declares exactly the
 /// submodules its assembly writes.
 #[test]
 fn entry_roots_are_disjoint_and_complete() {
     for storage_entry in [STORAGE_ENTRY_SOURCE, STORAGE_ENTRY_V2_SOURCE] {
         let storage = public_names(storage_entry);
-        for query_entry in [QUERY_ENTRY_SOURCE, QUERY_ENTRY_V5_SOURCE] {
+        for query_entry in [QUERY_ENTRY_SOURCE, QUERY_ENTRY_V5_SOURCE, QUERY_ENTRY_V6_SOURCE, QUERY_ENTRY_V7_SOURCE] {
             let query = public_names(query_entry);
             assert!(storage.contains("abi_build_storage") && query.contains("abi_query") && query.contains("Answer"), "{storage:?} {query:?}");
             assert_eq!(storage.intersection(&query).collect::<Vec<_>>(), Vec::<&String>::new());
@@ -690,8 +766,8 @@ fn entry_roots_are_disjoint_and_complete() {
     for (entry, files, identity) in [
         (STORAGE_ENTRY_SOURCE, &c.storage, STORAGE_ENTRY_IDENTITY),
         (STORAGE_ENTRY_V2_SOURCE, &v2, STORAGE_ENTRY_V2_IDENTITY),
-        (QUERY_ENTRY_SOURCE, &c.query, QUERY_ENTRY_IDENTITY),
-        (QUERY_ENTRY_V5_SOURCE, &declared.query, QUERY_ENTRY_V5_IDENTITY),
+        (QUERY_ENTRY_V6_SOURCE, &c.query, QUERY_ENTRY_V6_IDENTITY),
+        (QUERY_ENTRY_V7_SOURCE, &declared.query, QUERY_ENTRY_V7_IDENTITY),
     ] {
         for module in entry.lines().filter_map(|l| l.strip_prefix("pub mod ").and_then(|r| r.strip_suffix(';'))) {
             text_of(files, &format!("gendb_entry/{module}.rs"));
@@ -786,8 +862,8 @@ fn defines_trait(text: &str) -> bool {
 fn per_kind_framework_files_follow_the_source_rules() {
     let c = small_crates();
     let storage = with_trusted_shim(c.storage.clone(), gendb_runtime::abi::GENDB_STORAGE_SHIM_SOURCE);
-    let query = with_trusted_shim(c.query.clone(), gendb_runtime::abi::GENDB_QUERY_SHIM_V4_SOURCE);
-    let declared = with_trusted_shim(small_crates_of(&small_constrained_statement()).query, gendb_runtime::abi::GENDB_QUERY_SHIM_V4_SOURCE);
+    let query = with_trusted_shim(c.query.clone(), QUERY_ENTRY_V6.shim);
+    let declared = with_trusted_shim(small_crates_of(&small_constrained_statement()).query, QUERY_ENTRY_V7.shim);
     let v2_storage = with_trusted_shim(small_v2_storage(), gendb_runtime::abi::GENDB_STORAGE_SHIM_SOURCE);
     let engine = with_trusted_shim(small_engine(), gendb_runtime::abi::GENDB_ENGINE_SHIM_SOURCE);
     let meaning_rules = [rule::IMPL_OWNERSHIP, rule::MACRO, rule::MACRO_IMPORT];
@@ -803,11 +879,11 @@ fn per_kind_framework_files_follow_the_source_rules() {
     let expected = [
         "lib.rs", "stores.rs", "gendb_entry.rs", "gendb_source.rs", "gendb_entry/binder.rs", "gendb_entry/storage.rs", "query.rs",
         "gendb_params.rs", "gendb_arguments.rs", "gendb_entry/stores.rs", "gendb_shim.rs", "gendb_constraints.rs",
-        "gendb_entry/results.rs", "gendb_ast_codec.rs", "gendb_entry/schema_exec.rs",
+        "gendb_entry/results.rs", "gendb_ast_codec.rs", "gendb_entry/schema_exec.rs", "gendb_entry/parallel.rs", "gendb_entry/runtime.rs",
     ];
     let toolkit = engine_toolkit_files().into_iter().map(|f| f.path);
     assert_eq!(checked, expected.iter().map(|p| p.to_string()).chain(toolkit).collect::<BTreeSet<_>>());
-    for entry in [STORAGE_ENTRY_SOURCE, STORAGE_ENTRY_V2_SOURCE, QUERY_ENTRY_SOURCE, QUERY_ENTRY_V5_SOURCE, ENGINE_ENTRY_SOURCE] {
+    for entry in [STORAGE_ENTRY_SOURCE, STORAGE_ENTRY_V2_SOURCE, QUERY_ENTRY_SOURCE, QUERY_ENTRY_V5_SOURCE, QUERY_ENTRY_V6_SOURCE, QUERY_ENTRY_V7_SOURCE, ENGINE_ENTRY_SOURCE] {
         assert!(!defines_trait(entry));
         let prelude: Vec<String> = public_names(entry).into_iter().filter(|n| PRELUDE_NAMES.contains(&n.as_str())).collect();
         assert_eq!(prelude, Vec::<String>::new());
@@ -818,8 +894,8 @@ fn per_kind_framework_files_follow_the_source_rules() {
 /// Freezing scans author files only, so the framework text of every crate kind must itself avoid what the rules for
 /// Verus's cycle-check gaps refuse in author files (trait objects, vstd's rwlock, external trait impls outside the
 /// allowlist, bounded associated types, `impl Trait` types): no framework file of a v3 candidate, storage v1/v2, derived
-/// storage, query v4/v5 or statement check crate has a finding of these rules, with one reviewed exception:
-/// `WorkerTask`'s `type Output: Send + 'static`. Its bound names only the auto trait `Send`, which has no methods and
+/// storage, query v6/v7 or statement check crate has a finding of these rules, with one reviewed exception:
+/// `WorkerTask`'s `type Output: Send + 'static` (in each runtime's `parallel.rs`). Its bound names only the auto trait `Send`, which has no methods and
 /// which authors cannot implement (`unsafe impl` is refused), and a lifetime, so the impls it leaves out of the call
 /// graph reach no function. The trusted shims (`gendb_shim.rs`) are plain Rust that Verus never checks (trusted to
 /// return, trusted assumption trusted_shim_returns): they name no trait object or rwlock, and the trait rules, which close gaps of
@@ -830,7 +906,7 @@ fn per_kind_framework_files_follow_the_source_rules() {
 fn framework_files_avoid_the_verus_cycle_gaps() {
     use gendb_frontend::ast::{ColumnDef, PgType, TableDef};
     use gendb_runtime::abi::{
-        GENDB_ENGINE_SHIM_SOURCE, GENDB_QUERY_SHIM_V4_SOURCE, GENDB_SHIM_SOURCE, GENDB_STORAGE_DERIVED_SHIM_SOURCE, GENDB_STORAGE_NULLABLE_SHIM_SOURCE,
+        GENDB_ENGINE_SHIM_SOURCE, GENDB_SHIM_SOURCE, GENDB_STORAGE_DERIVED_SHIM_SOURCE, GENDB_STORAGE_NULLABLE_SHIM_SOURCE,
         GENDB_STORAGE_SHIM_SOURCE,
     };
     let inst = small_statement();
@@ -854,8 +930,8 @@ fn framework_files_avoid_the_verus_cycle_gaps() {
         ("storage", with_trusted_shim(c.storage.clone(), GENDB_STORAGE_SHIM_SOURCE)),
         ("storage v2", with_trusted_shim(small_v2_storage(), GENDB_STORAGE_SHIM_SOURCE)),
         ("derived storage", with_trusted_shim(derived, GENDB_STORAGE_DERIVED_SHIM_SOURCE)),
-        ("query", with_trusted_shim(c.query.clone(), GENDB_QUERY_SHIM_V4_SOURCE)),
-        ("query v5", with_trusted_shim(small_crates_of(&small_constrained_statement()).query, GENDB_QUERY_SHIM_V4_SOURCE)),
+        ("query v6", with_trusted_shim(c.query.clone(), QUERY_ENTRY_V6.shim)),
+        ("query v7", with_trusted_shim(small_crates_of(&small_constrained_statement()).query, QUERY_ENTRY_V7.shim)),
         ("statement check", query_statement_check_files(&inst, "unit").unwrap()),
         ("engine", with_trusted_shim(small_engine(), GENDB_ENGINE_SHIM_SOURCE)),
         ("nullable storage", with_trusted_shim(nullable_storage, GENDB_STORAGE_NULLABLE_SHIM_SOURCE)),
@@ -880,7 +956,7 @@ fn framework_files_avoid_the_verus_cycle_gaps() {
             scanned.insert(f.path.clone());
         }
     }
-    assert_eq!(output_declarations.len(), 1, "{output_declarations:?}");
+    assert_eq!(output_declarations.len(), 2, "one declaration in each runtime's parallel.rs: {output_declarations:?}");
     assert_eq!(exceptions, output_declarations);
     for path in [
         "gendb_entry/parallel.rs", "gendb_entry/runtime.rs", "gendb_entry/stored.rs", "gendb_shim.rs", "gendb_entry/sources.rs", "gendb_ast_codec.rs",
@@ -1319,8 +1395,8 @@ fn public_signatures(text: &str) -> Vec<String> {
     items
 }
 
-/// A storage family's instance (a whole-schema derived storage) reads its flat sources uniformly (one family builder text
-/// for every workload). Over the NOT NULL schema its `sources_flat.rs` carries the nullable items:
+/// A storage family's instance (a whole-schema derived storage) reads its flat sources uniformly (one family builder
+/// text for every workload). Over the NOT NULL schema its `sources_flat.rs` carries the nullable items:
 /// `nullable_column` false, `lemma_nullable_column` with the declared nullability of every column, `column_slice` for
 /// `!nullable_column(t, c)`, `nullable_column_slice` `unreached()` and `plain_table` every table, with the instance's
 /// header note; its public items and signatures are those of the instance over a schema with a nullable column, whose

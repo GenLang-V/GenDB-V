@@ -1,0 +1,5 @@
+{"queries": {"Q13": [
+  {"binding_id": "e_any_s", "arguments": ["%e_s%"]},
+  {"binding_id": "e_then_s", "arguments": ["%e%s%"]},
+  {"binding_id": "accent_e", "arguments": ["%é%"]}
+]}}

@@ -1,4 +1,4 @@
-"""NULLIF's result type and a simple CASE's untyped operand (VERUS_SQL_COVERAGE review fixes M1 and M2).
+"""NULLIF's result type and a simple CASE's untyped operand.
 
 The oracle for output names and types is PostgreSQL 18 (evidence for ``pg_reference/cov_review.json``;
 ``GENDB_SQL_COV_REVIEW_EVIDENCE`` overrides its directory).

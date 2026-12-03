@@ -3,21 +3,27 @@
 
 use super::error::ServeError;
 use crate::abi::{CallOutcome, StatementArgument};
-use crate::worker::{CallObservation, MappedStorageUse, StorageUseInput, WorkerRequest, spawn};
+use crate::worker::{AnswerDigest, CallObservation, MappedStorageUse, StorageUseInput, WorkerRequest, spawn};
 use gendb_storage::io::PartAccess;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 /// Runs query calls of admitted libraries in worker children. Every call gets a fresh evidence directory
 /// `<work>/serve-<workers>-<n>`; the child runs the binding `repetitions` times (for example 1 warm + 3 hot) and the
-/// last call is the served one. `timeout_seconds` and `range_capacity` are the caller's declared contracts.
+/// last call is the served one. `timeout_seconds` and `range_capacity` are the caller's declared contracts. With a
+/// per-call limit ([`WorkerExecutor::with_call_limit`]; v4 storage queries only) the child's watchdog stops the first
+/// call that reaches it, and the query is [`ServeError::Unfinished`].
 pub struct WorkerExecutor {
     worker: PathBuf,
     work: PathBuf,
     timeout_seconds: u64,
     range_capacity: u64,
     repetitions: u32,
+    /// The wall-time limit of each call of a v4 storage query, nanoseconds (`None`: the child's timeout only).
+    call_limit_ns: Option<u64>,
     calls: RefCell<Vec<CallOutcome>>,
+    /// The answer digest of every call of `calls` (`crate::worker::spawn` gives each call with an answer one).
+    digests: RefCell<Vec<Option<AnswerDigest>>>,
 }
 
 impl WorkerExecutor {
@@ -29,8 +35,17 @@ impl WorkerExecutor {
             timeout_seconds,
             range_capacity,
             repetitions,
+            call_limit_ns: None,
             calls: RefCell::default(),
+            digests: RefCell::default(),
         }
+    }
+
+    /// This executor with every call of a v4 storage query stopped at `call_limit_ns` by the child's watchdog (the first
+    /// call that reaches it ends the query: [`ServeError::Unfinished`]). A saved v3 query runs without it (the worker
+    /// protocol limits only v4 storage and engine jobs).
+    pub fn with_call_limit(self, call_limit_ns: u64) -> Self {
+        Self { call_limit_ns: Some(call_limit_ns), ..self }
     }
 
     /// Run the query entry of `library` over the stored `parts` at `arguments` and `workers` in one child; returns
@@ -51,10 +66,8 @@ impl WorkerExecutor {
             self.range_capacity,
         );
         let result = spawn(&self.worker, &self.fresh_evidence_directory(workers), &request, self.timeout_seconds)?;
-        let calls: Vec<CallOutcome> = result.observations.into_iter().map(|observation| observation.outcome).collect();
-        let served = calls.last().cloned().ok_or(ServeError::NoCall)?;
-        *self.calls.borrow_mut() = calls;
-        Ok(served)
+        self.keep_calls(result.observations);
+        self.calls.borrow().last().cloned().ok_or(ServeError::NoCall)
     }
 
     /// Run the v4 query entry of `library` over its storage uses `uses` (declared use order, mapped with `access`) at
@@ -77,15 +90,35 @@ impl WorkerExecutor {
             self.repetitions,
             self.range_capacity,
         );
+        let request = match self.call_limit_ns {
+            Some(limit) => request.with_call_limit(limit),
+            None => request,
+        };
         let result = spawn(&self.worker, &self.fresh_evidence_directory(workers), &request, self.timeout_seconds)?;
+        if let Some(unfinished) = result.unfinished {
+            self.keep_calls(result.observations);
+            return Err(ServeError::Unfinished(unfinished));
+        }
         let served = result.observations.last().cloned().ok_or(ServeError::NoCall)?;
-        *self.calls.borrow_mut() = result.observations.into_iter().map(|observation| observation.outcome).collect();
+        self.keep_calls(result.observations);
         Ok(StorageQueryCall { served, storage_uses: result.storage_uses })
     }
 
     /// Every call of the latest [`Self::query`] or [`Self::query_storages`], in order (repetition 0 first).
     pub fn calls(&self) -> Vec<CallOutcome> {
         self.calls.borrow().clone()
+    }
+
+    /// The answer digest of every call of [`Self::calls`], in the same order (`None` for a call without an answer).
+    pub fn answer_digests(&self) -> Vec<Option<AnswerDigest>> {
+        self.digests.borrow().clone()
+    }
+
+    /// Keep the calls of the latest child: their outcomes and answer digests.
+    fn keep_calls(&self, observations: Vec<CallObservation>) {
+        let (calls, digests) = observations.into_iter().map(|observation| (observation.outcome, observation.answer_digest)).unzip();
+        *self.calls.borrow_mut() = calls;
+        *self.digests.borrow_mut() = digests;
     }
 
     fn fresh_evidence_directory(&self, workers: u32) -> PathBuf {

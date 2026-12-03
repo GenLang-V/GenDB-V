@@ -3,7 +3,9 @@
 //! without an author (`controller::reselect`), and one that names `continue_from` starts its author session from that
 //! earlier session's admitted candidate (`RunRequest::continue_from`). Each role is retained on its own owner thread, which also answers the
 //! author's local tools, and every session runs under the generic session loop (`controller::run`) through
-//! `controller::schedule`. Session directories: `<run>/workload-storage/session` and `<run>/queries/query-NNNN`
+//! `controller::schedule`. In a run with cases every role is wrapped by the step of robust code synthesis
+//! (`generalization::StepRole`, template kind): each query role, and the workload storage role (designed storage: the
+//! step's storage session). Session directories: `<run>/workload-storage/session` and `<run>/queries/query-NNNN`
 //! (`controller::layout`).
 
 use super::WorkloadError;
@@ -12,10 +14,13 @@ use super::lifecycle::{query_directory, storage_session_directory, storage_summa
 use super::preparation::{PreparedData, PreparedQuery};
 use crate::controller::author::AuthorTransport;
 use crate::controller::hardware::observe_host;
+use crate::controller::SynthesisRole;
 use crate::controller::request::WorkloadRequest;
 use crate::controller::run::RunRequest;
 use crate::controller::schedule::{CloseHook, ScheduledSession, run_sessions};
-use crate::controller::session::RetainedRole;
+use crate::controller::session::{LocalJobs, RetainedRole};
+use crate::generalization::StepRole;
+use crate::generalization::subjects::template;
 use crate::prompts::policy::{CORRECTNESS_OBJECTIVE, PERFORMANCE_OBJECTIVE, STORAGE_OBJECTIVE};
 use crate::query::QuerySession;
 use crate::query::role::{QueryAuthorRole, QueryRoleConfig};
@@ -44,7 +49,8 @@ pub(super) fn bench(request: &WorkloadRequest, data: &PreparedData, statements: 
 }
 
 /// Run the workload storage session over every ready statement of `queries` with `author`, and return its summary
-/// (or its framework error record).
+/// (or its framework error record). In a run with cases the storage role is wrapped by the step
+/// (`generalization::StepRole`, the template kind's storage subject).
 pub fn run_storage_session<A: AuthorTransport + Send>(
     request: &WorkloadRequest,
     root: &Path,
@@ -66,11 +72,34 @@ pub fn run_storage_session<A: AuthorTransport + Send>(
     let config = StorageRoleConfig { hardware: json!(request.hardware), observed_hardware: observe_host(), runtime_targets };
     let role = StorageAuthorRole::new(bench(request, data, statements.clone(), parser), config);
     let directory = storage_session_directory(root);
-    let role = RetainedRole::start(role, &directory, &socket_directory()?)?;
-    // Part of the session's ledger identity, so it stays the same across restarts.
-    let task = json!({"role":"workload_storage","objective":STORAGE_OBJECTIVE,"statements":statements.iter().map(|s| &s.statement().sql).collect::<Vec<_>>(),
+    // Part of the session's ledger identity, so it stays the same across restarts (in a run with cases, the cases'
+    // settings too).
+    let mut task = json!({"role":"workload_storage","objective":STORAGE_OBJECTIVE,"statements":statements.iter().map(|s| &s.statement().sql).collect::<Vec<_>>(),
         "threads":request.hardware.threads});
+    if let Some(cases) = &request.cases {
+        task["cases"] = json!(cases);
+    }
     let run_request = RunRequest { format_version: 1, task, limits: storage.limits.clone(), continue_from: None };
+    match request.cases {
+        None => storage_session_as(request, root, &directory, role, run_request, author),
+        Some(_) => {
+            let (subject, cases) = template::open_storage(request, &statements, &directory).map_err(WorkloadError::invalid)?;
+            storage_session_as(request, root, &directory, StepRole::new(role, subject, cases), run_request, author)
+        }
+    }
+}
+
+/// [`run_storage_session`] with the session's role `role` (the storage role, or the step around it).
+fn storage_session_as<A: AuthorTransport + Send, R: SynthesisRole + LocalJobs + Send + 'static>(
+    request: &WorkloadRequest,
+    root: &Path,
+    directory: &Path,
+    role: R,
+    run_request: RunRequest,
+    author: HostLeasedAuthor<A>,
+) -> Result<Value, WorkloadError> {
+    let directory = directory.to_path_buf();
+    let role = RetainedRole::start(role, &directory, &socket_directory()?)?;
     let library = request.library.clone();
     let on_close = output_hook(request, &directory, move |home, session| {
         crate::output::write_workload(home, &crate::output::WorkloadOutput { session, library: &library }).map(drop)
@@ -82,7 +111,8 @@ pub fn run_storage_session<A: AuthorTransport + Send>(
 
 /// Run the author session of every ready query of `queries` (in request order; `authors[i]` is query `i`'s) and
 /// return one outcome per query in request order: the session's summary, its framework error record, or the query's
-/// refusal record.
+/// refusal record. In a run with cases each query role is wrapped by the step (`generalization::StepRole`); a query
+/// whose cases cannot be opened is refused here (before any author call), by name.
 pub fn run_query_sessions<A: AuthorTransport + Send>(
     request: &WorkloadRequest,
     root: &Path,
@@ -90,6 +120,26 @@ pub fn run_query_sessions<A: AuthorTransport + Send>(
     data: &PreparedData,
     authors: Vec<HostLeasedAuthor<A>>,
     parser: &SqlParser,
+) -> Result<Vec<Value>, WorkloadError> {
+    match request.cases {
+        None => run_query_sessions_as(request, root, queries, data, authors, parser, |role, _, _| Ok(role)),
+        Some(_) => run_query_sessions_as(request, root, queries, data, authors, parser, |role, index, directory| {
+            let (subject, cases) = template::open(request, index, directory).map_err(WorkloadError::invalid)?;
+            Ok(StepRole::new(role, subject, cases))
+        }),
+    }
+}
+
+/// [`run_query_sessions`] with every query role made the session's role by `session_role` (from the query role, the
+/// query's index and its session directory).
+fn run_query_sessions_as<A: AuthorTransport + Send, R: SynthesisRole + LocalJobs + Send + 'static>(
+    request: &WorkloadRequest,
+    root: &Path,
+    queries: Vec<PreparedQuery>,
+    data: &PreparedData,
+    authors: Vec<HostLeasedAuthor<A>>,
+    parser: &SqlParser,
+    session_role: impl Fn(QueryAuthorRole, usize, &Path) -> Result<R, WorkloadError>,
 ) -> Result<Vec<Value>, WorkloadError> {
     let sockets = socket_directory()?;
     let mut outcomes: Vec<Option<Value>> = Vec::with_capacity(queries.len());
@@ -100,7 +150,7 @@ pub fn run_query_sessions<A: AuthorTransport + Send>(
             PreparedQuery::Ready(session) => {
                 let directory = query_directory(root, index);
                 let (role, run_request) = query_session(request, index, session, data, parser);
-                let role = RetainedRole::start(role, &directory, &sockets)?;
+                let role = RetainedRole::start(session_role(role, index, &directory)?, &directory, &sockets)?;
                 let reselect_from = request.queries[index].reselect_from.clone();
                 let query = request.queries[index].clone();
                 let library = request.library.clone();
@@ -120,8 +170,9 @@ pub fn run_query_sessions<A: AuthorTransport + Send>(
 }
 
 /// Query `index`'s role and the run request of its author session: the bench over its statement and the run's shared
-/// capture, the role configuration (hardware, the objective's runtime targets) and the task record with the user's
-/// limits. The objective itself travels in the session (`QuerySession::performance`).
+/// capture, the role configuration (hardware, the objective's runtime targets), and the task record with the user's
+/// limits (in a run with cases, the cases' settings too). The objective itself travels in the session
+/// (`QuerySession::performance`).
 pub fn query_session(request: &WorkloadRequest, index: usize, session: Arc<QuerySession>, data: &PreparedData, parser: &SqlParser) -> (QueryAuthorRole, RunRequest) {
     let query = &request.queries[index];
     let early_stop = query.objective.early_stop();
@@ -133,6 +184,10 @@ pub fn query_session(request: &WorkloadRequest, index: usize, session: Arc<Query
     let mut task = json!({"sql":query.sql,"objective":objective,"stop_after_first_eligible":query.objective.is_correctness(),"threads":request.hardware.threads});
     if let Some(stop) = early_stop {
         task["early_stop"] = json!(stop);
+    }
+    if let Some(cases) = &request.cases {
+        // Part of the identity too: a resumed session keeps its cases' settings and its step.
+        task["cases"] = json!(cases);
     }
     let role = QueryAuthorRole::new(bench(request, data, vec![session], parser), config);
     (role, RunRequest { format_version: 1, task, limits: query.limits.clone(), continue_from: query.continue_from.clone() })

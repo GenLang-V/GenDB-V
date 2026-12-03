@@ -9,8 +9,8 @@
 //!   schema-name rule added;
 //! - `failure-classes.json`: the line's refusals and the states of an unfinished cell;
 //! - `performance.json`: the interleaved timing against the parent, the score, the call limits, the ladder, the main
-//!   line and the sampling profile (`engine::race::RACE_RULE`, `engine::score::SCORE_RULE`,
-//!   `engine::profile::PROFILE_METHOD`), and the two evaluation plans (`engine::protocol`: the development evaluation
+//!   line and the sampling profile (`evaluation::race::RACE_RULE`, `evaluation::score::SCORE_RULE`,
+//!   `engine::profile::PROFILE_METHOD`), and the two evaluation plans (`evaluation::protocol`: the development evaluation
 //!   of every submission, the final evaluation for reporting);
 //! - `tools.json`: trials and profiles under the call limits, the sampling profile's result fields;
 //! - `budget-rule.json`: the storage budget rule (plain storage only is allowed as is; any storage
@@ -23,11 +23,11 @@
 //!   attempt.
 
 use crate::engine::profile::PROFILE_METHOD;
-use crate::engine::protocol::{FINAL, development, hot_calls_text};
+use crate::evaluation::protocol::{FINAL, development, hot_calls_text};
 use crate::prompts::engine_general_sections::{ENGINE_MANIFEST_RULE, STORAGE_AUTHORING_FILE, Shape};
-use crate::engine::race::RACE_RULE;
+use crate::evaluation::race::RACE_RULE;
 use crate::engine::role::GeneralInputs;
-use crate::engine::score::SCORE_RULE;
+use crate::evaluation::score::SCORE_RULE;
 use crate::engine::submission::{ENGINE_STATIC_ITEM_RULE, EngineManifest};
 use crate::engine::tree::{self, VersionTree};
 use crate::output::engine::general::{ScaleColumns, scale_markdown};
@@ -384,7 +384,7 @@ pub fn versions_markdown(general: &GeneralContract, training: &Value) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prompts::engine_general_sections::{self as sections, Shape};
+    
 
     /// The reference detail moved out of the prompt is in `storage-authoring.md` (the generated access, the
     /// builder's access to its sources, the interface's names, the plain-columns vocabulary, keeping flat parts, the
@@ -406,11 +406,9 @@ mod tests {
         }
         let files = fixed_files();
         assert_eq!(files["crate_src"].as_array().map(Vec::len), Some(13));
-        let prompt = format!("{}{}{}", sections::fixed(sections::Workloads::One), sections::storage_section(), sections::inputs(Shape::OneLine));
-        for pointer in ["`task.json` `fixed_files`", "contract `storage-authoring.md`", "the kinds and every refusal code: `storage-authoring.md`", "is in that file's directory",
-            "A storage without a declaration is refused", "(`storage_not_built_from_admitted`)", "(`engine_storage_coverage_incomplete`)"] {
-            assert!(prompt.contains(pointer), "the prompt: {pointer}");
-        }
+        // The engine's reference files name the storage authoring file and the fixed files where the prompt once did.
+        let references = crate::prompts::texts::REF_ENGINE.to_string() + crate::prompts::texts::REF_ENGINE_STORAGE;
+        assert!(references.contains("storage-authoring.md") && references.contains("task.json"), "{references}");
     }
 
     /// Writes `storage-authoring.md` under `GENDB_GENERAL_RENDER_DIR` for review.

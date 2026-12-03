@@ -57,6 +57,15 @@
 //!   Then the records are checked against each other (library versions and selections, tree, findings, folders, the
 //!   main-line decisions, the output home) and the rendered prompts of a first, a continued and a fresh call are copied
 //!   for review.
+//! - [`aa_race_trial`] (run A): a run of one workload at `s1` (version 0 by `gendb
+//!   engine prepare`), then `gendb engine aa-race` of `v000`: every official cell timed on both sides, the noise
+//!   record beside the race, the interval centered on 1, the same intervals again from the recorded pairs and the seed
+//!   (the bootstrap is deterministic), and the version equal within its own noise.
+//! - [`case_member::case_member_trial`] (run C; the engine kind of the step of robust code synthesis):
+//!   a step run of one workload whose root `v000` (E0) is the slowed fixture root; one session:
+//!   version 0's code replaces E0 (the step's A/A race of E0 first, then its race on the given data), the scripted
+//!   author builds, checks and adds a case with the case tools (E0 and the head raced on it), and a slower copy is decided
+//!   by the step's two-part score and noise-aware order (an attempt: the head stays).
 //! - [`trial_storage_fixtures_verify`]: the two storage fixtures alone (scan and whole-crate Verus), a fast check.
 //! - [`stops`]: a kill just after a submission's storage is registered, before the engine's admission (run S), and the
 //!   user's SIGTERM during a Verus run and during an author call through the real `gendb` (run T).
@@ -65,6 +74,7 @@
 //!
 //! Every launch installs the user's stop (`gendb_runtime::process_stop`), as `gendb engine synthesize|prepare` does.
 
+mod case_member;
 mod live_stop;
 mod stops;
 
@@ -122,7 +132,7 @@ const BASE_CASE: &str = "pg_reference/tpch_all22_cases/q12.json";
 const PART_ROWS: usize = 6000;
 const ORDER_ROWS: usize = 8;
 const LINES_PER_ORDER: usize = 10;
-/// The trial's call limit in seconds (the design's test limit) and memory limit (a framework safety limit for tiny data).
+/// The trial's call limit in seconds (a test limit) and memory limit (a framework safety limit for tiny data).
 const CALL_LIMIT_SECONDS: u64 = 1;
 const MEMORY_LIMIT_BYTES: u64 = 16 << 30;
 /// The stub cost of every scripted call, and run L's budget: exactly the calls of [`plan`] (13 calls).
@@ -562,7 +572,7 @@ enum Code {
 /// and linked), each adding one part after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TrialStorage {
-    /// The fixture `zoned`: a zone part holding the smallest key (8 bytes): the serving storage grows.
+    /// the fixture `zoned`: a zone part holding the smallest key (8 bytes): the serving storage grows.
     Zoned,
     /// A part that is always empty: the serving storage does not grow.
     Marked,
@@ -747,10 +757,12 @@ struct Step {
     compaction: bool,
     /// After writing its durable receipt, the transport stops this process with SIGTERM (the user's stop).
     sigterm: bool,
+    /// Before its code, the call builds, checks and adds a case with the case tools (run C, [`case_member::case_jobs`]).
+    case_jobs: bool,
 }
 
 const fn step(code: Code) -> Step {
-    Step { code, direction: None, next_session: None, compaction: false, sigterm: false }
+    Step { code, direction: None, next_session: None, compaction: false, sigterm: false, case_jobs: false }
 }
 
 const B1_DIRECTION: &str = "b1 (trial): fewer materializations of the database per call; differs from b2 by removing work instead of reordering it";
@@ -763,6 +775,8 @@ enum Script {
     LineTrial,
     /// Run S ([`stops::storage_registration_resumes_once`]).
     StorageRegistration,
+    /// Run C ([`case_member::case_member_trial`]).
+    CaseMember,
 }
 
 impl Script {
@@ -770,6 +784,7 @@ impl Script {
         match order["script"].as_str() {
             None | Some("L") => Script::LineTrial,
             Some("S") => Script::StorageRegistration,
+            Some("C") => Script::CaseMember,
             Some(other) => panic!("unknown trial script {other}"),
         }
     }
@@ -783,6 +798,12 @@ fn plan(script: Script, branch: &str, number: u32) -> Vec<Step> {
         // call has no step (an error receipt), which uses the budget.
         Script::StorageRegistration => match (branch, number) {
             ("b1", 1) => vec![Step { direction: Some(B1_DIRECTION), ..step(Code::WithStorage(2, TrialStorage::Marked)) }],
+            _ => vec![],
+        },
+        // Run C: b1's first submission is version 0's code (it replaces the slowed root E0); its second call adds a case
+        // with the case tools and submits the copy materializing five times (the step keeps the head).
+        Script::CaseMember => match (branch, number) {
+            ("b1", 1) => vec![Step { direction: Some(case_member::DIRECTION), ..step(Code::Slowed(1)) }, Step { case_jobs: true, ..step(Code::Slowed(5)) }],
             _ => vec![],
         },
     }
@@ -855,17 +876,25 @@ impl TrialAuthor {
             uses.push(json!({"name":kind.name(),"workspace":write_storage(workspace, kind, &region)}));
         }
         manifest["storage_uses"] = json!(uses);
-        manifest["notes"] = json!(format!("trial step {label}: {:?}", step.code));
-        let fields = manifest.as_object_mut().unwrap();
-        for (key, value) in [("direction", step.direction), ("next_session", step.next_session)] {
-            match value {
-                Some(v) => fields.insert(key.into(), json!(v)),
-                None => fields.remove(key),
-            };
-        }
-        fields.insert("findings".into(), json!([format!("trial step {label}: {:?}", step.code)]));
         fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        note_step(workspace, step, label);
     }
+}
+
+/// The manifest's notes, findings and the step's general-line fields (so no two steps are the same submission).
+fn note_step(workspace: &Path, step: &Step, label: &str) {
+    let path = workspace.join(super::submission::MANIFEST_FILE);
+    let mut manifest: Value = read_json(&path).unwrap();
+    manifest["notes"] = json!(format!("trial step {label}: {:?}", step.code));
+    let fields = manifest.as_object_mut().unwrap();
+    for (key, value) in [("direction", step.direction), ("next_session", step.next_session)] {
+        match value {
+            Some(v) => fields.insert(key.into(), json!(v)),
+            None => fields.remove(key),
+        };
+    }
+    fields.insert("findings".into(), json!([format!("trial step {label}: {:?}", step.code)]));
+    fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
 }
 
 /// Write the workspace storage `kind` (`new-storages/<name>/`: its manifest, interface with the plain-columns vocabulary,
@@ -913,6 +942,13 @@ impl AuthorTransport for TrialAuthor {
         Some(UsageScope::Invocation)
     }
 
+    /// The script runs no shell command: every tool it calls is a framework job that takes its own lease (run C's case
+    /// check times DuckDB and Umbra under the exclusive timing lease, which a whole-invocation shared lease of this
+    /// process would block for good).
+    fn tool_activity_lock(&mut self, _path: &Path) -> Result<bool, String> {
+        Ok(true)
+    }
+
     fn provider_session_exists(&self, call_dir: &Path) -> bool {
         call_dir.join("stdout.jsonl").is_file()
     }
@@ -949,6 +985,9 @@ impl AuthorTransport for TrialAuthor {
                 reported_cost_usd: Some(Money::parse(CALL_COST).unwrap()), billed_cost_usd: None, tokens: Some(Tokens::default()),
                 outcome: format!("error: {label} has no scripted step"), raw_result: Some(json!({"scripted":true})), output: None, usage_scope: Some(UsageScope::Invocation) };
         };
+        if step.case_jobs {
+            case_member::case_jobs(workspace, request.call_dir);
+        }
         self.act(workspace, &step, &label);
         let usage = |tokens: u64| json!({"type":"assistant","parent_tool_use_id":null,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":tokens,"cache_creation_input_tokens":100,"output_tokens":20}}}).to_string();
         let mut transcript = vec![json!({"type":"system","subtype":"init","session_id":request.session_id}).to_string(), usage(20_000 * request.call.id)];
@@ -1179,6 +1218,67 @@ fn version_zero_admission_resumes_without_a_second_admission() {
         "library_versions":versions.iter().map(|v| json!({"version":v.version,"admission":v.admission_id,"package":v.package_id})).collect::<Vec<_>>()});
     write_json_atomic(&dir.join("evidence.json"), &evidence).unwrap();
     eprintln!("run P: {}", dir.display());
+}
+
+// ------------------------------------------------------------------------------------------------ run A
+
+#[test]
+#[ignore = "runs the pinned frontend, Verus and the gendb worker on tiny data; TMPDIR, GENDB_WORKER, GENDB_BUILD_LOCK, GENDB_TRIAL_DIR; -- --ignored"]
+fn aa_race_trial() {
+    use super::aa_race::{AA_RACES_DIRECTORY, NOISE_DIRECTORY};
+    use crate::evaluation::baselines::Baselines;
+    use crate::evaluation::cell::CellResult;
+    use crate::evaluation::noise::{DEFAULT_SEED, Difference, NOISE_FILE, Noise, NoiseInterval, RESAMPLES, classify, intervals_of, normalized_cells, resampled_ratios};
+    use crate::evaluation::race::{RacePair, RecordedRace, SideCell, SideSource};
+    use crate::evaluation::score::score;
+    let fixture = TrialFixture::prepare();
+    let dir = run_folder("A");
+    let library = dir.join("library");
+    fixture.seed_library(&library);
+    let ladder = [TrialScale { name: "s1", data: 0, capture: &fixture.s1_capture, original_data_bytes: fixture.s1_flat_bytes * 4 }];
+    let shape = RunShape { branches: 1, budget: "1", cadence: "never", author_executable: Path::new("fixture") };
+    let request = fixture.request_with(&dir.join("request.json"), &library, &dir.join("home"), &ladder, &shape);
+    let run = dir.join("run");
+    // 1. Version 0.
+    let prepared = launch_cli("1-gendb-engine-prepare", &dir, &["engine".as_ref(), "prepare".as_ref(), request.as_os_str(), run.as_os_str()]);
+    assert_eq!(prepared.code, Some(0), "{prepared:?}");
+    // 2. Its A/A race at the run's scale.
+    let raced = launch_cli("2-gendb-engine-aa-race", &dir, &["engine".as_ref(), "aa-race".as_ref(), request.as_os_str(), run.as_os_str(), "v000".as_ref()]);
+    assert_eq!(raced.code, Some(0), "{raced:?}");
+    let race_dir = engine_directory(&run.canonicalize().unwrap()).join(NOISE_DIRECTORY).join(AA_RACES_DIRECTORY).join("v000-s1");
+    let record: Value = read_json(&race_dir.join(super::aa_race::AA_RACE_FILE)).unwrap();
+    let noise: Noise = read_json(&race_dir.join(NOISE_FILE)).unwrap();
+    // A float read back from JSON may differ from the computed one in its last bit (this workspace's serde_json parses
+    // without round-trip precision), so intervals are compared within 1e-12.
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
+    let same = |a: &NoiseInterval, b: &NoiseInterval| close(a.low, b.low) && close(a.high, b.high);
+    let in_record: Noise = serde_json::from_value(record["noise"].clone()).unwrap();
+    assert!(in_record.race == noise.race && in_record.seed == noise.seed && same(&in_record.interval, &noise.interval), "the record holds the noise record: {record}");
+    assert!(record["incidents"].as_array().unwrap().is_empty(), "{record}");
+    assert_eq!((noise.cells, noise.resamples, noise.seed), (TEMPLATES.len() * WORKERS.len(), RESAMPLES, DEFAULT_SEED), "every official cell of s1");
+    let (low, high) = (noise.interval.low, noise.interval.high);
+    assert!(low <= 1.0 && 1.0 <= high && (low * high - 1.0).abs() < 1e-9, "an interval centered on 1: {:?}", noise.interval);
+    assert!(noise.resampled_central.contains(noise.observed_ratio), "{noise:?}");
+    // Every pair ran in this window (no parent record: nothing skipped).
+    let recorded = RecordedRace::read(&race_dir.join("race.json")).unwrap();
+    assert!(recorded.pairs.iter().all(|p| p.timing.parent.source == SideSource::Measured && p.timing.candidate.source == SideSource::Measured));
+    // The bootstrap is deterministic: both sides scored again from the recorded pairs give the recorded intervals.
+    let baselines = Baselines::from_targets_json(&fs::read_to_string(&fixture.scales[0].targets).unwrap()).unwrap();
+    let scored = |side: fn(&RacePair) -> &SideCell| {
+        let cells: Vec<CellResult> = recorded.pairs.iter().map(|p| CellResult { template: p.template.clone(), workers: p.workers, status: side(p).status }).collect();
+        score(&baselines, &recorded.binding, &WORKERS, CALL_LIMIT_SECONDS * 1_000_000_000, &cells).unwrap()
+    };
+    let (side_a, side_b) = (scored(|p| &p.timing.parent), scored(|p| &p.timing.candidate));
+    let cells = normalized_cells(&side_a, &side_b).unwrap();
+    let (interval, central) = intervals_of(&resampled_ratios(&cells, noise.seed, noise.resamples)).unwrap();
+    assert!(same(&interval, &noise.interval) && same(&central, &noise.resampled_central), "{interval:?} {central:?} against {noise:?}");
+    // A version against itself is equal within its own noise.
+    let comparison = classify(&side_a.score, &side_b.score, &noise.interval);
+    assert_eq!(comparison.difference, Difference::EqualWithinNoise, "{comparison:?}");
+    let launches: Vec<Value> = [prepared, raced].iter().map(|l| json!({"name":l.name,"code":l.code,"signal":l.signal,"log":l.log})).collect();
+    write_json_atomic(&dir.join("evidence.json"), &json!({"fixture":fixture.dir,"run":run,"request":request,"aa_race":race_dir,"noise":noise,"comparison":comparison,"launches":launches})).unwrap();
+    eprintln!("run A: {} (A/A race of v000 at s1: {} cells, observed ratio {}, noise interval [{}, {}], resampled central [{}, {}])", dir.display(), noise.cells, noise.observed_ratio,
+        low, high, noise.resampled_central.low, noise.resampled_central.high);
 }
 
 // ------------------------------------------------------------------------------------------------ run L

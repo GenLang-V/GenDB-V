@@ -1,5 +1,5 @@
 //! Author inputs of both roles: prompts and objectives (`policy`: the query role's and the workload storage role's
-//! `RolePolicy`; `sections`: the prompts' fixed Markdown sections; `data_sections`: each call's data sections), and the generated author contract bundles of the author workspaces (`brief`: `contract/verus/**` of
+//! `RolePolicy`; `texts`: every prompt text, one constant per part; `assembly`: the sections of each session kind and where each goes (the prompt or a reference file of the contract); `generalization`: the step of robust code synthesis (phase, Method); `sections`: the storage policy; `data_sections`: each call's data sections), and the generated author contract bundles of the author workspaces (`brief`: `contract/verus/**` of
 //! a query author, `brief::storage`: `contract/storage/**` of the workload storage author).
 //!
 //! The schema-engine author's inputs are the `engine_*` modules: `engine_sections` (the prompt's fixed sections),
@@ -15,18 +15,22 @@
 //! author should not need framework source beyond the crate it owns and reads (the SQLSpec library, the fixed entry
 //! and the generated statement files).
 //!
-//! Sources: the earlier version's `integrated_author.rs` (verified prompt and objective) and
+//! Sources: the earlier GenDB version's `integrated_author.rs` (verified prompt and objective) and
 //! `integrated_verus_brief.rs`; the native modular contract (`author_contract.rs`) stayed in that version.
 
+pub mod assembly;
 pub mod brief;
-mod data_sections;
+pub(crate) mod data_sections;
 pub mod engine_contract;
 pub mod engine_facts;
 pub mod engine_general_sections;
 pub mod engine_policy;
 pub mod engine_sections;
+pub mod generalization;
 pub mod instructions;
+pub mod layout;
 pub mod policy;
 pub mod sections;
+pub mod texts;
 
 pub use policy::{EarlyStop, Objective, RuntimeTarget, StoragePolicy, VerifiedQueryPolicy};

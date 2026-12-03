@@ -1,0 +1,27 @@
+{
+ "queries": {
+  "Q07": [
+   {
+    "binding_id": "fr_de",
+    "arguments": [
+     "FRANCE",
+     "GERMANY"
+    ]
+   },
+   {
+    "binding_id": "dz_vn",
+    "arguments": [
+     "ALGERIA",
+     "VIETNAM"
+    ]
+   },
+   {
+    "binding_id": "fr_fr",
+    "arguments": [
+     "FRANCE",
+     "FRANCE"
+    ]
+   }
+  ]
+ }
+}

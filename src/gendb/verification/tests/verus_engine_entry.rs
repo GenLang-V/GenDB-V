@@ -1627,7 +1627,7 @@ fn one_family_and_default_module_verify_over_two_schemas() {
     eprintln!("evidence: {}", work.join("evidence.json").display());
 }
 
-// ------------------------------------------------ one family builder text over the nullable items, every schema
+// ------------------------------------------------- one family builder text over the nullable items, every schema
 
 /// TEST FIXTURE ONLY: the root of a toy family builder whose column reader (`read`) is under test.
 const TOY_READER_ROOT: &str = r#"//! TEST FIXTURE ONLY: the root of a toy family builder whose column reader (`read`) is under test:

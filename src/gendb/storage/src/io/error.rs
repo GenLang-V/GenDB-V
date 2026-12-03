@@ -22,7 +22,7 @@ pub enum StorageIoError {
     Archive { path: PathBuf, reason: &'static str },
     /// The archive carries non-canonical native encodings (decimal coefficient views or registered storage).
     /// Only the earlier GenDB version (not part of this repository) serves them.
-    V7Only { path: PathBuf, file: &'static str },
+    EarlierVersionOnly { path: PathBuf, file: &'static str },
     /// The declared column type has no canonical native form (e.g. `Binary`, or a decimal outside 1..=38).
     UnsupportedType(ColType),
     /// Anonymous read-only memory could not be mapped or protected.
@@ -59,7 +59,7 @@ impl fmt::Display for StorageIoError {
             Self::Arrow(error) => write!(f, "{error}"),
             Self::Shape(reason) => f.write_str(reason),
             Self::Archive { path, reason } => write!(f, "{reason}: {}", path.display()),
-            Self::V7Only { path, file } => write!(
+            Self::EarlierVersionOnly { path, file } => write!(
                 f,
                 "{} holds {file}: non-canonical native source encodings are served only by the earlier GenDB version (not part of this repository)",
                 path.display()

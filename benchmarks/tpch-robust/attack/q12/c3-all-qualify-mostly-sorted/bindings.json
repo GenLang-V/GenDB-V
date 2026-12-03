@@ -1,0 +1,22 @@
+{
+ "queries": {
+  "Q12": [
+   {
+    "binding_id": "b0",
+    "arguments": [
+     "AIR",
+     "RAIL",
+     "1992-01-01"
+    ]
+   },
+   {
+    "binding_id": "b1",
+    "arguments": [
+     "RAIL",
+     "RAIL",
+     "1992-01-01"
+    ]
+   }
+  ]
+ }
+}

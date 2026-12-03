@@ -1,6 +1,6 @@
 {
  "fixture": "cov_c",
- "description": "VERUS_SQL_COVERAGE task C: integrity constraints. A constraint-valid instance of constraints/cov_c_schema.sql (composite PRIMARY KEY, UNIQUE with NULLs and NULLS NOT DISTINCT, composite FKs MATCH SIMPLE / FULL with a permuted mapping, self FK, cross-type FKs, CHECK True/Unknown incl. integer division and CASE). Violating instances are in ../constraints/cov_c_violations/ (PostgreSQL cannot load them).",
+ "description": "Integrity constraints. A constraint-valid instance of constraints/cov_c_schema.sql (composite PRIMARY KEY, UNIQUE with NULLs and NULLS NOT DISTINCT, composite FKs MATCH SIMPLE / FULL with a permuted mapping, self FK, cross-type FKs, CHECK True/Unknown incl. integer division and CASE). Violating instances are in ../constraints/cov_c_violations/ (PostgreSQL cannot load them).",
  "ddl": [
   {
    "path": "src/gendb/sqlspec/tests/fixtures/constraints/cov_c_schema.sql"

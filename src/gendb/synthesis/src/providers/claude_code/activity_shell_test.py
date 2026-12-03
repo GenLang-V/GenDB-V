@@ -1,7 +1,7 @@
 """Unpaid subprocess regression of the generated author Bash guardian (activity_shell.py).
 
 Usage: python3 activity_shell_test.py <call>/author-shell/gendb-author-bash (the installed guardian; its sibling
-activity-config.json names the activity lock). No provider is involved."""
+activity-config.json names the shell lock). No provider is involved."""
 import fcntl
 import json
 import os
@@ -13,7 +13,7 @@ import time
 
 wrapper = Path(sys.argv[1])
 root = wrapper.parent
-lock = Path(json.loads((root / 'activity-config.json').read_text())['activity_lock'])
+lock = Path(json.loads((root / 'activity-config.json').read_text())['shell_lock'])
 started = time.monotonic()
 
 
@@ -44,12 +44,13 @@ def held():
             return True
 
 
-# Exact argv, stdin, separate stdout/stderr and exit; child does not recurse.
+# Exact argv, separate stdout/stderr and exit; stdin is /dev/null (a reader of it ends at once, whatever the caller's
+# stdin holds); child does not recurse.
 value = "literal ' \" $() ;\nsecond line"
 env = dict(os.environ, CLAUDE_CODE_SHELL=str(wrapper), CLAUDE_CODE_SHELL_PREFIX='bad-prefix')
 p = subprocess.run([str(wrapper), '-c', 'printf "%s" "$1"; cat; printf err >&2; test "$SHELL" = /bin/bash; test -z "${CLAUDE_CODE_SHELL:-}"; exit 7', 'arg0', value],
                    input=b'input\x00bytes', capture_output=True, env=env, timeout=5)
-assert (p.returncode, p.stdout, p.stderr) == (7, value.encode()+b'input\x00bytes', b'err')
+assert (p.returncode, p.stdout, p.stderr) == (7, value.encode(), b'err')
 assert subprocess.run([str(wrapper), '-c', 'if'], capture_output=True, timeout=5).returncode == 2
 signalled = subprocess.run([str(wrapper), '-c', 'trap -p PIPE; kill -PIPE $$; printf survived'],
                           capture_output=True, timeout=5)
@@ -67,6 +68,71 @@ with lock.open('a') as fd:
     assert not marker.exists() and p.poll() is None
 assert p.communicate(timeout=5) == (b'', b'') and p.returncode == 0
 assert marker.read_text() == 'ran'
+
+# A command that waited longer than `wait_notice_seconds` says so in one line on its stderr, before its own output.
+config = json.loads((root / 'activity-config.json').read_text())
+(root / 'activity-config.json').write_text(json.dumps(dict(config, wait_notice_seconds=0.05)))
+with lock.open('a') as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    before = len(events())
+    p = spawn('printf out; printf err >&2')
+    until(lambda: len(events()) > before)
+    time.sleep(.2)
+out, err = p.communicate(timeout=5)
+assert out == b'out' and err.startswith(b'GenDB: this command waited ') and err.endswith(b'held it.\nerr'), err
+(root / 'activity-config.json').write_text(json.dumps(config))
+
+# A command that has waited `give_up_seconds` without starting never starts (its Bash call nears its timeout): one line
+# on stderr, exit 124, nothing ran.
+(root / 'activity-config.json').write_text(json.dumps(dict(config, give_up_seconds=0.3)))
+with lock.open('a') as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    p = spawn('touch late-body')
+    out, err = p.communicate(timeout=5)
+assert p.returncode == 124 and out == b'' and err.startswith(b'GenDB: this command did not run: it waited ') and err.endswith(b'run it again.\n'), (p.returncode, err)
+assert not (root / 'late-body').exists()
+assert any(e['phase'] == 'gave_up_before_acquire' for e in events())
+(root / 'activity-config.json').write_text(json.dumps(config))
+
+# First come, first served on the host (lock protocol 3): a timed cell that asked before the command (an earlier
+# exclusive ticket in `<shell lock>.queue`) goes first although the lock itself is free; a cell that asks after the
+# command waits for it (the command does not wait for a later ticket); the command's own ticket leaves the queue.
+host_queue = Path(str(lock) + '.queue')
+host_queue.mkdir(exist_ok=True)
+own_start = int(Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19])
+earlier = host_queue / ('%020d-%d-%d-0-x' % (time.monotonic_ns(), os.getpid(), own_start))
+earlier.touch()
+p = spawn('touch after-cell')
+time.sleep(.3)
+assert p.poll() is None and not (root / 'after-cell').exists(), 'the command waits behind the earlier cell'
+earlier.unlink()
+assert p.communicate(timeout=5) == (b'', b'') and p.returncode == 0 and (root / 'after-cell').exists()
+later = host_queue / ('%020d-%d-%d-0-x' % (time.monotonic_ns() + 10**15, os.getpid(), own_start))
+later.touch()
+p = spawn('true')
+assert p.communicate(timeout=5) == (b'', b'') and p.returncode == 0, 'a cell that asks later does not hold the command'
+later.unlink()
+stale = host_queue / ('%020d-%d-%d-0-x' % (1, 4294967294, 7))
+stale.touch()
+p = spawn('true')
+assert p.communicate(timeout=5) == (b'', b'') and p.returncode == 0 and not stale.exists(), 'a stale ticket is removed'
+assert not any(host_queue.iterdir()), 'every host ticket is removed'
+
+# Commands that wait for the lease start in the order they were issued (first come, first served per author call).
+with lock.open('a') as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    before = len(events())
+    ordered = []
+    for k in range(3):
+        ordered.append(spawn('printf %d > order-%d' % (k, k)))
+        until(lambda: len(events()) > before + k)
+    time.sleep(.1)
+for p in ordered:
+    p.communicate(timeout=5)
+acquired = sorted((e for e in events()[before:] if e['phase'] == 'acquired'), key=lambda e: e['monotonic_ns'])
+queued = sorted((e for e in events()[before:] if e['phase'] == 'queued'), key=lambda e: e['monotonic_ns'])
+assert [e['pid'] for e in acquired] == [e['pid'] for e in queued], (queued, acquired)
+assert not any((root / 'queue').iterdir()), 'every ticket is removed'
 
 # Two tools can overlap under SH. EX remains refused until BOTH finish.
 p = spawn('touch first-start; while ! test -e first-stop; do sleep .02; done')
@@ -153,7 +219,7 @@ assert not Path('/proc/%d' % child_pid).exists()
 # expanded and compound forms all retain the same shared reservation. The actual
 # typed MCP client is a sibling process and can acquire EX once Bash quiesces.
 tool = root / 'framework-tool-fixture'
-tool.write_text('#!/usr/bin/python3\nimport fcntl,json,pathlib\np=pathlib.Path(__file__).parent\nf=open(json.loads((p/"activity-config.json").read_text())["activity_lock"],"a")\ntry:\n fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);print("exclusive")\nexcept BlockingIOError: print("shared")\n')
+tool.write_text('#!/usr/bin/python3\nimport fcntl,json,pathlib\np=pathlib.Path(__file__).parent\nf=open(json.loads((p/"activity-config.json").read_text())["shell_lock"],"a")\ntry:\n fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);print("exclusive")\nexcept BlockingIOError: print("shared")\n')
 tool.chmod(0o700)
 config = json.loads((root/'activity-config.json').read_text())
 (root/'activity-config.json').write_text(json.dumps(config))
@@ -177,5 +243,5 @@ records = events()
 assert any(e.get('wait_ns', 0) > 50_000_000 for e in records)
 assert any(e.get('cancelled') for e in records)
 assert all(not set(e).intersection({'argv', 'command', 'environment', 'stdout', 'stderr'}) for e in records)
-print(json.dumps({'status':'passed','cases':13,'elapsed_seconds':time.monotonic()-started,
+print(json.dumps({'status':'passed','cases':17,'elapsed_seconds':time.monotonic()-started,
                   'events':str(root/'tool-activity'), 'paid_calls':0}))

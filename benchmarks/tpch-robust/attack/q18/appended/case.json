@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 18002, "trial_bytes": 20000000, "data_bytes": 4000000000,
+ "note": {"weakness": "a few late lineitems (2%) appended after ascending runs; orders stored by ascending o_totalprice; sparse keys",
+  "where": ["verus/src/agent/common/runplan.rs:94", "verus/src/agent/lookup.rs:33", "verus/src/agent/topk.rs:262"],
+  "why": "Lines added to existing orders after the bulk load land at the end of the table, so the keys are ascending runs except for a tail; one decrease sends the whole scan to the quadratic path. Orders clustered by price make every top-k insertion walk the whole list."}}

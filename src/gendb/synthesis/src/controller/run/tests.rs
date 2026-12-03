@@ -570,6 +570,72 @@ async fn a_repeated_framework_failure_stops_resumably_and_is_not_counted() {
     assert_eq!(ledger.uncounted_framework_failures(), vec![1]);
 }
 
+/// A framework failure of qualification judged nothing about the selected candidate: no other candidate is qualified in
+/// its place, the failure is kept beside the iteration (never as its qualification), and the session stays open with
+/// its decided stop; the controller started again qualifies that same candidate and closes with that stop, with no
+/// author call and no evaluation.
+#[tokio::test]
+async fn a_framework_failure_of_qualification_stops_resumably_and_the_resume_admits_the_selected() {
+    let root = scratch_root("qualification-framework-failure");
+    let mut author = FixtureAuthor::default();
+    let mut role = FixtureRole { qualify_framework_failures: 1, ..Default::default() };
+    let error = run(&request(), &root, &mut author, &mut role).await.unwrap_err();
+    assert!(error.to_string().contains("the qualification of iteration 2 failed in the framework"), "{error}");
+    let ledger: LedgerState = read_json(&root.join("ledger.json")).unwrap();
+    assert_eq!((ledger.closed.is_none(), ledger.closing), (true, Some(StopReason::IterationLimit)), "open, with its decided stop");
+    assert!(root.join("iterations/0002/qualification-framework-failure.json").is_file() && !root.join("iterations/0002/qualification.json").exists());
+    assert!(!root.join("iterations/0001/qualification.json").exists(), "the next candidate is not qualified in its place");
+    assert_eq!((author.calls, role.evaluated, role.qualified), (2, 2, 1));
+    let closed = run(&request(), &root, &mut author, &mut role).await.unwrap();
+    assert_eq!((author.calls, role.evaluated, role.qualified), (2, 2, 2), "the resume calls no author and evaluates nothing");
+    let admitted = &closed["qualification"][0];
+    assert_eq!((closed["reason"].as_str(), admitted["iteration"].as_u64(), admitted["result"]["qualified"].as_bool()), (Some("iteration_limit"), Some(2), Some(true)), "{closed}");
+    assert_eq!(read_json::<LedgerState>(&root.join("ledger.json")).unwrap().closing, None, "cleared at the close");
+}
+
+/// A closure an earlier controller made by qualifying past a framework failure of qualification (the next candidate
+/// admitted) is reopened once: the closure archived, the failed record set aside, and the selection order qualified
+/// again with the recorded evaluations; the session closes with the closure's own stop (one the search would not derive
+/// again here) and calls no author. A workload summary published before the recovery still routes to the session.
+#[tokio::test]
+async fn a_closure_qualified_past_a_framework_failure_is_reopened_and_admits_the_selected() {
+    let root = scratch_root("qualification-recovery");
+    let mut author = FixtureAuthor::default();
+    let mut role = FixtureRole::default();
+    run(&request(), &root, &mut author, &mut role).await.unwrap();
+    // As an earlier controller closed it: iteration 2 failed in the framework, iteration 1 was admitted in its place.
+    let failure = json!({"qualified":false,"error":"tool_failure: float at $.evaluation.step.decision.ratio is not allowed in an identity-bearing structure"});
+    write_json_atomic(&root.join("iterations/0002/qualification.json"), &failure).unwrap();
+    write_json_atomic(&root.join("iterations/0001/qualification.json"), &json!({"qualified":true})).unwrap();
+    let mut ledger: LedgerState = read_json(&root.join("ledger.json")).unwrap();
+    let prior = ledger.closed.as_mut().unwrap();
+    prior["reason"] = json!("step_ended_by_author");
+    prior["qualification"] = json!([{"iteration":2,"result":failure},{"iteration":1,"result":{"qualified":true}}]);
+    let prior = prior.clone();
+    write_json_atomic(&root.join("ledger.json"), &ledger).unwrap();
+    assert!(qualification_recovery_available(&root, None).unwrap());
+    let closed = run(&request(), &root, &mut author, &mut role).await.unwrap();
+    assert_eq!((author.calls, role.evaluated, role.qualified), (2, 2, 2), "no author call and no evaluation");
+    let admitted = &closed["qualification"][0];
+    assert_eq!((closed["reason"].as_str(), admitted["iteration"].as_u64(), admitted["result"]["qualified"].as_bool()), (Some("step_ended_by_author"), Some(2), Some(true)), "{closed}");
+    let ledger: LedgerState = read_json(&root.join("ledger.json")).unwrap();
+    assert_eq!((ledger.closing, ledger.qualification_recoveries.len()), (None, 1));
+    assert_eq!(ledger.qualification_recoveries[0]["prior_closed"], prior);
+    assert_eq!(load(&root.join("iterations/0002/qualification-framework-failure.json")), failure, "the failed record set aside");
+    assert!(!qualification_recovery_available(&root, None).unwrap() && qualification_recovery_available(&root, Some(&prior)).unwrap());
+    assert_eq!(run(&request(), &root, &mut author, &mut role).await.unwrap(), closed, "reopened once");
+}
+
+/// A stop is recorded (`LedgerState::closing`) and read back from a summary's `reason` by its summary name.
+#[test]
+fn a_stop_is_recorded_by_its_summary_name() {
+    use StopReason::*;
+    for stop in [IterationLimit, BudgetLimit, UsageUnknown, RetryLimit, FirstEligibleCandidate, EarlyStopMinSpeedup, AuthorReadinessRefusal, UnchangedInvalidOutput,
+        UnchangedEffectiveCandidate, UnchangedAfterContinueObjectiveUnmet, FreshSession, OperatorStop, StepEndedByAuthor] {
+        assert_eq!(serde_json::to_value(stop).unwrap(), json!(stop.as_str()));
+    }
+}
+
 #[test]
 fn unchanged_resubmission_stop_rule() {
     let trial = |iteration: u32, unchanged: bool| Trial {
@@ -623,6 +689,35 @@ async fn unmet_objective_continues_once_then_unchanged_repeat_stops_unmet_with_c
     assert_eq!(unchanged["evaluation"]["duplicate_of_iteration"], 1);
     let call = feedback.iter().rev().find(|event| event["author_outcome"].is_string()).unwrap();
     assert_eq!(call["provider_reported_cost_usd"], "1.25");
+}
+
+/// A role whose author ends its session by an unchanged resubmission (the step): its first one ends the session at
+/// once, whatever the objective's status, and the summary keeps why it ended (`reason`) apart from the objective's
+/// status (unmet here).
+#[tokio::test]
+async fn an_author_who_ends_by_an_unchanged_resubmission_ends_the_session_at_the_first() {
+    let mut author = FixtureAuthor { cost: "1.25", ..Default::default() };
+    let policy = FixturePolicy { objective_below_ns: Some(40), author_ends_at_unchanged: true, ..Default::default() };
+    let mut role = FixtureRole { policy, unchanged_module: true, median_ns: Some(45), ..Default::default() };
+    let result = run(&roomy_request(), &scratch_root("author-ends"), &mut author, &mut role).await.unwrap();
+    assert_eq!((result["reason"].as_str(), result["objective"]["status"].as_str()), (Some("step_ended_by_author"), Some("unmet")));
+    assert_eq!((result["calls"].as_u64(), result["iterations"].as_u64(), role.evaluated), (Some(2), Some(2), 1), "the first unchanged resubmission ends it");
+}
+
+/// A role that refuses the end at an unchanged resubmission (the step: its final report breaks the form): the
+/// session goes on to the next author call, the refused one counts as a submission (it is not measured again), and the
+/// next unchanged resubmission whose end the role accepts ends it.
+#[tokio::test]
+async fn a_refused_end_at_an_unchanged_resubmission_goes_on_to_the_next_call() {
+    let mut author = FixtureAuthor { cost: "1.25", ..Default::default() };
+    let policy = FixturePolicy { objective_below_ns: Some(40), author_ends_at_unchanged: true, end_refused_through: Some(2), ..Default::default() };
+    let mut role = FixtureRole { policy, unchanged_module: true, median_ns: Some(45), ..Default::default() };
+    let result = run(&roomy_request(), &scratch_root("end-refused"), &mut author, &mut role).await.unwrap();
+    assert_eq!(result["reason"], "step_ended_by_author", "{result}");
+    assert_eq!((result["calls"].as_u64(), result["iterations"].as_u64(), role.evaluated), (Some(3), Some(3), 1), "submission 2's end refused, submission 3 ends it");
+    assert_eq!(result["trajectory_accounting"]["duplicate_submissions"], 2, "both unchanged resubmissions are submissions");
+    let third = prompt(&author, 2);
+    assert_eq!(third["ledger"]["submissions"]["used"], 2, "the refused end counted as a submission: {}", third["ledger"]);
 }
 
 #[tokio::test]
@@ -738,6 +833,8 @@ fn trajectory_counters_separate_calls_submissions_versions_jobs_and_improvements
             trial(3, json!({"eligible":true,"measurements":[{"workers":1,"median_ns":80}]})),
         ],
         incumbent: None,
+        closing: None,
+        qualification_recoveries: vec![],
         closed: None,
     };
     let counters = json!(trajectory::trajectory_accounting(&layout, &state).unwrap());

@@ -1,0 +1,6 @@
+{"format": "gendb.case.v1", "seed": 14041, "trial_bytes": 60000000, "data_bytes": 4400000000,
+ "note": {
+  "weakness": "Wide p_type texts (100-499 bytes): the eager plan's part pass tests the prefix of EVERY part row, one cache line per row, while the query needs only the parts of the window rows; the eager/lazy switch at window rows = np/16 counts rows only, not the bytes behind them. Bindings just above and just below np/16 (and a hot month of np/2) show both sides of the switch on non-positional dense keys (the eager DENSE map, untested by the other cases).",
+  "where": ["verus/src/agent/mod.rs:80", "verus/src/agent/parts.rs:282", "verus/src/agent/plan.rs:104"],
+  "why": "p_type is declared text without a length: a catalogue with long type descriptions is valid. Parts re-keyed or deleted give dense keys with gaps; the share of lineitem in one month varies with sales. ~9.6M part rows of ~320 bytes put ~3 GB of type text behind the part keys, far beyond every cache, as at full scale."
+ }}

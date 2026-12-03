@@ -1,10 +1,12 @@
 //! After evaluation: the close of a query session. The admitted package is served again from the library through the
 //! serving route (v4: its storage assets for the current capture) at every admission binding and worker count and
 //! compared with the references; for the execution-time objective the served package is measured again at every
-//! benchmark binding and worker count in timing windows of its own. No author call and no build.
+//! benchmark binding and worker count in timing windows of its own. No author call and no build. The served cells store
+//! their answers under the record rule (`served_answers`: each distinct answer once, in full only when small).
 
 use super::session::QuerySession;
 use gendb_artifacts::ObjectStore;
+use gendb_runtime::worker::AnswerStorage;
 use gendb_storage::import::PreparedSource;
 use gendb_verification::admission::AdmissionError;
 use gendb_verification::admission::served::{FinalCellError, SERVING_PATH, check_served_bindings, final_served_cell};
@@ -48,7 +50,7 @@ impl QuerySession {
             Value::Null
         };
         Ok(json!({"status":"verified_package_served","statement_key":self.statement().key_v4_id,"final_measurement":final_measurement,
-            "qualified_admissions":qualified_admissions,"served":served,"serving_path":SERVING_PATH,"evidence":work}))
+            "qualified_admissions":qualified_admissions,"served":served,"served_answers":AnswerStorage::CURRENT.record(),"serving_path":SERVING_PATH,"evidence":work}))
     }
 
     /// Per benchmark binding and configured worker count, under its own host timing lease: the served package at that

@@ -36,12 +36,14 @@ async function homeAgainstData(p, where) {
   if (shown.wls.join() !== data.speed.workloads.map((w) => w.name).join()) problems.push(`${where}: workloads shown ${shown.wls.join()}`);
   if (shown.bases.join() !== data.speed.baselines.map((b) => `vs${b}`).join()) problems.push(`${where}: baselines shown ${shown.bases.join()}`);
   if (shown.guarantees.join() !== data.correctness.guarantees.map((g) => g.label).join()) problems.push(`${where}: guarantees shown ${shown.guarantees.join()}`);
-  const flat = (t) => t.replace(/\s+/g, " ");
-  for (const t of [data.tagline, data.speed.problem, data.speed.answer, data.correctness.problem, data.correctness.answer]) {
+  const flat = (t) => t.replace(/`/g, "").replace(/\s+/g, " ");
+  const notes = data.speed.notes.map((n) => n.text);
+  for (const t of [data.tagline, data.speed.problem, data.speed.answer, ...notes, data.correctness.problem, ...data.correctness.examples.map((x) => x.text), data.correctness.answer]) {
     if (!shown.text.includes(flat(t))) problems.push(`${where}: "${t}" is not on the page`);
   }
   // no number on the page that is not one of the data's
-  const extra = (shown.text.match(/\d+(\.\d+)?×/g) || []).filter((n) => !want.includes(n));
+  const known = [...want, ...notes.flatMap((t) => t.match(/\d+(\.\d+)?×/g) || [])];
+  const extra = (shown.text.match(/\d+(\.\d+)?×/g) || []).filter((n) => !known.includes(n));
   if (extra.length) problems.push(`${where}: numbers not in the data: ${extra.join(" ")}`);
 }
 

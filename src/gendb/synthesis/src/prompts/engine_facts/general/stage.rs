@@ -16,7 +16,7 @@
 //! - `workloads[]`, the goal first: `name`, `role` (`goal` or `kept`), `scale` (where it is timed), `first_scale`
 //!   (where its variants are checked), `library` (its own library), `training` (its training facts at `scale`, as
 //!   `engine::facts::training_facts` writes them), `head` (the version whose numbers follow: the head), `cells` (the
-//!   head's recorded cells at `scale`, `engine::score::CellResult`; null when none), `score` (the head's recorded score
+//!   head's recorded cells at `scale`, `evaluation::cell::CellResult`; null when none), `score` (the head's recorded score
 //!   there; null when none), `storage` (`budget_bytes`: the original data size at `scale`, `plain_storage_bytes`,
 //!   `serving_bytes` of the head, `reads_only_plain`, `original_data_record`), `module_lines` (lines of the head's
 //!   `workloads/<name>/**`; 0 without a module), `last_race` (kept: `version`, `parent` and `record`, the race report of
@@ -75,7 +75,7 @@ fn workloads_of(stage: &Value) -> Vec<Workload<'_>> {
     stage["workloads"].as_array().into_iter().flatten().map(|entry| Workload { entry, cells: recorded_cells(&entry["cells"]) }).collect()
 }
 
-/// Recorded cells (`engine::score::CellResult` as JSON); none when absent or unreadable.
+/// Recorded cells (`evaluation::cell::CellResult` as JSON); none when absent or unreadable.
 pub(super) fn recorded_cells(value: &Value) -> Vec<CellResult> {
     serde_json::from_value(value.clone()).unwrap_or_default()
 }
@@ -302,7 +302,7 @@ pub(super) fn read_json(path: &Path) -> Option<Value> {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok())
 }
 
-/// One race report (`engine::race`, `race.json`) in one sentence: each side's totals per worker count over `training`'s
+/// One race report (`evaluation::race`, `race.json`) in one sentence: each side's totals per worker count over `training`'s
 /// templates with their ratios, the cells faster and slower, and the window's length.
 pub(super) fn race_summary(race: &Value, training: &Value, limit_ns: u64) -> String {
     let side = |which: &str| recorded_cells(&race[which]["cells"]);

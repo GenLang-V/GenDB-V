@@ -25,8 +25,8 @@
 //!
 //! Units: times in whole nanoseconds (`_ns`). Nothing here measures the engine.
 
-use super::timing::{EngineStatement, VariantOf};
-use super::totals::Baselines;
+use crate::evaluation::baselines::Baselines;
+use crate::evaluation::runner::{TimedStatement, VariantOf};
 use crate::controller::limits::Limits;
 use crate::controller::records;
 use crate::controller::request::{QueryObjective, QueryRequest, WorkloadRequest};
@@ -218,6 +218,8 @@ pub fn preparation_request(request: &WorkloadRequest, engine_limits: &Limits, tr
             preflight_from: None,
             reselect_from: None,
             continue_from: None,
+            cases_from: None,
+            findings: None,
         })
         .collect();
     let mut validation = request.validation.clone();
@@ -277,7 +279,7 @@ impl EngineChecks {
     }
 
     /// The check of a matrix statement: its variant's, else its template's.
-    pub fn check_of(&self, statement: &EngineStatement) -> Option<&TemplateCheck> {
+    pub fn check_of(&self, statement: &TimedStatement) -> Option<&TemplateCheck> {
         match &statement.variant {
             Some(variant) => self.variants.iter().find(|v| v.id == variant.id).map(|v| &v.check),
             None => self.templates.iter().find(|t| t.name == statement.template),
@@ -289,7 +291,7 @@ impl EngineChecks {
 /// untimed translation and encoding times.
 #[derive(Clone, Debug)]
 pub struct EncodedStatement {
-    pub statement: EngineStatement,
+    pub statement: TimedStatement,
     /// `gendb_sqlspec::evaluator::echo_text` of the bound document (what the engine's echo must equal).
     pub echo: String,
     /// Translation of the SQL text (a variant's; a template's translation is part of its preparation): 0 when not
@@ -335,7 +337,7 @@ impl EncodedStatements {
             let ast = check.ast(binding)?;
             Ok(EncodedStatement {
                 echo: gendb_sqlspec::evaluator::echo_text(&ast.document),
-                statement: EngineStatement { template: template.to_string(), variant, binding: binding.to_string(), ast: ast.bytes },
+                statement: TimedStatement { template: template.to_string(), variant, binding: binding.to_string(), ast: ast.bytes },
                 translate_ns,
                 encode_ns: at.elapsed().as_nanos() as u64,
             })
@@ -404,7 +406,7 @@ pub fn training_facts(training: &TrainingSet, sessions: &[(String, Arc<QuerySess
         let names: BTreeSet<&str> = training.templates.iter().filter(|t| t.has_binding(&binding)).map(|t| t.name.as_str()).collect();
         for &w in workers {
             if let Ok((duckdb_ns, umbra_ns)) = baselines.totals(&names, &binding, w) {
-                let (target_ns, engine) = super::totals::target_of(duckdb_ns, umbra_ns);
+                let (target_ns, engine) = crate::evaluation::baselines::target_of(duckdb_ns, umbra_ns);
                 totals.push(json!({"binding":binding,"workers":w,"duckdb_ns":duckdb_ns,"umbra_ns":umbra_ns,"target_ns":target_ns,"target_engine":engine}));
             }
         }
@@ -465,13 +467,16 @@ mod tests {
         std::fs::remove_dir_all(&scratch).ok();
     }
 
-    /// The repository's training set reads whole: 22 templates with v0..v2, 107 frozen variants of six kinds whose
-    /// digests match, and a changed variant file is refused.
+    /// The repository's training set reads whole: 22 templates with v0..v2 (the saved visible bindings of the SF100
+    /// runs, `$GENDB_SAVED_RUNS/bindings/visible.json`), 107 frozen variants of six kinds whose digests match, and a
+    /// changed variant file is refused.
     #[test]
+    #[ignore = "reads the saved visible bindings of the SF100 runs, not part of this repository: GENDB_SAVED_RUNS=<dir> with bindings/visible.json"]
     fn the_tpch_training_set_reads_and_refuses_a_changed_variant() {
         let repo = repository();
         let templates = repo.join("src/gendb/fixtures/tpch/templates/templates.json");
-        let bindings = repo.join("output/tpch-sf100/bindings/visible.json");
+        let bindings = PathBuf::from(std::env::var_os("GENDB_SAVED_RUNS").expect("GENDB_SAVED_RUNS: a directory with bindings/visible.json"))
+            .join("bindings/visible.json");
         let variants = repo.join("src/gendb/fixtures/tpch/engine-variants/manifest.json");
         let training = TrainingSet::read(&templates, &bindings, &variants, "v0").unwrap();
         assert_eq!(training.templates.len(), 22);

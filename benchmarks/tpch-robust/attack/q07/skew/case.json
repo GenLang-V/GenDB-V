@@ -1,0 +1,14 @@
+{
+ "format": "gendb.case.v1",
+ "seed": 7,
+ "trial_bytes": 30000000,
+ "data_bytes": 11000000000,
+ "note": {
+  "weakness": "orders sorted by key but with a key density that changes by 10^5 between 64K-row segments (any interpolation guess is far off); lineitem in random order (no locality in the order lookups); 80-90% of suppliers and customers in FRANCE and GERMANY and 70% of the lines in the window, so most rows are candidates and qualify; $1 = $2",
+  "where": [
+   "verus/src/agent/scan.rs:420 (order_row: dbgen position, else linear search)",
+   "verus/src/agent/scan.rs:40 (CAP rounds: candidate density)"
+  ],
+  "why": "order keys from a sequence allocated in batches by several servers, lineitem rewritten in another order, a market concentrated in two countries; the size limit so the orders columns (1.2 GB of keys) exceed the caches"
+ }
+}

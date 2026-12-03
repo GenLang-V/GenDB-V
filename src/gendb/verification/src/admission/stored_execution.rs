@@ -18,15 +18,15 @@
 
 use super::cases::{StorageCaseInput, storage_case_input};
 use super::execution::{
-    CandidateRunner, CaseJudgements, RANGE_CAPACITY, binding_arguments, case_directory, case_record, check_refusal_probes, compare_prepared_data,
-    prepared_data_record, status_error, worker_counts,
+    AnswerVerdicts, CandidateRunner, CaseJudgements, RANGE_CAPACITY, binding_arguments, case_directory, case_record, check_refusal_probes, compare_prepared_data,
+    prepared_data_record, status_error, unfinished_cell, worker_counts,
 };
 use super::preflight::QueryPreflight;
 use super::prepared_reference::BindingReference;
 use super::AdmissionError;
 use crate::obligations::{DeclaredSource, StorageName};
 use gendb_runtime::abi::{CallOutcome, CallStatus};
-use gendb_runtime::worker::{CallObservation, StorageUseInput, WorkerInput, WorkerRequest, WorkerResult};
+use gendb_runtime::worker::{CallObservation, CallsLease, StorageUseInput, WorkerInput, WorkerRequest, WorkerResult};
 use gendb_storage::io::PartAccess;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -163,18 +163,90 @@ pub fn check_stored_prepared_data(
     repetitions: u32,
     bound: Option<u64>,
 ) -> Result<Value, AdmissionError> {
-    let cells = stored_prepared_cells(runner, preflight, references, library, uses, access, work, bindings, workers, repetitions, bound)?;
+    let cells = stored_prepared_cells(runner, preflight, references, library, uses, access, work, bindings, workers, repetitions, bound, None)?;
     let mut record = prepared_data_record(preflight, cells, work)?;
     record["access"] = json!(access);
     Ok(record)
 }
 
-/// The prepared-data check of a submission's evaluation: the `measured` (benchmark) bindings with `repetitions` calls
-/// each in one child job (evidence `work`), and every other admission binding with one call each in a second job
-/// (`<work>-tests`): those bindings are tests, so they are compared exactly but not timed. Both at every count of
-/// `workers`; one record over all cells (as [`check_stored_prepared_data`]).
+/// One timed cell of `library` over the uses' prepared assets (mapped with `access`): the admission binding `binding`
+/// (index) at `workers` workers, `calls` sequential calls (the first warm) in one fresh child under `work`, every call
+/// stopped by the child's watchdog at `call_limit_ns` when given (`WorkerRequest::with_call_limit`: the call that reaches
+/// it is the cell's last, no later call runs; `None`: no call limit); `bound`: the child's bound in seconds. Every answer
+/// is compared with the binding's prepared-data reference (`execution::compare_prepared_data`). Returns the cell's record
+/// as [`check_stored_prepared_data`] records its cells; when a call did not finish, the record carries the worker's
+/// `unfinished` report, the calls before it are compared as usual, and a cell without a finished call has `status:
+/// "unfinished"`. An answer the reference does not allow, a refusal or a failed setup is an `Err`. `calls_lease`: the
+/// timed cell's host lease, held from the child's start to the end of its calls (`CandidateRunner::run_leased`; the
+/// comparison runs without it); `None`: no lease here (the caller holds what it needs). `pool_profile` (profile runs
+/// only): the child records each call's pool phases (`WorkerRequest::with_pool_profile`), and the record carries the
+/// last call's as `pool_profile` (a library on the pool runtime that exports it; otherwise absent).
 #[allow(clippy::too_many_arguments)]
-pub fn check_stored_prepared_data_measured(
+pub fn check_stored_cell(
+    runner: &CandidateRunner,
+    preflight: &QueryPreflight,
+    references: &[BindingReference],
+    library: &Path,
+    uses: &[StorageUseRun<'_>],
+    access: PartAccess,
+    work: &Path,
+    binding: usize,
+    workers: usize,
+    calls: u32,
+    call_limit_ns: Option<u64>,
+    warm_call_limit_ns: Option<u64>,
+    bound: Option<u64>,
+    calls_lease: Option<&dyn CallsLease>,
+    verdicts: Option<&AnswerVerdicts>,
+    pool_profile: bool,
+) -> Result<Value, AdmissionError> {
+    let request = WorkerRequest::for_storage_query(library, prepared_uses(uses), access, binding_arguments(preflight, &[binding]), worker_counts(&[workers]), calls, RANGE_CAPACITY);
+    let request = match (call_limit_ns, warm_call_limit_ns) {
+        (Some(limit), Some(warm)) => request.with_call_limit(limit).with_warm_call_limit(warm),
+        (Some(limit), None) => request.with_call_limit(limit),
+        (None, _) => request,
+    };
+    let request = if pool_profile { request.with_pool_profile() } else { request };
+    let result = runner.run_leased(work, &request, bound, calls_lease)?;
+    let mut record = match &result.unfinished {
+        Some(_) if result.observations.is_empty() => unfinished_cell(preflight, binding, workers),
+        _ => {
+            check_mapped_uses(uses, &result, work)?;
+            let cell = compare_prepared_data(preflight, references, &result, &[binding], &[workers], work, verdicts)?.pop().ok_or_else(|| AdmissionError::tool("a timed cell compared no call"))?;
+            let last = cell.calls.last().expect("a compared cell has calls");
+            let mut record = cell.record;
+            record["storage_requests"] = storage_requests(&result, &last.outcome)?;
+            record["process_io"] = process_io(&cell.calls);
+            if let Some(profile) = &last.outcome.pool_profile {
+                record["pool_profile"] = json!(profile);
+            }
+            record
+        }
+    };
+    if let Some(unfinished) = &result.unfinished {
+        record["unfinished"] = json!(unfinished);
+    }
+    Ok(record)
+}
+
+/// The record of a prepared-data check whose cells ran one child per cell ([`check_stored_cell`], each child's calls
+/// under the caller's lease for one timed cell): the record of [`check_stored_prepared_data`] over `cells` (evidence
+/// `work`), with the access mode.
+pub fn stored_cells_record(preflight: &QueryPreflight, cells: Vec<Value>, work: &Path, access: PartAccess) -> Result<Value, AdmissionError> {
+    let mut record = prepared_data_record(preflight, cells, work)?;
+    record["access"] = json!(access);
+    record["children"] = json!("one child per cell");
+    Ok(record)
+}
+
+/// The prepared-data check of a submission's evaluation: each cell of the `measured` (benchmark) bindings at every count
+/// of `workers` with `repetitions` calls in its own child (evidence `<work>/<binding>/w<workers>`), each child's calls
+/// under the caller's lease for one timed cell (`cell_lease`, [`check_stored_cell`]; `None`: no lease), in binding order,
+/// then every other admission binding with one call each at every count of `workers` in one more child (`<work>-tests`)
+/// under the caller's lease of untimed work (`untimed_lease`): those bindings are tests, so they are compared exactly
+/// but not timed. One record over all cells (as [`check_stored_prepared_data`]).
+#[allow(clippy::too_many_arguments)]
+pub fn check_stored_prepared_data_measured<U>(
     runner: &CandidateRunner,
     preflight: &QueryPreflight,
     references: &[BindingReference],
@@ -185,19 +257,29 @@ pub fn check_stored_prepared_data_measured(
     measured: &[usize],
     workers: &[usize],
     repetitions: u32,
+    cell_lease: Option<&dyn CallsLease>,
+    untimed_lease: impl FnOnce() -> Result<U, String>,
+    verdicts: Option<&AnswerVerdicts>,
 ) -> Result<Value, AdmissionError> {
     let tested: Vec<usize> = preflight.validation.full_data_bindings(&preflight.statement).into_iter().filter(|b| !measured.contains(b)).collect();
     let mut tests_work = work.as_os_str().to_owned();
     tests_work.push("-tests");
     let tests_work = PathBuf::from(tests_work);
-    let mut cells = stored_prepared_cells(runner, preflight, references, library, uses, access, work, measured, workers, repetitions, None)?;
+    let mut cells = vec![];
+    for &binding in measured {
+        for &w in workers {
+            let cell_work = work.join(&preflight.statement.bindings[binding].name).join(format!("w{w}"));
+            cells.push(check_stored_cell(runner, preflight, references, library, uses, access, &cell_work, binding, w, repetitions, None, None, None, cell_lease, verdicts, false)?);
+        }
+    }
     if !tested.is_empty() {
-        cells.extend(stored_prepared_cells(runner, preflight, references, library, uses, access, &tests_work, &tested, workers, 1, None)?);
+        let _lease = untimed_lease().map_err(AdmissionError::tool)?;
+        cells.extend(stored_prepared_cells(runner, preflight, references, library, uses, access, &tests_work, &tested, workers, 1, None, verdicts)?);
     }
     let names = |bindings: &[usize]| bindings.iter().map(|&b| preflight.statement.bindings[b].name.clone()).collect::<Vec<_>>();
     let mut record = prepared_data_record(preflight, cells, work)?;
     record["access"] = json!(access);
-    record["jobs"] = json!([{"bindings":names(measured),"calls":repetitions,"evidence":work,"role":"measured: the benchmark bindings (1 warm, then hot calls)"},
+    record["jobs"] = json!([{"bindings":names(measured),"calls":repetitions,"evidence":work,"role":"measured: the benchmark bindings (1 warm, then hot calls), one child per cell"},
         {"bindings":names(&tested),"calls":1,"evidence":(!tested.is_empty()).then_some(&tests_work),"role":"tested only: the other admission bindings, one call each, compared exactly, not timed"}]);
     Ok(record)
 }
@@ -216,13 +298,14 @@ fn stored_prepared_cells(
     workers: &[usize],
     repetitions: u32,
     bound: Option<u64>,
+    verdicts: Option<&AnswerVerdicts>,
 ) -> Result<Vec<Value>, AdmissionError> {
     let arguments = binding_arguments(preflight, bindings);
     let request = WorkerRequest::for_storage_query(library, prepared_uses(uses), access, arguments, worker_counts(workers), repetitions, RANGE_CAPACITY);
     let result = runner.run(work, &request, bound)?;
     check_mapped_uses(uses, &result, work)?;
     let mut cells = vec![];
-    for cell in compare_prepared_data(preflight, references, &result, bindings, workers, work)? {
+    for cell in compare_prepared_data(preflight, references, &result, bindings, workers, work, verdicts)? {
         let last = cell.calls.last().expect("a compared cell has calls");
         let mut record = cell.record;
         record["storage_requests"] = storage_requests(&result, &last.outcome)?;

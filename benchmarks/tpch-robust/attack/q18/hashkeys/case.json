@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 18004, "trial_bytes": 20000000, "data_bytes": 1500000000,
+ "note": {"weakness": "fixed hash multipliers: order keys that share one bucket (or one group) under the fixed multiplier make every key-directory chain hold all keys of a partition (quadratic lookups) and put half of all rows into one group task (serial)",
+  "where": ["verus/src/agent/common/hashing.rs:9", "verus/src/agent/common/hashing.rs:13", "verus/src/agent/common/keydir.rs:1", "verus/src/agent/general.rs:692"],
+  "why": "Order keys are application-chosen distinct bigints; nothing in the schema forbids a key set that is structured with respect to one multiplier (here j times its inverse modulo 2^64). With one fixed multiplier the directory lookups degrade from O(1) to O(partition size) and the partitioned stage to one thread."}}

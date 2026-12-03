@@ -1,0 +1,5 @@
+{"queries": {"Q15": [
+  {"binding_id": "skew", "arguments": ["2020-02-01"]},
+  {"binding_id": "ties", "arguments": ["2021-01-01"]},
+  {"binding_id": "start", "arguments": ["2019-12-15"]}
+]}}

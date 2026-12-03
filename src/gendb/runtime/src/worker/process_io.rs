@@ -17,7 +17,8 @@ pub fn parse_read_bytes(text: &str) -> Option<u64> {
     text.lines().find_map(|line| line.strip_prefix("read_bytes")?.strip_prefix(':')?.trim().parse().ok())
 }
 
-fn read_bytes_now() -> Option<u64> {
+/// The process's `read_bytes` now (the watchdog takes a stopped call's device reads from two readings).
+pub(super) fn read_bytes_now() -> Option<u64> {
     parse_read_bytes(&std::fs::read_to_string(PROCESS_IO_FILE).ok()?)
 }
 

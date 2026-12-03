@@ -1,0 +1,5 @@
+{"queries": {"Q16": [
+ {"binding_id": "std", "arguments": ["Brand#45", "MEDIUM POLISHED%", "49", "14", "23", "45", "19", "3", "36", "9"]},
+ {"binding_id": "nonascii", "arguments": ["Brand#61", "ÉCONOMIQUE%", "3", "7", "11", "19", "23", "31", "41", "50"]},
+ {"binding_id": "suffix", "arguments": ["Brand#12", "%BRASS", "1", "2", "3", "4", "5", "6", "7", "8"]}
+]}}

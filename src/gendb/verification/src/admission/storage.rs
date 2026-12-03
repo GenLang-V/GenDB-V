@@ -78,10 +78,11 @@ pub const STORAGE_HOST_ITEMS: [(&str, &str); 2] = [
          a trial directory that is never registered is removed by its session and never enters the library. A storage \
          built from admitted storages that extends a source gets that source asset's part files, unchanged, as hard \
          links before its builder's parts (gendb_storage::io::PartFilesWriter::link_parts_of). An asset of a package whose \
-         build compiled byte-identical source files (by content id) with the same toolchain, configuration and codegen \
-         options, over the same declaration, tables and admitted sources, as an earlier package's build is that earlier \
-         asset's part files as hard links (synthesis::storage::identity; it rests on the trusted compiler compiling equal \
-         input equally). Part payload is never copied, hashed or rescanned; linked file lengths are checked against the \
+         build compiled source files of the same identity form (byte-identical by content id, except that a storage's \
+         generated declaration.rs counts without the bodies of its generated proofs) with the same toolchain, \
+         configuration and codegen options, over the same declaration, tables and admitted sources, as an earlier \
+         package's build is that earlier asset's part files as hard links (synthesis::storage::identity; it rests on the \
+         trusted compiler compiling equal input equally and on Verus erasing proof code before code generation). Part payload is never copied, hashed or rescanned; linked file lengths are checked against the \
          manifest",
     ),
     (

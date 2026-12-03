@@ -1,0 +1,4 @@
+{"format": "gendb.case.v1", "seed": 18003, "trial_bytes": 20000000, "data_bytes": 4000000000,
+ "note": {"weakness": "lineitem in ascending key runs but order keys sparse and orders/customer rows in another order; low thresholds give many hits",
+  "where": ["verus/src/agent/lookup.rs:33", "verus/src/agent/lookup.rs:55", "verus/src/agent/common/runplan.rs:17", "verus/src/agent/topk.rs:262"],
+  "why": "Order keys from a sequence with gaps and orders/customer tables stored in another order are normal; the incumbent then searches the 150M-row orders column linearly for every hit. A low HAVING threshold makes most orders hits: the 4096-slot task buffers fill and the scan continues serially."}}

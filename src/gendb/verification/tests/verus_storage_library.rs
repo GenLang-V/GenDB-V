@@ -24,7 +24,7 @@ use gendb_artifacts::verus::VerusStorageUseV1;
 use gendb_artifacts::{ColType, ColumnSpec, ObjectStore};
 use gendb_frontend::parser::SqlParser;
 use gendb_frontend::params::ParamRequest;
-use gendb_runtime::abi::{GENDB_QUERY_SHIM_V4_SOURCE, GENDB_STORAGE_SHIM_SOURCE};
+use gendb_runtime::abi::{GENDB_QUERY_SHIM_POOL_SOURCE, GENDB_STORAGE_SHIM_SOURCE};
 use gendb_runtime::answer::QueryAnswer;
 use gendb_runtime::serve::{ServeError, ServingRoute, WorkerExecutor, serve};
 use gendb_runtime::worker::{InlineColumn, InlineElem, WorkerInput};
@@ -143,7 +143,7 @@ fn storage_library_admits_reuses_and_serves_from_the_library() {
     let (storage_root, storage_run) =
         checked_crate(&toolchain, &work, "storage", STORAGE_CRATE_NAME, &with_trusted_shim(storage_files, GENDB_STORAGE_SHIM_SOURCE));
     let (query_root, query_run) =
-        checked_crate(&toolchain, &work, "query", CANDIDATE_CRATE_NAME, &with_trusted_shim(query_files, GENDB_QUERY_SHIM_V4_SOURCE));
+        checked_crate(&toolchain, &work, "query", CANDIDATE_CRATE_NAME, &with_trusted_shim(query_files, GENDB_QUERY_SHIM_POOL_SOURCE));
 
     // 2. Storage package, one asset build by the stored library, reuse, admission.
     let store = ObjectStore::open(&library).unwrap();

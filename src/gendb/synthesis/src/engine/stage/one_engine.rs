@@ -168,7 +168,7 @@ impl CombinedVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::score::{NormalizedTime, Score};
+    use crate::evaluation::score::{NormalizedTime, Score};
     use std::path::PathBuf;
 
     fn rule(one_engine: bool, parent_one_engine: bool) -> OneEngineRule {
